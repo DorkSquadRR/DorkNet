@@ -25,13 +25,6 @@ export function Players({ embedded }: { embedded?: boolean } = {}) {
   const focus = Number(params.get('focus')) || null;
   const [selectedId, setSelectedId] = useState<number | null>(focus);
   useEffect(() => { setSelectedId(focus); }, [focus]);
-  // The open player right now, or null once this page is gone. Removing an
-  // account can finish after the admin has opened someone else or left.
-  const liveSelection = useRef<number | null>(null);
-  useEffect(() => {
-    liveSelection.current = selectedId;
-    return () => { liveSelection.current = null; };
-  }, [selectedId]);
   const closePlayer = () => {
     setSelectedId(null);
     if (params.has('focus')) {
@@ -40,6 +33,14 @@ export function Players({ embedded }: { embedded?: boolean } = {}) {
       setParams(next, { replace: true });
     }
   };
+  // The open player and how to close them, as of the latest render; null once
+  // this page is gone. Removing an account can finish after the admin has
+  // opened someone else, changed the URL or left.
+  const live = useRef<{ id: number | null; close: () => void } | null>(null);
+  useEffect(() => {
+    live.current = { id: selectedId, close: closePlayer };
+    return () => { live.current = null; };
+  });
 
   // Debounced search — the watch admin sat on /api/admin/v1/players for
   // every keypress, blowing through the SQLite write lock pool. 200ms
@@ -156,7 +157,7 @@ export function Players({ embedded }: { embedded?: boolean } = {}) {
             key={selectedId}
             id={selectedId}
             onChanged={reloadRows}
-            onDeleted={() => { if (liveSelection.current === selectedId) closePlayer(); reloadRows(); }}
+            onDeleted={() => { if (live.current?.id === selectedId) live.current.close(); reloadRows(); }}
           />
         </Modal>
       )}

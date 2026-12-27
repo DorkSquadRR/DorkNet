@@ -62,14 +62,6 @@ export function Dashboard() {
     return () => window.clearInterval(id);
   }, [load]);
 
-  // The selection right now, or null once this page is gone. Removing an
-  // account can finish after the admin has picked someone else or left.
-  const liveSelection = useRef<number | null>(null);
-  useEffect(() => {
-    liveSelection.current = selected;
-    return () => { liveSelection.current = null; };
-  }, [selected]);
-
   // Opening a player from the list adds one history entry (so a phone's
   // back button returns to the list); switching between players replaces it.
   const select = (id: number | null) => {
@@ -81,6 +73,14 @@ export function Dashboard() {
     const state = id === null ? undefined : selected === null ? { fromList: true } : location.state;
     setParams(next, { replace: selected !== null, state });
   };
+  // The selection and how to clear it, as of the latest render; null once this
+  // page is gone. Removing an account can finish after the admin has picked
+  // someone else, changed the URL or left.
+  const live = useRef<{ id: number | null; clear: () => void } | null>(null);
+  useEffect(() => {
+    live.current = { id: selected, clear: () => select(null) };
+    return () => { live.current = null; };
+  });
   const back = () => {
     if ((location.state as { fromList?: boolean } | null)?.fromList) navigate(-1);
     else select(null);
@@ -177,7 +177,7 @@ export function Dashboard() {
                 <>in <Link to={`/rooms/${selectedOnline.currentRoom.roomId}`} className="text-brand-300 hover:underline">{selectedOnline.currentRoom.name}</Link></>
               ) : undefined}
               onChanged={load}
-              onDeleted={() => { if (liveSelection.current === selected) select(null); load(); }}
+              onDeleted={() => { if (live.current?.id === selected) live.current.clear(); load(); }}
             />
           </div>
         ) : (
