@@ -33,25 +33,30 @@ export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Pro
     }
   }
 
+  // The timeout covers the whole exchange, body included: a response that
+  // stalls after its headers must still reject, or callers wait forever.
+  const timeoutMs = opts.timeoutMs ?? 15000;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 15000);
-  let res: Response;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    res = await fetch(API_BASE + path, {
+    const res = await fetch(API_BASE + path, {
       ...opts,
       headers,
       body,
       signal: controller.signal,
     });
+    return await readResponse<T>(res);
   } catch (err) {
     if ((err as Error).name === 'AbortError') {
-      throw new ApiError(0, `request timed out (${opts.timeoutMs ?? 15000}ms)`);
+      throw new ApiError(0, `request timed out (${timeoutMs}ms)`);
     }
     throw err;
   } finally {
     clearTimeout(timer);
   }
+}
 
+async function readResponse<T>(res: Response): Promise<T> {
   if (res.status === 401) {
     clearSession();
     notifyAuthChange();
