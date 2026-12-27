@@ -157,7 +157,7 @@ public sealed class PlexPanelService(PlexService plex, PlexLinks links)
             if (!c.Picture(stills[i], still, 6)) c.Box(still, PlexCanvas.Raised, 6);
             var x = still.Right + 20;
             var width = row.Right - x - 150;
-            c.Line(PlexText.Name(e, inSeason: true), x, row.Top + 34, 23, PlexCanvas.Text, width, bold: true);
+            c.Line(PlexText.Name(e, inside: true), x, row.Top + 34, 23, PlexCanvas.Text, width, bold: true);
             if (!string.IsNullOrWhiteSpace(e.Summary)) c.Paragraph(e.Summary, x, row.Top + 62, 17, PlexCanvas.Muted, width, 2);
             if (e.Duration is TimeSpan d) c.Line(PlexText.Length(d), row.Right - 20, row.Top + 34, 20, PlexCanvas.Muted, align: SKTextAlign.Right);
             c.Tap(row, $"item:{e.Id}");

@@ -100,7 +100,7 @@ public sealed class PlexLibraryController(PlexService plex, PlexLinks links) : C
     {
         if (await plex.GetItemAsync(id, ct) is not { IsVideo: false } item) return NotFound();
         var page = await plex.GetChildrenAsync(id, Math.Max(0, offset), Math.Clamp(count, 1, MaxPageSize), ct);
-        return Ok(Page(page.Items, page.Total, wide: item.Type == "season"));
+        return Ok(Page(page.Items, page.Total, wide: item.Type == "season", inside: true));
     }
 
     /// <summary>GET api/plex/v1/items/{id}/image?wide=&amp;large=: a JPEG.
@@ -141,8 +141,8 @@ public sealed class PlexLibraryController(PlexService plex, PlexLinks links) : C
                 : null,
         });
 
-    private static TilePage Page(IReadOnlyList<PlexItem> items, int total, bool wide = false) =>
-        new(wide, total, items.Select(i => new Tile(i.Id, PlexText.Name(i, wide), PlexText.Detail(i, wide), Picture(i, wide) is not null)).ToList());
+    private static TilePage Page(IReadOnlyList<PlexItem> items, int total, bool wide = false, bool inside = false) =>
+        new(wide, total, items.Select(i => new Tile(i.Id, PlexText.Name(i, inside), PlexText.Detail(i, inside), Picture(i, wide) is not null)).ToList());
 
     private static string? Picture(PlexItem item, bool wide) => wide ? item.Still : item.Poster;
 

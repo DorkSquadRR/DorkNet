@@ -15,9 +15,11 @@
 // a UnityEngine.Transform.
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Numerics;
 using System.Reflection;
+using System.Text;
 using Il2CppInterop.Runtime.InteropTypes;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 
@@ -40,6 +42,8 @@ internal sealed class WatchUi : PlexPanel.Bindings
     private readonly MethodInfo _componentsIn, _addComponent, _activeSelf, _activeInScene, _il2CppType, _typeName;
     private readonly MethodInfo _parent, _setParent, _child, _childCount, _setIndex, _index;
     private readonly MethodInfo _anchorMin, _anchorMax, _pivot, _anchored, _getAnchored, _sizeDelta, _rect, _rectWidth, _rectHeight;
+    private readonly MethodInfo _newFontAsset, _spareFonts, _rightToLeft;
+    private readonly ConstructorInfo _newFont;
     private readonly MethodInfo _setText, _getText, _wrap, _overflow, _labelSize, _buttonLook;
     private readonly MethodInfo _setClick, _addClick, _interactable, _toAction, _setToggle;
     private readonly MethodInfo _fieldText, _setFieldText, _fieldLimit, _fieldHint;
@@ -56,6 +60,8 @@ internal sealed class WatchUi : PlexPanel.Bindings
     // The watch's pages. A page's address (Uri) is a chain of Routes plus
     // data; a Route is a GUID that RoutesConfig turns into a prefab.
     private readonly MethodInfo _goTo, _browserOf, _isAt, _address, _addressData, _views, _configs, _setRouteId, _setViewId, _setViewName, _setViewPrefab, _parseGuid, _routeId, _sameId;
+    private readonly MethodInfo _wrapperCanvas, _isOn;
+    private readonly Type _wrapperType;
     private readonly ConstructorInfo _newRoute, _newId, _newView, _newPrefabRef, _newAddress;
 
     // The room we're in, and what we may do there.
@@ -108,6 +114,10 @@ internal sealed class WatchUi : PlexPanel.Bindings
         _textType = T("TMPro.TMP_Text");
         _setText = M(_textType, "set_text", "String");
         _getText = M(_textType, "get_text");
+        _rightToLeft = M(_textType, "set_isRightToLeftText", "Boolean");
+        _newFont = C(T("UnityEngine.Font"), "String");
+        _newFontAsset = M(T("TMPro.TMP_FontAsset"), "CreateFontAsset", "Font");
+        _spareFonts = M(T("TMPro.TMP_Settings"), "get_fallbackFontAssets");
         _wrap = M(_textType, "set_enableWordWrapping", "Boolean");
         _overflow = M(_textType, "set_overflowMode", "TextOverflowModes");
         _labelType = T("RRUI.Theme.LabelTheme");
@@ -173,6 +183,9 @@ internal sealed class WatchUi : PlexPanel.Bindings
         _browserOf = M(browser, "MNBDEOEMIOG", "GameObject");
         _isAt = M(browser, "IsActive", "Route");
         _address = M(browser, "get_Uri");
+        _wrapperType = T("RRUI.PageWrapper");
+        _wrapperCanvas = M(_wrapperType, "get_Canvas");
+        _isOn = M(T("UnityEngine.Behaviour"), "get_enabled");
         var address = T("RRUI.Navigation.Uri");
         _addressData = M(address, "get_Data");
         _newAddress = C(address, "Il2CppReferenceArray`1");
@@ -291,7 +304,14 @@ internal sealed class WatchUi : PlexPanel.Bindings
     public string Name(object node) => _getName.Invoke(node, null) as string ?? "";
     public void Rename(object node, string name) => SetName.Invoke(Go(node), new object[] { name });
     public bool Alive(object? node) => node is not null && !IsNull(node);
-    public bool Visible(object node) => _activeInScene.Invoke(Go(node), null) is true;
+
+    /// <summary>Whether a page is the one on show. The ones Back leads to
+    /// stay active; the game only turns their canvas off.</summary>
+    public bool Showing(object page) =>
+        _activeInScene.Invoke(Go(page), null) is true
+        && (Part(Parent(page), _wrapperType) is not { } wrapper
+            || _wrapperCanvas.Invoke(wrapper, null) is not { } canvas || IsNull(canvas)
+            || _isOn.Invoke(canvas, null) is true);
 
     public void Show(object node, bool show)
     {
@@ -416,8 +436,77 @@ internal sealed class WatchUi : PlexPanel.Bindings
     public void Text(object node, string text)
     {
         var label = PartBelow(node, _textType);
-        if (_getText.Invoke(label, null) as string != text) _setText.Invoke(label, new object[] { text });
+        (text, var rightToLeft) = InDrawingOrder(text);
+        if (_getText.Invoke(label, null) as string == text) return;
+        AddFonts(text);
+        _rightToLeft.Invoke(label, new object[] { rightToLeft });
+        _setText.Invoke(label, new object[] { text });
     }
+
+    // The game's fonts have few letters beyond Latin and Cyrillic ones, but
+    // Windows has them all.
+    private static readonly (char From, char To, string File)[] Fonts =
+    {
+        ('\u0370', '\u08FF', "segoeui.ttf"), ('\uFB1D', '\uFDFF', "segoeui.ttf"), ('\uFE70', '\uFEFC', "segoeui.ttf"),
+        ('\u0E00', '\u0E7F', "LeelawUI.ttf"),
+        ('\u1100', '\u11FF', "malgun.ttf"), ('\uAC00', '\uD7AF', "malgun.ttf"),
+        ('\u3000', '\u30FF', "YuGothM.ttc"), ('\u3400', '\u9FFF', "YuGothM.ttc"), ('\u3400', '\u9FFF', "msyh.ttc"),
+        ('\uFF00', '\uFFEF', "YuGothM.ttc"),
+    };
+    private readonly HashSet<string> _fontsAdded = new();
+
+    /// <summary>Lets the game fall back to Windows' font for these letters.</summary>
+    private void AddFonts(string text)
+    {
+        foreach (var (from, to, file) in Fonts)
+        {
+            if (_fontsAdded.Contains(file) || !text.Any(c => c >= from && c <= to)) continue;
+            _fontsAdded.Add(file);
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), file);
+            if (!File.Exists(path)) continue;
+            try
+            {
+                var fallbacks = _spareFonts.Invoke(null, null)!;
+                var font = _newFontAsset.Invoke(null, new[] { _newFont.Invoke(new object[] { path }) })!;
+                fallbacks.GetType().GetMethod("Add")!.Invoke(fallbacks, new[] { font });
+            }
+            catch (Exception ex) { Mod.Log.Warning($"[watch] can't use {file}: {(ex.InnerException ?? ex).Message}"); }
+        }
+    }
+
+    /// <summary>The game draws a text in one direction only: right to left if
+    /// it starts that way. What reads the other way is turned around.</summary>
+    internal static (string Text, bool RightToLeft) InDrawingOrder(string text)
+    {
+        if (!text.Any(IsRightToLeft)) return (text, false);
+        var rightToLeft = IsRightToLeft(text.FirstOrDefault(char.IsLetter));
+        bool Against(char c) => rightToLeft ? char.IsLetterOrDigit(c) && !IsRightToLeft(c) : IsRightToLeft(c);
+        bool Along(char c) => char.IsLetterOrDigit(c) && !Against(c);
+        var drawn = new StringBuilder();
+        for (var i = 0; i < text.Length;)
+        {
+            if (!Against(text[i]))
+            {
+                drawn.Append(rightToLeft ? Mirrored(text[i]) : text[i]);
+                i++;
+                continue;
+            }
+            var end = i; // of the last such letter before one of the text's own direction
+            for (var at = i; at < text.Length && !Along(text[at]); at++)
+                if (Against(text[at])) end = at;
+            for (var at = end; at >= i; at--) drawn.Append(rightToLeft ? text[at] : Mirrored(text[at]));
+            i = end + 1;
+        }
+        return (drawn.ToString(), rightToLeft);
+    }
+
+    private static bool IsRightToLeft(char c) =>
+        c is >= '\u0590' and <= '\u08FF' or >= '\uFB1D' and <= '\uFDFF' or >= '\uFE70' and <= '\uFEFC';
+
+    private static char Mirrored(char c) => c switch
+    {
+        '(' => ')', ')' => '(', '[' => ']', ']' => '[', '<' => '>', '>' => '<', _ => c,
+    };
 
     /// <summary>One line, or as many as fit; "…" where it's cut off.</summary>
     public void TextFit(object node, bool wrap)

@@ -236,7 +236,7 @@ plays on that player for everyone in the room. Players without the mod, or
 who aren't allowed, can watch but don't get the browser.
 
 **In the watch.** While a Remote Video Player stands in the room, the room's
-page in the watch has a **Video player** button for its owners and co-owners.
+page in the watch has a **Video** button for its owners and co-owners.
 It opens a page in the watch's own style with the same library, and a bar at
 the bottom with what's playing, play, pause, stop and ±30 seconds. With several
 players in the room, the bar switches between them. The bar works for any video

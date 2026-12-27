@@ -3,19 +3,27 @@ namespace DorkNet.Server.Services.Plex;
 /// <summary>How titles are written, the same on the panel and the watch.</summary>
 public static class PlexText
 {
-    /// <summary>The first line under a picture. Among posters an episode goes
-    /// by its show; <paramref name="inSeason"/> it has a number.</summary>
-    public static string Name(PlexItem item, bool inSeason = false) =>
-        item.Type != "episode" ? item.Title
-        : !inSeason ? item.GrandparentTitle ?? item.Title
-        : item.Index is int n ? $"{n}. {item.Title}" : item.Title;
+    /// <summary>The first line under a picture. Among other things a season
+    /// or episode goes by its show; <paramref name="inside"/> what it's part
+    /// of by its own name, episodes with their number.</summary>
+    public static string Name(PlexItem item, bool inside = false) => item.Type switch
+    {
+        "season" when !inside => item.ParentTitle ?? item.Title,
+        "episode" when !inside => item.GrandparentTitle ?? item.Title,
+        "episode" when item.Index is int n => $"{n}. {item.Title}",
+        _ => item.Title,
+    };
 
     /// <summary>The second line; may be empty.</summary>
-    public static string Detail(PlexItem item, bool inSeason = false) => item.Type switch
+    public static string Detail(PlexItem item, bool inside = false) => item.Type switch
     {
-        "episode" when inSeason => item.Duration is TimeSpan d ? Length(d) : "",
+        "episode" when inside => item.Duration is TimeSpan d ? Length(d) : "",
         "episode" => string.Join(" ", new[] { item.EpisodeCode, item.Title }.Where(s => !string.IsNullOrEmpty(s))),
-        "season" => item.LeafCount is int n ? n == 1 ? "1 episode" : $"{n} episodes" : item.ParentTitle ?? "",
+        "season" => string.Join(" · ", new[]
+        {
+            inside ? null : item.Title,
+            item.LeafCount is int n ? n == 1 ? "1 episode" : $"{n} episodes" : null,
+        }.OfType<string>()),
         _ => item.Year?.ToString() ?? "",
     };
 

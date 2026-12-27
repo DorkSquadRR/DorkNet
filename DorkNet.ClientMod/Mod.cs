@@ -171,7 +171,7 @@ public class Mod : MelonMod
         // hook that reads the game's session. See PlexPanel.
         public static bool   PlexPanel = true;
 
-        // "Video player" on the room's page in the watch, for its owners:
+        // "Video" on the room's page in the watch, for its owners:
         // browse the Plex library and control the room's video players. See
         // VideoWatchPage.
         public static bool   WatchVideoPage = true;

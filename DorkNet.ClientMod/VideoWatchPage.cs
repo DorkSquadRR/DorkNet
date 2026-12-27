@@ -1,7 +1,7 @@
-// "Video player" in the game's own watch menu.
+// "Video" in the game's own watch menu.
 //
 // While a Remote Video Player (the Maker Pen gadget) stands in the room, the
-// room's page in the watch gets a "Video player" button for its owners. It
+// room's page in the watch gets a "Video" button for its owners. It
 // opens a page to browse the server's Plex library and to control what the
 // room's video players show. The controls work for any video, Plex or not.
 //
@@ -89,9 +89,13 @@ internal static class VideoWatchPage
                 Pages.Remove(ours);
                 ours.Restore();
             }
-            if (ui.Name(contents).StartsWith("(RoomDetails2.0)", StringComparison.Ordinal)
+            // Two pages with the same body: any room's, and the "This Room"
+            // tab, which has no room of its own because it's always ours.
+            var name = ui.Name(contents);
+            var here = name.StartsWith("(ThisRoom_RoomDetails2.0)", StringComparison.Ordinal);
+            if ((here || name.StartsWith("(RoomDetails2.0)", StringComparison.Ordinal))
                 && !RoomPages.Any(p => WatchUi.Same(p.Contents, contents)))
-                RoomPages.Add(new RoomPage(contents));
+                RoomPages.Add(new RoomPage(contents, here));
         }
         catch (Exception ex) { TurnOff("opening a page", ex); }
     }
@@ -103,8 +107,9 @@ internal static class VideoWatchPage
         {
             Pages.RemoveAll(p => !ui.Alive(p.Contents));
             RoomPages.RemoveAll(p => !ui.Alive(p.Contents));
-            var page = Pages.FirstOrDefault(p => ui.Visible(p.Contents));
-            var rooms = RoomPages.Where(p => ui.Visible(p.Contents)).ToList();
+            var page = Pages.FirstOrDefault(p => ui.Showing(p.Contents));
+            var rooms = RoomPages.Where(p => ui.Showing(p.Contents)).ToList();
+            foreach (var left in Pages.Where(p => p != page)) left.Rest();
             if (page is null && rooms.Count == 0)
             {
                 _nextScan = 0; // look again as soon as one opens
@@ -389,18 +394,19 @@ internal static class VideoWatchPage
     private sealed class RoomPage
     {
         public readonly object Contents;
+        private readonly bool _alwaysHere;
         private object? _button;
 
-        public RoomPage(object contents) => Contents = contents;
+        public RoomPage(object contents, bool alwaysHere) => (Contents, _alwaysHere) = (contents, alwaysHere);
 
         public void Update(WatchUi ui)
         {
-            var show = _owns && Players.Count > 0 && ui.ShowsThisRoom(Contents);
+            var show = _owns && Players.Count > 0 && (_alwaysHere || ui.ShowsThisRoom(Contents));
             if (!ui.Alive(_button))
             {
                 if (!show || ui.TryFind(Contents, "[PanelHorizontal] EditButtons/[TextButton] Settings") is not { } settings) return;
-                var button = _button = ui.Copy(settings, ui.Parent(settings), "[TextButton] Video player", null, "Hideable");
-                ui.Text(button, "Video player");
+                var button = _button = ui.Copy(settings, ui.Parent(settings), "[TextButton] Video", null, "Hideable");
+                ui.Text(button, "Video");
                 ui.Click(button, Safe(() => Go(ui, button, Recent)));
                 ui.PlaceBefore(button, settings);
                 Mod.Log.Msg("[watch] video player button added to the room's page");
@@ -562,6 +568,9 @@ internal static class VideoWatchPage
             if (text.Length > 0) _ui.Text(_message, text);
         }
 
+        /// <summary>While another page shows: lets go of the pictures.</summary>
+        public void Rest() => Switch(null);
+
         private void Switch(Listing? listing)
         {
             if (ReferenceEquals(_listing, listing)) return;
@@ -657,6 +666,7 @@ internal static class VideoWatchPage
                     _tabNodes.Add((tab, at));
                 }
                 _selected = "";
+                return; // a tab only takes on its look once it has woken up
             }
             var selected = _words.Length > 0 ? "search" : view;
             if (selected == _selected) return;

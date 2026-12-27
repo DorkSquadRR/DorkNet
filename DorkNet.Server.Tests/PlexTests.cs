@@ -416,14 +416,18 @@ public sealed class PlexTests
         Assert.Equal(3, films.GetProperty("Total").GetInt32());
         Assert.False(films.GetProperty("Wide").GetBoolean());
         Assert.Equal("Direct File", Texts(films, "Title")[0]);
-        Assert.NotEmpty((await Get("recent")).GetProperty("Items").EnumerateArray());
+        var recent = await Get("recent");
+        Assert.Contains("Direct File", Texts(recent, "Title"));
         Assert.NotEmpty((await Get("search?q=file")).GetProperty("Items").EnumerateArray());
         Assert.Empty((await Get("search?q=f")).GetProperty("Items").EnumerateArray());
 
         var show = await Get($"items/{FakePlex.Show}");
         Assert.True(show.GetProperty("Folder").GetBoolean());
         Assert.False(show.GetProperty("CanPlay").GetBoolean());
-        Assert.Equal("2 episodes", Assert.Single(Texts(await Get($"items/{FakePlex.Show}/children"), "Detail")));
+        // A season goes by its show, except on the show's own page.
+        Assert.Equal(("A Show", "Season 1 · 2 episodes"), (Texts(recent, "Title")[^1], Texts(recent, "Detail")[^1]));
+        var seasons = await Get($"items/{FakePlex.Show}/children");
+        Assert.Equal(("Season 1", "2 episodes"), (Assert.Single(Texts(seasons, "Title")), Assert.Single(Texts(seasons, "Detail"))));
         var episodes = await Get($"items/{FakePlex.Season}/children");
         Assert.True(episodes.GetProperty("Wide").GetBoolean());
         Assert.Equal(["1. Pilot", "2. Second"], Texts(episodes, "Title"));
@@ -598,13 +602,13 @@ public sealed class PlexTests
             if (path == "/library/sections")
                 return Json(new { Directory = new[] { new { key = "1", type = "movie", title = "Films" }, new { key = "9", type = "movie", title = "Home Videos" }, new { key = "5", type = "artist", title = "Music" } } });
             if (path is "/library/sections/1/all") return Json(new { librarySectionID = 1, totalSize = 3, Metadata = movies[..3] });
-            if (path == "/library/recentlyAdded") return Json(new { Metadata = movies });
             if (path == "/hubs/search") return Json(new { Hub = new[] { new { type = "movie", Metadata = movies } } });
             var tv = new[]
             {
                 Tv(Show, "show", "A Show", null, 1), Tv(Season, "season", "Season 1", "A Show", 1),
                 Tv(Episode, "episode", "Pilot", "Season 1", 1), Tv(Episode + 1, "episode", "Second", "Season 1", 2),
             };
+            if (path == "/library/recentlyAdded") return Json(new { Metadata = movies.Append(tv[1]) });
             if (path == $"/library/metadata/{Show}/children") return Json(new { totalSize = 1, Metadata = tv[1..2] });
             if (path == $"/library/metadata/{Season}/children") return Json(new { totalSize = 2, Metadata = tv[2..] });
             if (Regex.Match(path, @"^/library/metadata/(\d+)$") is { Success: true } item)
