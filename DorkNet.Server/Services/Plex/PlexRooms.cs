@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DorkNet.Server.Controllers.Match;
 using Microsoft.Extensions.Caching.Memory;
 using StackExchange.Redis;
 
@@ -36,7 +37,8 @@ public sealed record PlexTurn(PlexPlay Play, DateTimeOffset At);
 /// when there is one (so any replica can answer), else in this process, and
 /// expire by themselves.
 /// </summary>
-public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time, ILogger<PlexRooms> log, IConnectionMultiplexer? redis = null) : IDisposable
+public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time, ILogger<PlexRooms> log,
+    IConnectionMultiplexer? redis = null, PlexConnections? connections = null) : IDisposable
 {
     /// <summary>A few missed reports, then the viewer counts as gone.</summary>
     private static readonly TimeSpan ReportLifetime = TimeSpan.FromSeconds(12);
@@ -48,13 +50,21 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
     /// or leaving loses no more than this.</summary>
     private const double SaveSeconds = 15;
 
+    /// <summary>What Plex asks for.</summary>
+    private static readonly TimeSpan RecordEvery = TimeSpan.FromSeconds(10), RecordChange = TimeSpan.FromSeconds(3);
+
     private readonly MemoryCache _local = new(new MemoryCacheOptions());
 
     private sealed record Report(string Instance, IReadOnlyList<PlexViewing> Screens);
 
     /// <summary>The live instance a player is in, or null.</summary>
     public (string Instance, long RoomId)? Where(long playerId) =>
-        presence.GetRoom(playerId) is { } room ? (PlayerPresenceService.InstanceKey(room), room.RoomId) : null;
+        presence.GetRoom(playerId) is { } room ? (Key(room), room.RoomId) : null;
+
+    /// <summary>Titles are numbers of one Plex server, so another one starts
+    /// with nothing.</summary>
+    private string Key(RoomInstanceDto room) => PlayerPresenceService.InstanceKey(room)
+        + (connections?.Current is { Library.Length: > 0 } server ? "@" + server.Library : "");
 
     /// <summary>The tracks an instance picked, for a title in one quality:
     /// a converted title has other tracks than the file.</summary>
@@ -71,7 +81,7 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
     /// going for them; null for those whose game doesn't say.</summary>
     public IReadOnlyDictionary<long, PlexViewing?> Viewers(string instance, long roomId, long title) =>
         presence.EnumerateActiveInstances(roomId, includePrivate: true)
-            .Where(i => PlayerPresenceService.InstanceKey(i.Room) == instance)
+            .Where(i => Key(i.Room) == instance)
             .SelectMany(i => i.PlayerIds).Distinct()
             .ToDictionary(id => id, id => Get<Report>(ReportKey(id)) is { } report && report.Instance == instance
                 ? report.Screens.FirstOrDefault(s => s.Title == title)
@@ -122,12 +132,32 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
         return true;
     }
 
+    private sealed record Recording(string State, DateTimeOffset At);
+
+    /// <summary>True for one report in a while, and when it starts or pauses:
+    /// that one goes to Plex (<see cref="PlexWatching"/>).</summary>
+    public bool TakeRecording(string instance, long title, string state)
+    {
+        var (won, now) = (false, time.GetUtcNow());
+        return Edit<Recording>(RecordingKey(instance, title), last =>
+        {
+            // Viewers can disagree for a moment around a pause.
+            var since = last is null ? TimeSpan.MaxValue : now - last.At;
+            won = since >= RecordEvery || last!.State != state && since >= RecordChange;
+            return won ? new Recording(state, now) : last;
+        }, TimeSpan.FromMinutes(5)) && won;
+    }
+
+    /// <summary>When that last was.</summary>
+    public DateTimeOffset? Recorded(string instance, long title) => Get<Recording>(RecordingKey(instance, title))?.At;
+
     public void Dispose() => _local.Dispose();
 
     private static string ChoiceKey(string instance, PlexLink link) => $"plex-choice:{link.Title}:{link.Kbps}:{instance}";
     private static string QueueKey(string instance) => $"plex-queue:{instance}";
     private static string TurnKey(string instance, string after) => $"plex-turn:{after}:{instance}";
     private static string StayKey(string instance, PlexLink link) => $"plex-stay:{link.Title}:{link.Kbps}:{link.Expires}:{instance}";
+    private static string RecordingKey(string instance, long title) => $"plex-recording:{title}:{instance}";
     private static string ReportKey(long playerId) => $"plex-viewer:{playerId}";
 
     private void Put<T>(string key, T value, TimeSpan lifetime)

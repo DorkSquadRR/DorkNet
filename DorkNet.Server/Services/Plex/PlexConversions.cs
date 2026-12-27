@@ -19,7 +19,7 @@ public sealed class PlexConversions(PlexService plex, ILogger<PlexConversions> l
     private static readonly TimeSpan IdleAfterSwitch = TimeSpan.FromSeconds(10);
 
     private readonly Lock _lock = new();
-    private readonly Dictionary<(long Title, int Kbps), Task<PlexConversion>> _open = [];
+    private readonly Dictionary<(string Library, long Title, int Kbps), Task<PlexConversion>> _open = [];
 
     public Task<PlexConversion> GetAsync(long ratingKey, CancellationToken ct) => GetAsync(ratingKey, 0, ct);
 
@@ -27,7 +27,7 @@ public sealed class PlexConversions(PlexService plex, ILogger<PlexConversions> l
     public async Task<PlexConversion> GetAsync(long ratingKey, int kbps, CancellationToken ct)
     {
         if (kbps <= 0) kbps = plex.ConvertBitrate;
-        var wanted = (ratingKey, kbps);
+        var wanted = (plex.Library, ratingKey, kbps);
         Task<PlexConversion> task;
         PlexConversion? evicted = null;
         lock (_lock)
@@ -56,7 +56,6 @@ public sealed class PlexConversions(PlexService plex, ILogger<PlexConversions> l
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!plex.IsConfigured) return;
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30));
         try
         {

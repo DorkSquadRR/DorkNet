@@ -233,14 +233,24 @@ public static class ServiceCollectionExtensions
         // request's own abort token ends the stream.
         services.AddHttpClient(DownloadsService.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan);
         services.AddSingleton<DownloadsService>();
-        // Plex on Remote Video Players. Off without DorkNet:Plex:BaseUrl and
-        // DorkNet:Plex:Token. No client timeout (films stream for hours;
+        // Plex on Remote Video Players. Off until an admin signs in to Plex or
+        // DorkNet:Plex:BaseUrl and DorkNet:Plex:Token are set. No client timeout (films stream for hours;
         // PlexService limits each wait itself), no redirects (the token must
         // not follow one elsewhere), and the token stays out of HTTP logs.
         services.AddHttpClient(PlexService.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
             .RedactLoggedHeaders([PlexService.TokenHeader]);
+        // A Home user's PIN is part of an address there: nothing is logged.
+        services.AddHttpClient(PlexTv.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers();
         services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<PlexConnections>();
+        services.AddHostedService(sp => sp.GetRequiredService<PlexConnections>());
+        services.AddSingleton<PlexTv>();
+        services.AddScoped<PlexAccounts>();
+        services.AddSingleton<PlexWatching>();
+        services.AddHostedService(sp => sp.GetRequiredService<PlexWatching>());
         services.AddSingleton<PlexService>();
         services.AddSingleton<PlexLinks>();
         services.AddSingleton<PlexRooms>();

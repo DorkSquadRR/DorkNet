@@ -36,14 +36,15 @@ public sealed class PlexLinks
 
     private readonly byte[] _key;
     private readonly TimeProvider _time;
+    private readonly PlexConnections? _connections;
 
-    public PlexLinks(IConfiguration config, TimeProvider time)
+    public PlexLinks(IConfiguration config, TimeProvider time, PlexConnections? connections = null)
     {
         var secret = AuthService.ConfiguredSecret(config);
         if (string.IsNullOrEmpty(secret))
             throw new InvalidOperationException("The server secret is required to sign Plex links.");
         _key = HKDF.DeriveKey(HashAlgorithmName.SHA256, Encoding.UTF8.GetBytes(secret), 32, salt: null, info: Info);
-        _time = time;
+        (_time, _connections) = (time, connections);
     }
 
     /// <summary>The "Video Url" value for a title.</summary>
@@ -83,6 +84,8 @@ public sealed class PlexLinks
     {
         var quality = link.Kbps == 0 ? "" : link.Kbps.ToString(CultureInfo.InvariantCulture);
         var text = string.Create(CultureInfo.InvariantCulture, $"{link.Title}:{link.Expires}") + (quality.Length > 0 ? ":" + quality : "");
+        // Another server has another title by that number.
+        if (_connections?.Current is { Library.Length: > 0 } server) text += "@" + server.Library;
         var signature = Convert.ToHexStringLower(HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(text)).AsSpan(0, SignatureBytes));
         return string.Create(CultureInfo.InvariantCulture, $"{link.Title}-{(quality.Length > 0 ? quality + "-" : "")}{link.Expires}-{signature}");
     }
