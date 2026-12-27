@@ -518,14 +518,31 @@ form.
 Optional. Connects one Plex Media Server, so allowed players can browse it in
 the game and play titles on a Remote Video Player for the whole room.
 
+**Connecting it.** Sign in with Plex on the admin panel's Plex page. That opens
+Plex's own sign-in page, then you pick the server, the libraries players see
+and, if you like, whose Plex history gets what rooms watch. This server has to
+reach `plex.tv` and the Plex server for that; it tries the addresses Plex lists
+for the server (turn on Remote Access unless both are on one network) and looks
+again when one stops answering. Plex's relay is the last resort and too slow
+for most videos.
+
+The environment works too, for a server without an admin panel or an address
+Plex doesn't know. It is used while nobody is signed in to Plex. `BaseUrl` is
+also the first address tried for a server picked on the page.
+
 ```env
 # The Plex server, as this server reaches it (not as players do).
 DorkNet__Plex__BaseUrl=http://<plex host>:32400
 # An X-Plex-Token for that server. Secret: it is never sent to players.
 DorkNet__Plex__Token=<token>
 # Optional: only these libraries, by name, comma separated. Default: all
-# movie and TV libraries.
+# movie and TV libraries. Only for the server set here.
 DorkNet__Plex__Libraries=Movies,TV Shows
+```
+
+These apply either way:
+
+```env
 # Optional: tallest picture (default 1080) and highest bitrate in kbps
 # (default 12000) that is passed through without converting.
 DorkNet__Plex__MaxHeight=1080
@@ -542,6 +559,18 @@ DorkNet__Plex__OriginalBitrate=40000
 Nobody has access until you give it: tick **Plex on video players** on the
 player in the admin panel ([`docs/admin.md`](admin.md#plex-on-video-players-players)).
 Admins always have it.
+
+**What is stored.** The sign-in is one row in the database (`PlexAccount`). Its
+Plex tokens are encrypted with a key that depends on the server secret, so
+changing the secret means signing in to Plex again. No token is sent to a
+browser or a game. Other replicas follow a change within 15 seconds.
+
+**Watch history.** With a user picked, their Plex account gets what each room
+watches: where it is (every 10 seconds, once per room however many watch) and
+what was finished. Any user of the account's Plex Home can be picked, if the
+server is shared with them. One with a PIN needs it once, when picked; it goes
+to Plex and is neither stored nor logged. Without a user Plex records nothing.
+Each player's own place is kept here in any case.
 
 **What plays how.** MP4 files with H.264 video and AAC audio, within the
 limits above, are passed through as they are. For everything else the server
@@ -570,8 +599,9 @@ that upload is the limit.
 **Links.** A pick is a link such as `https://cdn.<apex>/video/plex/<id>-<expiry>-<signature>.mp4`,
 or `<id>-<kbps>-<expiry>-<signature>.mp4` for a picked quality.
 The game fetches it without signing in, so the signature is the check: a link
-works for that one title, for 24 hours, and changing the server secret ends
-all of them. Replicas must share the server secret, as they already do.
+works for that one title, for 24 hours. Changing the server secret ends all of
+them, and so does changing to another Plex server or signing in for the
+first time when the server came from the environment. Replicas must share the server secret, as they already do.
 Conversions are kept in the memory of the replica that started them, so with
 several replicas route `/video/plex/` to one of them. A title's subtitle files
 are at `<link>/subtitles/<id>`, open to whoever has the link.
@@ -581,7 +611,7 @@ is doing. That, the room's subtitles and sound, and its queue are kept in Redis
 when it is configured, otherwise in memory, and expire by themselves. With
 several replicas, configure Redis: it is also what lets only one of a room's
 owners start the next title. How far each player got in what they watched is
-in the database (`PlexProgress`), and goes when their account is deleted.
+in the database (`PlexProgress`), separately for each Plex server, and goes when their account is deleted.
 
 **Behind a CDN or proxy**, keep `/video/plex/*` out of the cache (on
 Cloudflare: a Cache Rule with *Bypass cache*). Responses say

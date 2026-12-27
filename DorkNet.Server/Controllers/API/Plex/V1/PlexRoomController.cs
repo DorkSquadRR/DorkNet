@@ -29,7 +29,8 @@ namespace DorkNet.Server.Controllers.API.Plex.V1;
 [PlexOpen]
 [RequestSizeLimit(8 * 1024)]
 public sealed class PlexRoomController(
-    PlexService plex, PlexLinks links, PlexRooms rooms, PlexHistory history, PlexUpNext upNext, DorkNetDbContext db) : ControllerBase
+    PlexService plex, PlexLinks links, PlexRooms rooms, PlexHistory history, PlexUpNext upNext, PlexWatching watching,
+    DorkNetDbContext db) : ControllerBase
 {
     private const int MaxScreens = 4;
     private const double MaxSeconds = 1_000_000;
@@ -70,10 +71,11 @@ public sealed class PlexRoomController(
             .Where(s => s.Link is not null && States.Contains(s.Screen!.State ?? ""))
             .Select(s => (Screen: s.Screen!, Link: s.Link!.Value)).ToList();
         if (rooms.Where(me) is not var (instance, roomId)) return Ok(new { Screens = Array.Empty<object>() });
-        rooms.Heard(me, instance, screens.Select(s => new PlexViewing(s.Link.Title, s.Screen.State!,
-            Math.Clamp(s.Screen.Position, 0, MaxSeconds), Math.Clamp(s.Screen.Drift, -MaxSeconds, MaxSeconds), s.Screen.AnyFormat)).ToList());
+        var viewings = screens.Select(s => new PlexViewing(s.Link.Title, s.Screen.State!,
+            Math.Clamp(s.Screen.Position, 0, MaxSeconds), Math.Clamp(s.Screen.Drift, -MaxSeconds, MaxSeconds), s.Screen.AnyFormat)).ToList();
+        rooms.Heard(me, instance, viewings);
         var answers = new List<object>();
-        foreach (var (screen, link) in screens)
+        foreach (var ((screen, link), viewing) in screens.Zip(viewings))
         {
             var choice = rooms.Choice(instance, link);
             string? next = null;
@@ -81,7 +83,8 @@ public sealed class PlexRoomController(
                 try
                 {
                     if (rooms.Moved(me, link.Title, screen.Position) && await plex.GetItemAsync(link.Title, ct) is { } item)
-                        await history.SaveAsync(me, item, Math.Clamp(screen.Position, 0, MaxSeconds), ct);
+                        await history.SaveAsync(me, item, viewing.Position, ct);
+                    await watching.HeardAsync(instance, link.Title, viewing, ct);
                     if (screen.Length > 0 && screen.Length - screen.Position <= AnnounceSeconds)
                         next = await upNext.AnnounceAsync(instance, roomId, link, ct);
                 }

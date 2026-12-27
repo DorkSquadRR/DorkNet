@@ -21,12 +21,12 @@ public sealed class PlexHistory(DorkNetDbContext db, PlexService plex)
 
     public async Task SaveAsync(long playerId, PlexItem item, double position, CancellationToken ct)
     {
-        var (at, now) = ((int)position, DateTime.UtcNow);
+        var (at, now, library) = ((int)position, DateTime.UtcNow, plex.Library);
         var watched = item.Duration is TimeSpan length && IsWatched(length, position);
         if (await Update() > 0) return;
         var row = new PlexProgressEntity
         {
-            PlayerId = playerId, Title = item.Id, Show = item.Type == "episode" ? item.ShowId : null,
+            PlayerId = playerId, Library = library, Title = item.Id, Show = item.Type == "episode" ? item.ShowId : null,
             Position = at, Watched = watched, UpdatedAt = now,
         };
         db.PlexProgress.Add(row);
@@ -38,22 +38,25 @@ public sealed class PlexHistory(DorkNetDbContext db, PlexService plex)
             await Update();
         }
 
-        Task<int> Update() => db.PlexProgress.Where(p => p.PlayerId == playerId && p.Title == item.Id)
+        Task<int> Update() => db.PlexProgress.Where(p => p.PlayerId == playerId && p.Library == library && p.Title == item.Id)
             .ExecuteUpdateAsync(s => s.SetProperty(p => p.Position, at).SetProperty(p => p.Watched, watched).SetProperty(p => p.UpdatedAt, now), ct);
     }
 
     /// <summary>Seconds to go on from; 0 for a title not begun, or seen.</summary>
-    public async Task<int> PositionAsync(long playerId, long title, CancellationToken ct) =>
-        await db.PlexProgress.Where(p => p.PlayerId == playerId && p.Title == title && !p.Watched)
+    public async Task<int> PositionAsync(long playerId, long title, CancellationToken ct)
+    {
+        var library = plex.Library;
+        return await db.PlexProgress.Where(p => p.PlayerId == playerId && p.Library == library && p.Title == title && !p.Watched)
             .Select(p => p.Position).FirstOrDefaultAsync(ct);
+    }
 
     /// <summary>The titles a player left part-way, and the next episode of
     /// shows where they finished one, last watched first. One per show.</summary>
     /// <returns>Seconds left, or null for an episode not begun.</returns>
     public async Task<IReadOnlyList<(PlexItem Item, TimeSpan? Left)>> ContinueAsync(long playerId, CancellationToken ct)
     {
-        var since = DateTime.UtcNow - Listed;
-        var rows = (await db.PlexProgress.AsNoTracking().Where(p => p.PlayerId == playerId && p.UpdatedAt >= since)
+        var (since, library) = (DateTime.UtcNow - Listed, plex.Library);
+        var rows = (await db.PlexProgress.AsNoTracking().Where(p => p.PlayerId == playerId && p.Library == library && p.UpdatedAt >= since)
                 .OrderByDescending(p => p.UpdatedAt).Take(MaxRead).ToListAsync(ct))
             .DistinctBy(p => p.Show ?? p.Title)
             .Where(p => !p.Watched || p.Show is not null).Take(MaxListed).ToList();

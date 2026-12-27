@@ -24,7 +24,7 @@ namespace DorkNet.Server.Tests;
 /// <summary>Plex on Remote Video Players: who may browse, what they may see,
 /// and that a picked title reaches the game as a seekable MP4 whether Plex
 /// stores it that way or has to convert it (HLS).</summary>
-public sealed class PlexTests
+public sealed partial class PlexTests
 {
     private const long DirectMovie = 100, ConvertedMovie = 101, PrivateMovie = 900;
 

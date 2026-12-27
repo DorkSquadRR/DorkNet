@@ -1,9 +1,11 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace DorkNet.Server.Data.Entities;
 
 /// <summary>
 /// How far a player is in a Plex title. Kept here because the whole server
 /// shares one Plex account, which can remember only one place per title.
-/// One row per (PlayerId, Title), written while the title plays on a Remote
+/// One row per (PlayerId, Library, Title), written while the title plays on a Remote
 /// Video Player near them (<c>POST api/plex/v1/room/report</c>).
 /// </summary>
 public class PlexProgressEntity
@@ -11,6 +13,11 @@ public class PlexProgressEntity
     public long Id { get; set; }
 
     public long PlayerId { get; set; }
+
+    /// <summary>The Plex server the title is on: its machine identifier, or
+    /// empty for the one from the environment.</summary>
+    [MaxLength(128)]
+    public string Library { get; set; } = string.Empty;
 
     /// <summary>The Plex ratingKey of the film or episode.</summary>
     public long Title { get; set; }

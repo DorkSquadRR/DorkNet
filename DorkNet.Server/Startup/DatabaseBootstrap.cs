@@ -355,8 +355,53 @@ public static class DatabaseBootstrap
                       "UpdatedAt" TEXT NOT NULL
                   );
                   """,
-            @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_PlexProgress_PlayerId_Title"" ON ""PlexProgress"" (""PlayerId"", ""Title"");",
+            // The server's id came later. SQLite has it from the migration,
+            // and no ADD COLUMN IF NOT EXISTS.
+            db.Database.IsNpgsql()
+                ? """ALTER TABLE "PlexProgress" ADD COLUMN IF NOT EXISTS "Library" character varying(128) NOT NULL DEFAULT '';"""
+                : "SELECT 1;",
+            @"DROP INDEX IF EXISTS ""IX_PlexProgress_PlayerId_Title"";",
+            @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_PlexProgress_PlayerId_Library_Title"" ON ""PlexProgress"" (""PlayerId"", ""Library"", ""Title"");",
             @"CREATE INDEX IF NOT EXISTS ""IX_PlexProgress_PlayerId_UpdatedAt"" ON ""PlexProgress"" (""PlayerId"", ""UpdatedAt"");",
+            db.Database.IsNpgsql()
+                ? """
+                  CREATE TABLE IF NOT EXISTS "PlexAccount" (
+                      "Id" integer NOT NULL CONSTRAINT "PK_PlexAccount" PRIMARY KEY,
+                      "AccountId" character varying(128) NOT NULL,
+                      "AccountName" character varying(128) NOT NULL,
+                      "AccountToken" text NOT NULL,
+                      "ServerId" character varying(128) NULL,
+                      "ServerName" character varying(128) NULL,
+                      "ServerUrl" character varying(512) NULL,
+                      "ServerRelay" boolean NOT NULL DEFAULT false,
+                      "ServerToken" text NULL,
+                      "Libraries" text NULL,
+                      "WatcherId" character varying(128) NULL,
+                      "WatcherName" character varying(128) NULL,
+                      "WatcherToken" text NULL,
+                      "WatcherError" character varying(256) NULL,
+                      "UpdatedAt" timestamp with time zone NOT NULL DEFAULT now()
+                  );
+                  """
+                : """
+                  CREATE TABLE IF NOT EXISTS "PlexAccount" (
+                      "Id" INTEGER NOT NULL CONSTRAINT "PK_PlexAccount" PRIMARY KEY,
+                      "AccountId" TEXT NOT NULL,
+                      "AccountName" TEXT NOT NULL,
+                      "AccountToken" TEXT NOT NULL,
+                      "ServerId" TEXT NULL,
+                      "ServerName" TEXT NULL,
+                      "ServerUrl" TEXT NULL,
+                      "ServerRelay" INTEGER NOT NULL DEFAULT 0,
+                      "ServerToken" TEXT NULL,
+                      "Libraries" TEXT NULL,
+                      "WatcherId" TEXT NULL,
+                      "WatcherName" TEXT NULL,
+                      "WatcherToken" TEXT NULL,
+                      "WatcherError" TEXT NULL,
+                      "UpdatedAt" TEXT NOT NULL
+                  );
+                  """,
         };
         foreach (var sql in statements)
             await db.Database.ExecuteSqlRawAsync(sql);

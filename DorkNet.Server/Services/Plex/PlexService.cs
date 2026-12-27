@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DorkNet.Server.Services.Plex;
 
@@ -12,12 +14,11 @@ public sealed class PlexUnavailableException(string message, Exception? inner = 
 /// Reads one shared Plex Media Server for the watch's video page and streams
 /// its files to Remote Video Players.
 ///
-/// Configured with <c>DorkNet:Plex:BaseUrl</c> and <c>DorkNet:Plex:Token</c>;
-/// without both, <see cref="IsConfigured"/> is false and the feature is off.
-/// The token is only ever sent to that one address, in a header, and never
-/// reaches a game client. <c>DorkNet:Plex:Libraries</c> (comma-separated
-/// names) limits which libraries players see; titles from any other library
-/// can be neither listed nor played.
+/// Which server that is can change while running (<see cref="PlexConnections"/>);
+/// without one, <see cref="IsConfigured"/> is false and the feature is off.
+/// The token is only ever sent to that server's address, in a header, and
+/// never reaches a game client. Titles from a library that isn't shared can
+/// be neither listed nor played.
 ///
 /// A file the game can open as it is gets passed through when it is within
 /// <c>MaxHeight</c> (1080) and <c>MaxBitrate</c> (12000 kbps). Anything else
@@ -42,27 +43,14 @@ public sealed class PlexService : IDisposable
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<PlexService> _log;
-    private readonly Uri? _baseUri;
-    private readonly string? _token;
-    private readonly HashSet<string>? _libraries;
+    private readonly PlexConnections _connections;
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 64 * 1024 * 1024 });
 
-    public PlexService(IConfiguration config, IHttpClientFactory httpClientFactory, ILogger<PlexService> log)
+    public PlexService(IConfiguration config, IHttpClientFactory httpClientFactory, ILogger<PlexService> log, PlexConnections? connections = null)
     {
         _httpClientFactory = httpClientFactory;
         _log = log;
-        var baseUrl = config["DorkNet:Plex:BaseUrl"]?.Trim();
-        var token = config["DorkNet:Plex:Token"]?.Trim();
-        if (!string.IsNullOrEmpty(baseUrl) && !string.IsNullOrEmpty(token)
-            && Uri.TryCreate(baseUrl.TrimEnd('/') + "/", UriKind.Absolute, out var uri)
-            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
-        {
-            _baseUri = uri;
-            _token = token;
-        }
-        var libraries = (config["DorkNet:Plex:Libraries"] ?? "")
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (libraries.Length > 0) _libraries = new(libraries, StringComparer.OrdinalIgnoreCase);
+        _connections = connections ?? new PlexConnections(config, NullLogger<PlexConnections>.Instance);
         var maxHeight = config.GetValue<int?>("DorkNet:Plex:MaxHeight") ?? 0;
         MaxHeight = maxHeight > 0 ? maxHeight : 1080;
         var maxBitrate = config.GetValue<int?>("DorkNet:Plex:MaxBitrate") ?? 0;
@@ -72,14 +60,15 @@ public sealed class PlexService : IDisposable
 
         OriginalBitrate = Math.Max(0, config.GetValue<int?>("DorkNet:Plex:OriginalBitrate") ?? 40000);
 
-        if (IsConfigured)
-            log.LogInformation("[plex] using {Host}, files up to {MaxHeight}p / {MaxBitrate} kbps as they are, {Conversions} conversions at {ConvertBitrate} kbps, originals up to {OriginalBitrate} kbps, {Libraries}",
-                _baseUri!.Authority, MaxHeight, MaxBitrate, MaxConversions, ConvertBitrate, OriginalBitrate, _libraries is null ? "all movie and TV libraries" : $"libraries: {string.Join(", ", _libraries)}");
-        else if (!string.IsNullOrEmpty(baseUrl) || !string.IsNullOrEmpty(token))
-            log.LogWarning("[plex] off: DorkNet:Plex:BaseUrl (http/https) and DorkNet:Plex:Token must both be set");
+        log.LogInformation("[plex] files up to {MaxHeight}p / {MaxBitrate} kbps as they are, {Conversions} conversions at {ConvertBitrate} kbps, originals up to {OriginalBitrate} kbps",
+            MaxHeight, MaxBitrate, MaxConversions, ConvertBitrate, OriginalBitrate);
     }
 
-    public bool IsConfigured => _baseUri is not null;
+    public bool IsConfigured => _connections.Current is not null;
+    /// <summary>Whose titles these are; see <see cref="PlexConnection"/>.</summary>
+    public string Library => _connections.Current?.Library ?? "";
+    // An admin may sign out while something is on.
+    private PlexConnection Connection => _connections.Current ?? throw new PlexUnavailableException("There is no Plex server.");
     public int MaxHeight { get; }
     /// <summary>Kbps; files above it are converted instead of passed through.</summary>
     public int MaxBitrate { get; }
@@ -118,14 +107,21 @@ public sealed class PlexService : IDisposable
             : item.Media.SelectMany(m => m.Streams).Where(s => s.Key is not null).DistinctBy(s => s.Id).ToList();
 
     /// <summary>The movie and TV libraries players may browse.</summary>
-    public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct) =>
+    public async Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct)
+    {
+        var shared = Connection.Shared;
+        var all = await GetAllSectionsAsync(ct);
+        return shared is null ? all : all.Where(shared).ToList();
+    }
+
+    /// <summary>Those and the ones players don't see, for admins.</summary>
+    public Task<IReadOnlyList<PlexSection>> GetAllSectionsAsync(CancellationToken ct) =>
         CachedAsync<IReadOnlyList<PlexSection>>("sections", async () =>
         {
             using var doc = await GetJsonAsync("library/sections", ct);
             return PlexItem.Array(Container(doc), "Directory")
                 .Select(d => (Id: PlexItem.Long(d, "key"), Title: PlexItem.Str(d, "title") ?? "", Type: PlexItem.Str(d, "type") ?? ""))
-                .Where(s => s.Id is not null && (s.Type is "movie" or "show")
-                            && (_libraries is null || _libraries.Contains(s.Title)))
+                .Where(s => s.Id is not null && s.Type is "movie" or "show")
                 .Select(s => new PlexSection(s.Id!.Value, s.Title, s.Type))
                 .ToList();
         });
@@ -197,6 +193,7 @@ public sealed class PlexService : IDisposable
 
     private async Task<byte[]?> GetFileAsync(string key, string pathAndQuery, string accept, int maxBytes, CancellationToken ct)
     {
+        key = $"{Connection.Number}:{key}";
         if (_cache.TryGetValue(key, out byte[]? hit)) return hit;
         try
         {
@@ -240,10 +237,28 @@ public sealed class PlexService : IDisposable
     /// playlists, so anything outside it is refused.</summary>
     internal async Task<HttpResponseMessage> TranscoderAsync(string pathAndQuery, string? sessionId, CancellationToken ct)
     {
-        var root = new Uri(_baseUri ?? throw new InvalidOperationException("Plex is not configured."), "video/:/transcode/universal/");
+        var root = new Uri(Connection.BaseUri, "video/:/transcode/universal/");
         if (!Uri.TryCreate(root, pathAndQuery, out var url) || !root.IsBaseOf(url))
             throw new PlexUnavailableException("Plex pointed outside its transcoder.");
         return await SendAsync(HttpMethod.Get, url.AbsoluteUri, "*/*", range: null, ct, sessionId);
+    }
+
+    /// <summary>Tells Plex what its watcher is at.</summary>
+    /// <param name="client">Told apart by it from others watching.</param>
+    internal async Task<HttpStatusCode> SendTimelineAsync(PlexConnection on, PlexItem item, string state, double position, string client)
+    {
+        using var timeout = new CancellationTokenSource(ApiTimeout);
+        try
+        {
+            using var res = await SendAsync(HttpMethod.Post, string.Create(CultureInfo.InvariantCulture,
+                $":/timeline?key=%2Flibrary%2Fmetadata%2F{item.Id}&ratingKey={item.Id}&identifier=com.plexapp.plugins.library&state={state}&time={(long)(position * 1000)}&duration={(long)(item.Duration?.TotalMilliseconds ?? 0)}"),
+                "application/json", range: null, timeout.Token, client, on with { Token = on.WatcherToken! }, session: $"{client}-{item.Id}");
+            return res.StatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            throw new PlexUnavailableException("Plex didn't answer.", ex);
+        }
     }
 
     public void Dispose() => _cache.Dispose();
@@ -274,6 +289,7 @@ public sealed class PlexService : IDisposable
 
     private async Task<T> CachedAsync<T>(string key, Func<Task<T>> load) where T : class
     {
+        key = $"{Connection.Number}:{key}";
         if (_cache.TryGetValue(key, out T? hit) && hit is not null) return hit;
         var value = await load();
         // Lists are small next to artwork; a flat estimate keeps the limit honest.
@@ -308,11 +324,15 @@ public sealed class PlexService : IDisposable
     }
 
     private async Task<HttpResponseMessage> SendAsync(
-        HttpMethod method, string pathAndQuery, string accept, string? range, CancellationToken ct, string? clientId = null)
+        HttpMethod method, string pathAndQuery, string accept, string? range, CancellationToken ct, string? clientId = null,
+        PlexConnection? to = null, string? session = null)
     {
-        if (_baseUri is null) throw new InvalidOperationException("Plex is not configured.");
-        using var req = new HttpRequestMessage(method, new Uri(_baseUri, pathAndQuery));
-        req.Headers.TryAddWithoutValidation(TokenHeader, _token);
+        to ??= Connection;
+        // Not Uri's own joining: ":/timeline" would be a bad address to it.
+        var url = pathAndQuery.StartsWith("http", StringComparison.Ordinal) ? pathAndQuery : to.BaseUri.AbsoluteUri + pathAndQuery;
+        using var req = new HttpRequestMessage(method, url);
+        req.Headers.TryAddWithoutValidation(TokenHeader, to.Token);
+        if (session is not null) req.Headers.TryAddWithoutValidation("X-Plex-Session-Identifier", $"dorknet-{session}");
         req.Headers.TryAddWithoutValidation("X-Plex-Client-Identifier", clientId is null ? "dorknet-server" : $"dorknet-{clientId}");
         req.Headers.TryAddWithoutValidation("X-Plex-Product", "DorkNet");
         req.Headers.Accept.ParseAdd(accept);
