@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, get } from '../lib/api';
 import { useApi } from '../lib/useApi';
-import { useToast } from '../components/Toast';
+import { usePlayerToast } from '../components/Toast';
 import { Confirm } from '../components/Confirm';
 import { RefreshCw, Search, Trash } from '../components/Icons';
 import { relativeTime } from '../lib/format';
@@ -45,7 +45,7 @@ interface AvatarItem {
 // detail modal. The recipient is fixed to the open player, so there's
 // no picker and no page chrome — just the reward builder, presentation
 // options, and that player's pending-gift inbox.
-export function GiftPanel({ playerId }: { playerId: number }) {
+export function GiftPanel({ playerId, username }: { playerId: number; username: string }) {
   const [includeItem, setIncludeItem] = useState(true);
   const [includeCurrency, setIncludeCurrency] = useState(false);
   const [includeXp, setIncludeXp] = useState(false);
@@ -64,7 +64,7 @@ export function GiftPanel({ playerId }: { playerId: number }) {
 
   const [busy, setBusy] = useState(false);
   const [pendingRefreshKey, setPendingRefreshKey] = useState(0);
-  const toast = useToast();
+  const toast = usePlayerToast(username);
 
   const send = async () => {
     if (!includeItem && !includeCurrency && !includeXp) {
@@ -108,7 +108,7 @@ export function GiftPanel({ playerId }: { playerId: number }) {
         Drops a wrapped gift box on this player's HUD — they tap to open it and the rewards land in their inventory / wallet.
       </p>
 
-      <PendingGifts playerId={playerId} refreshKey={pendingRefreshKey} />
+      <PendingGifts playerId={playerId} username={username} refreshKey={pendingRefreshKey} />
 
       <div className="grid grid-cols-1 lg:grid-cols-[1fr,360px] gap-4">
         <div className="card !p-5 space-y-4">
@@ -293,13 +293,13 @@ interface PendingGift {
   createdAt: string;
 }
 
-function PendingGifts({ playerId, refreshKey }: { playerId: number; refreshKey: number }) {
+function PendingGifts({ playerId, username, refreshKey }: { playerId: number; username: string; refreshKey: number }) {
   const [rows, setRows] = useState<PendingGift[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<PendingGift | null>(null);
-  const toast = useToast();
+  const toast = usePlayerToast(username);
 
   const load = async () => {
     setLoading(true);

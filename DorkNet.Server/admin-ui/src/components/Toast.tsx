@@ -12,12 +12,20 @@ export function useToast(): Ctx {
   return ctx;
 }
 
+// Messages about one player start with their handle. A slow action can finish
+// after the admin has moved on to someone else's panel.
+export function usePlayerToast(username: string): Ctx {
+  const { push } = useToast();
+  return { push: (text, kind) => push(`@${username}: ${text}`, kind) };
+}
+
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<ToastMsg[]>([]);
   const push = useCallback((text: string, kind: Kind = 'info') => {
     const id = Date.now() + Math.random();
     setItems(prev => [...prev, { id, kind, text }]);
-    setTimeout(() => setItems(prev => prev.filter(t => t.id !== id)), 4000);
+    // Errors can ask the reader to check something first; leave time to read them.
+    setTimeout(() => setItems(prev => prev.filter(t => t.id !== id)), kind === 'error' ? 8000 : 4000);
   }, []);
 
   return (

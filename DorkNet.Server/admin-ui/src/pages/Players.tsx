@@ -6,7 +6,7 @@ import { absoluteTime, currencyName, num, relativeTime } from '../lib/format';
 import { PageHeader } from '../components/PageHeader';
 import { Modal } from '../components/Modal';
 import { Confirm } from '../components/Confirm';
-import { useToast } from '../components/Toast';
+import { usePlayerToast, useToast } from '../components/Toast';
 import { Empty } from '../components/Empty';
 import { TabPanel, Tabs } from '../components/Tabs';
 import { RefreshCw, Search } from '../components/Icons';
@@ -25,6 +25,13 @@ export function Players({ embedded }: { embedded?: boolean } = {}) {
   const focus = Number(params.get('focus')) || null;
   const [selectedId, setSelectedId] = useState<number | null>(focus);
   useEffect(() => { setSelectedId(focus); }, [focus]);
+  // The open player right now, or null once this page is gone. Removing an
+  // account can finish after the admin has opened someone else or left.
+  const liveSelection = useRef<number | null>(null);
+  useEffect(() => {
+    liveSelection.current = selectedId;
+    return () => { liveSelection.current = null; };
+  }, [selectedId]);
   const closePlayer = () => {
     setSelectedId(null);
     if (params.has('focus')) {
@@ -37,23 +44,33 @@ export function Players({ embedded }: { embedded?: boolean } = {}) {
   // Debounced search — the watch admin sat on /api/admin/v1/players for
   // every keypress, blowing through the SQLite write lock pool. 200ms
   // is enough to feel responsive without thrashing the DB.
+  // Only the latest search is applied: a slow answer for "ann" must not
+  // replace the rows for "anna".
   const search = useMemo(() => {
-    const handler = (q: string) => {
+    let latest = 0;
+    const handler = (q: string, seq: number) => {
       setLoading(true);
       setErr(null);
       get<Player[]>(`/players?take=200${q ? `&query=${encodeURIComponent(q)}` : ''}`)
-        .then(setRows)
-        .catch(e => setErr((e as Error).message))
-        .finally(() => setLoading(false));
+        .then(r => { if (seq === latest) setRows(r); })
+        .catch(e => { if (seq === latest) setErr((e as Error).message); })
+        .finally(() => { if (seq === latest) setLoading(false); });
     };
     let t: number | undefined;
     return (q: string) => {
       window.clearTimeout(t);
-      t = window.setTimeout(() => handler(q), 200);
+      const seq = ++latest;
+      t = window.setTimeout(() => handler(q, seq), 200);
     };
   }, []);
 
   useEffect(() => { search(query); }, [query, search]);
+
+  // Player actions can finish after the search box has changed; reload what
+  // it says now, not what it said when the action started.
+  const currentQuery = useRef(query);
+  currentQuery.current = query;
+  const reloadRows = () => search(currentQuery.current);
 
   // The menu's "Find a player" box navigates here with ?query=.
   const urlQuery = params.get('query') ?? '';
@@ -138,8 +155,8 @@ export function Players({ embedded }: { embedded?: boolean } = {}) {
           <PlayerPanel
             key={selectedId}
             id={selectedId}
-            onChanged={() => search(query)}
-            onDeleted={() => { closePlayer(); search(query); }}
+            onChanged={reloadRows}
+            onDeleted={() => { if (liveSelection.current === selectedId) closePlayer(); reloadRows(); }}
           />
         </Modal>
       )}
@@ -286,7 +303,7 @@ export function PlayerPanel({ id, online, whereabouts, onChanged, onDeleted }: {
         {tab === 'overview' && <OverviewTab data={data} />}
         {tab === 'mod'      && <ModerationTab data={data} onChanged={changed} />}
         {tab === 'grants'   && <GrantsTab    data={data} onChanged={changed} />}
-        {tab === 'gift'     && <GiftPanel    playerId={data.id} />}
+        {tab === 'gift'     && <GiftPanel    playerId={data.id} username={data.username} />}
         {tab === 'profile'  && <ProfileTab   data={data} onChanged={changed} onDeleted={() => onDeleted?.()} />}
       </TabPanel>
 
@@ -302,7 +319,7 @@ export function PlayerPanel({ id, online, whereabouts, onChanged, onDeleted }: {
             toast.push(`Kicked @${data.username}`, 'success');
             changed();
           } catch (e) {
-            toast.push((e as Error).message, 'error');
+            toast.push(`@${data.username}: ${(e as Error).message}`, 'error');
           }
         }}
       />
@@ -344,7 +361,7 @@ function Field({ label, value, mono }: { label: string; value: React.ReactNode; 
 // ── Moderation actions: ban, unban, kick, promote, demote ────────────
 
 function ModerationTab({ data, onChanged }: { data: PlayerDetail; onChanged: () => void }) {
-  const toast = useToast();
+  const toast = usePlayerToast(data.username);
   const [banDays, setBanDays] = useState(7);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
@@ -461,7 +478,7 @@ function ModerationTab({ data, onChanged }: { data: PlayerDetail; onChanged: () 
 // ── Grants: currency, XP, item, displayName, flags ───────────────────
 
 function GrantsTab({ data, onChanged }: { data: PlayerDetail; onChanged: () => void }) {
-  const toast = useToast();
+  const toast = usePlayerToast(data.username);
   const run = async (label: string, fn: () => Promise<unknown>) => {
     try {
       await fn();
@@ -571,7 +588,7 @@ function GrantsTab({ data, onChanged }: { data: PlayerDetail; onChanged: () => v
 // ── Profile: display name + role flags ───────────────────────────────
 
 function ProfileTab({ data, onChanged, onDeleted }: { data: PlayerDetail; onChanged: () => void; onDeleted: () => void }) {
-  const toast = useToast();
+  const toast = usePlayerToast(data.username);
   const [displayName, setDisplayName] = useState(data.displayName);
   const [username, setUsername] = useState(data.username);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -698,7 +715,7 @@ function DeleteAccountModal({ open, data, onClose, onDeleted }: {
   onClose: () => void;
   onDeleted: () => void;
 }) {
-  const toast = useToast();
+  const toast = usePlayerToast(data.username);
   const [confirmUsername, setConfirmUsername] = useState('');
   const [confirmPhrase, setConfirmPhrase] = useState('');
   const [reason, setReason] = useState('');
@@ -718,7 +735,7 @@ function DeleteAccountModal({ open, data, onClose, onDeleted }: {
           Reason: reason.trim() || null,
         },
       });
-      toast.push(`@${data.username} removed`, 'success');
+      toast.push('account removed', 'success');
       onClose();
       onDeleted();
     } catch (e) {

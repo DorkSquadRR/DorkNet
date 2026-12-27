@@ -62,6 +62,14 @@ export function Dashboard() {
     return () => window.clearInterval(id);
   }, [load]);
 
+  // The selection right now, or null once this page is gone. Removing an
+  // account can finish after the admin has picked someone else or left.
+  const liveSelection = useRef<number | null>(null);
+  useEffect(() => {
+    liveSelection.current = selected;
+    return () => { liveSelection.current = null; };
+  }, [selected]);
+
   // Opening a player from the list adds one history entry (so a phone's
   // back button returns to the list); switching between players replaces it.
   const select = (id: number | null) => {
@@ -169,7 +177,7 @@ export function Dashboard() {
                 <>in <Link to={`/rooms/${selectedOnline.currentRoom.roomId}`} className="text-brand-300 hover:underline">{selectedOnline.currentRoom.name}</Link></>
               ) : undefined}
               onChanged={load}
-              onDeleted={() => { select(null); load(); }}
+              onDeleted={() => { if (liveSelection.current === selected) select(null); load(); }}
             />
           </div>
         ) : (

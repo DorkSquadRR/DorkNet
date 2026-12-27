@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api } from '../lib/api';
-import { useToast } from '../components/Toast';
+import { usePlayerToast } from '../components/Toast';
 
 // Admin password reset, rendered as a card inside the player detail
 // modal's Profile tab. The target account is the open player, so there's
@@ -11,7 +11,7 @@ export function PasswordResetCard({ playerId, username }: { playerId: number; us
   const [pw2, setPw2] = useState('');
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
-  const toast = useToast();
+  const toast = usePlayerToast(username);
 
   const random = () => {
     // Simple human-friendly random password — letters, digits, and a

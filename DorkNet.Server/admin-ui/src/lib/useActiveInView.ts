@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 // Narrow screens scroll the tab strips sideways. This keeps the active item
-// of a strip visible, for example after opening a link to its last tab. It
+// of a strip visible, for example after opening a link to its last tab or narrowing the window. It
 // moves only the strip itself, never the page.
 export function useActiveInView<E extends HTMLElement>(active: string) {
   const strip = useRef<E>(null);
@@ -18,8 +18,10 @@ export function useActiveInView<E extends HTMLElement>(active: string) {
     reveal();
     // The labels change width when the web font arrives.
     let stale = false;
+    const resize = new ResizeObserver(reveal);
+    if (strip.current) resize.observe(strip.current);
     void document.fonts.ready.then(() => { if (!stale) reveal(); });
-    return () => { stale = true; };
+    return () => { stale = true; resize.disconnect(); };
   }, [active]);
   return strip;
 }

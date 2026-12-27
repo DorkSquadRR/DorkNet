@@ -38,8 +38,9 @@ export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Pro
   const timeoutMs = opts.timeoutMs ?? 15000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response | undefined;
   try {
-    const res = await fetch(API_BASE + path, {
+    res = await fetch(API_BASE + path, {
       ...opts,
       headers,
       body,
@@ -48,7 +49,13 @@ export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Pro
     return await readResponse<T>(res);
   } catch (err) {
     if ((err as Error).name === 'AbortError') {
-      throw new ApiError(0, `request timed out (${timeoutMs}ms)`);
+      // A write that got no complete answer may still have been applied, so
+      // say so: repeating a currency grant or a broadcast would double it.
+      const write = (opts.method ?? 'GET').toUpperCase() !== 'GET';
+      const message = !write ? `request timed out (${timeoutMs}ms)`
+        : res?.ok ? 'The server accepted this, but its reply was cut off. Check the result before trying again.'
+        : 'The server took too long to answer. This may still have gone through, so check the result before trying again.';
+      throw new ApiError(res?.status ?? 0, message);
     }
     throw err;
   } finally {
