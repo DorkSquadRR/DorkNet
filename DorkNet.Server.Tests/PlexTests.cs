@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Mvc.Testing;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -360,11 +361,7 @@ public sealed class PlexTests
     {
         using var fake = new FakePlex();
         using var factory = new DorkNetServerFactory();
-        using var app = factory.WithWebHostBuilder(b =>
-        {
-            foreach (var (k, v) in FakePlex.Settings) b.UseSetting(k, v);
-            b.ConfigureServices(s => s.AddHttpClient(PlexService.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => fake.Handler));
-        });
+        using var app = Host(factory, fake);
         using var client = app.CreateClient();
         var url = $"http://api.{factory.ApexDomain}/api/plex/v1/";
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(url + "status")).StatusCode);
@@ -393,7 +390,91 @@ public sealed class PlexTests
         }
     }
 
+    [Fact]
+    public async Task The_watch_browses_the_library_and_gets_a_link()
+    {
+        using var fake = new FakePlex();
+        using var factory = new DorkNetServerFactory();
+        using var app = Host(factory, fake);
+        using var client = app.CreateClient();
+        var url = $"http://api.{factory.ApexDomain}/api/plex/v1/";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(url + "libraries")).StatusCode);
+        var player = await GameClientSessionFactory.CreateAsync(client, factory.ApexDomain);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", player.AccessToken);
+
+        await Allow(app.Services, player.PlayerId, admin: false, plex: false);
+        foreach (var path in new[] { "libraries", "recent", "libraries/1/items", "search?q=file", $"items/{DirectMovie}", $"items/{FakePlex.Show}/children", $"items/{DirectMovie}/image" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(url + path)).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(url + $"items/{DirectMovie}/play", null)).StatusCode);
+
+        await Allow(app.Services, player.PlayerId, admin: false, plex: true);
+        async Task<JsonElement> Get(string path) => await client.GetFromJsonAsync<JsonElement>(url + path);
+        static string[] Texts(JsonElement page, string name) => [.. page.GetProperty("Items").EnumerateArray().Select(i => i.GetProperty(name).GetString()!)];
+
+        Assert.Contains((await Get("libraries")).EnumerateArray(), l => l.GetProperty("Id").GetInt64() == 1 && l.GetProperty("Title").GetString() == "Films");
+        var films = await Get("libraries/1/items?offset=0&count=50");
+        Assert.Equal(3, films.GetProperty("Total").GetInt32());
+        Assert.False(films.GetProperty("Wide").GetBoolean());
+        Assert.Equal("Direct File", Texts(films, "Title")[0]);
+        Assert.NotEmpty((await Get("recent")).GetProperty("Items").EnumerateArray());
+        Assert.NotEmpty((await Get("search?q=file")).GetProperty("Items").EnumerateArray());
+        Assert.Empty((await Get("search?q=f")).GetProperty("Items").EnumerateArray());
+
+        var show = await Get($"items/{FakePlex.Show}");
+        Assert.True(show.GetProperty("Folder").GetBoolean());
+        Assert.False(show.GetProperty("CanPlay").GetBoolean());
+        Assert.Equal("2 episodes", Assert.Single(Texts(await Get($"items/{FakePlex.Show}/children"), "Detail")));
+        var episodes = await Get($"items/{FakePlex.Season}/children");
+        Assert.True(episodes.GetProperty("Wide").GetBoolean());
+        Assert.Equal(["1. Pilot", "2. Second"], Texts(episodes, "Title"));
+        var pilot = await Get($"items/{FakePlex.Episode}");
+        Assert.Equal("A Show · Season 1", pilot.GetProperty("Heading").GetString());
+        Assert.Equal("S1 E1 · 1 min", pilot.GetProperty("Facts").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(url + $"items/{FakePlex.Episode}/children")).StatusCode);
+
+        var image = await client.GetAsync(url + $"items/{FakePlex.Episode}/image?wide=true");
+        Assert.Equal("image/jpeg", image.Content.Headers.ContentType!.MediaType);
+        Assert.Contains(fake.Requests, r => r.Contains("width=400&height=225") && r.Contains("still"));
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(url + $"items/{DirectMovie}/image")).StatusCode); // it has none
+
+        var play = await (await client.PostAsync(url + $"items/{FakePlex.Episode}/play", null)).Content.ReadFromJsonAsync<JsonElement>();
+        var link = play.GetProperty("Url").GetString()!;
+        Assert.Equal(FakePlex.Episode, app.Services.GetRequiredService<PlexLinks>().Read(link));
+        Assert.Equal("A Show · S1 E1 · Pilot", play.GetProperty("Title").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await client.PostAsync(url + $"items/{FakePlex.Show}/play", null)).StatusCode);
+
+        // The title on the bar is for every room owner, not just Plex users.
+        await Allow(app.Services, player.PlayerId, admin: false, plex: false);
+        async Task<string?> Playing(string? video) =>
+            (await (await client.PostAsJsonAsync(url + "nowplaying", new { VideoUrl = video })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("Title").GetString();
+        Assert.Equal("A Show · S1 E1 · Pilot", await Playing(link));
+        Assert.Null(await Playing(link.Replace(".mp4", "0.mp4")));
+        Assert.Null(await Playing(null));
+    }
+
+    [Fact]
+    public async Task The_watch_is_told_when_plex_is_down_or_missing()
+    {
+        foreach (var (fake, expected) in new[] { (new FakePlex { Down = true }, HttpStatusCode.ServiceUnavailable), (null, HttpStatusCode.NotFound) })
+        {
+            using var _ = fake;
+            using var factory = new DorkNetServerFactory();
+            using var app = fake is null ? factory.WithWebHostBuilder(_ => { }) : Host(factory, fake);
+            using var client = app.CreateClient();
+            var player = await GameClientSessionFactory.CreateAsync(client, factory.ApexDomain);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", player.AccessToken);
+            await Allow(app.Services, player.PlayerId, admin: true, plex: false);
+            Assert.Equal(expected, (await client.GetAsync($"http://api.{factory.ApexDomain}/api/plex/v1/libraries")).StatusCode);
+        }
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────
+
+    private static WebApplicationFactory<Program> Host(DorkNetServerFactory factory, FakePlex fake) => factory.WithWebHostBuilder(b =>
+    {
+        foreach (var (k, v) in FakePlex.Settings) b.UseSetting(k, v);
+        b.ConfigureServices(s => s.AddHttpClient(PlexService.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => fake.Handler));
+    });
 
     private static async Task Allow(IServiceProvider services, long playerId, bool admin, bool plex)
     {
@@ -461,6 +542,7 @@ public sealed class PlexTests
     private sealed class FakePlex : IHttpClientFactory, IDisposable
     {
         public const string Token = "plex-token-for-tests";
+        public const long Show = 500, Season = 501, Episode = 502;
         public static readonly (string, string)[] Settings =
         [
             ("Jwt:Secret", "plex-tests-secret-0000000000000000000000000000000000000000000000"),
@@ -518,8 +600,16 @@ public sealed class PlexTests
             if (path is "/library/sections/1/all") return Json(new { librarySectionID = 1, totalSize = 3, Metadata = movies[..3] });
             if (path == "/library/recentlyAdded") return Json(new { Metadata = movies });
             if (path == "/hubs/search") return Json(new { Hub = new[] { new { type = "movie", Metadata = movies } } });
+            var tv = new[]
+            {
+                Tv(Show, "show", "A Show", null, 1), Tv(Season, "season", "Season 1", "A Show", 1),
+                Tv(Episode, "episode", "Pilot", "Season 1", 1), Tv(Episode + 1, "episode", "Second", "Season 1", 2),
+            };
+            if (path == $"/library/metadata/{Show}/children") return Json(new { totalSize = 1, Metadata = tv[1..2] });
+            if (path == $"/library/metadata/{Season}/children") return Json(new { totalSize = 2, Metadata = tv[2..] });
             if (Regex.Match(path, @"^/library/metadata/(\d+)$") is { Success: true } item)
-                return Json(new { Metadata = movies.Where(m => m["ratingKey"].Equals(item.Groups[1].Value)) });
+                return Json(new { Metadata = movies.Concat(tv).Where(m => m["ratingKey"].Equals(item.Groups[1].Value)) });
+            if (path == "/photo/:/transcode") return Text("jpeg");
             if (path.StartsWith("/library/parts/"))
             {
                 var range = req.Headers.Range!.Ranges.Single();
@@ -558,6 +648,15 @@ public sealed class PlexTests
             ["ratingKey"] = id.ToString(), ["type"] = "movie", ["title"] = title, ["duration"] = 24000, ["librarySectionID"] = section,
             ["Media"] = new[] { new { container, videoCodec = "h264", audioCodec = "aac", height = 720, bitrate = 1000, Part = new[] { new { key = "/library/parts/1/file" } } } },
         };
+
+        private static Dictionary<string, object> Tv(long id, string type, string title, string? parent, int index)
+        {
+            var item = Movie(id, 1, "mkv", title);
+            (item["type"], item["index"], item["parentIndex"], item["leafCount"]) = (type, index, 1, 2);
+            (item["thumb"], item["parentThumb"]) = ("/library/still", "/library/poster");
+            if (parent is not null) (item["parentTitle"], item["grandparentTitle"]) = (parent, "A Show");
+            return item;
+        }
 
         private static HttpResponseMessage Json(object container) => Text(JsonSerializer.Serialize(new { MediaContainer = container }));
         private static HttpResponseMessage Text(string s) => new() { Content = new StringContent(s) };

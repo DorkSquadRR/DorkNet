@@ -171,6 +171,11 @@ public class Mod : MelonMod
         // hook that reads the game's session. See PlexPanel.
         public static bool   PlexPanel = true;
 
+        // "Video player" on the room's page in the watch, for its owners:
+        // browse the Plex library and control the room's video players. See
+        // VideoWatchPage.
+        public static bool   WatchVideoPage = true;
+
         // Play Plex titles on Remote Video Players with mpv, from the original
         // file, when UserData/mpv/libmpv-2.dll is there. false, or no such
         // file: the game's own player and the server's converted MP4. See
@@ -254,10 +259,17 @@ public class Mod : MelonMod
         }
 
         // Plex panel on Remote Video Players. The server decides who gets it.
-        if (Cfg.PlexPanel)
+        if (Cfg.PlexPanel || Cfg.WatchVideoPage)
         {
             _plexPanelArmed = TryPatchByName("BestHTTP.HTTPRequest", "Send",
                                              prefix: nameof(PlexPanel.HttpSend_Prefix));
+        }
+
+        // The watch page for them.
+        if (Cfg.WatchVideoPage)
+        {
+            _watchVideoPageArmed = TryPatchByName("RRUI.PageWrapper", "Initialize",
+                                                  postfix: nameof(VideoWatchPage.PageOpened_Postfix));
         }
 
         // mpv on Remote Video Players. Without either hook the other must not
@@ -282,6 +294,7 @@ public class Mod : MelonMod
     }
     private bool _recRoyaleNightArmed;
     private bool _plexPanelArmed;
+    private bool _watchVideoPageArmed;
     private bool _mpvArmed;
     public override void OnSceneWasLoaded(int buildIndex, string sceneName)
     {
@@ -469,6 +482,7 @@ public class Mod : MelonMod
     {
         if (_recRoyaleNightArmed) RecRoyaleNight.Tick();
         if (_plexPanelArmed) PlexPanel.Tick();
+        if (_watchVideoPageArmed) VideoWatchPage.Tick();
         if (_mpvArmed) MpvScreens.Tick();
 
         if (!_antiTamperCallbackPatchesComplete && ++_antiTamperCallbackRetryFrame >= 300)
@@ -510,6 +524,7 @@ public class Mod : MelonMod
             if (TryGetConfigValue(r, "DesktopScreenShareQuality", out v))         Cfg.DesktopScreenShareQuality = v.GetInt32();
             if (TryGetConfigValue(r, "AutoCreateAccount", out v))                 Cfg.AutoCreateAccount = v.GetBoolean();
             if (TryGetConfigValue(r, "PlexPanel", out v))                         Cfg.PlexPanel = v.GetBoolean();
+            if (TryGetConfigValue(r, "WatchVideoPage", out v))                    Cfg.WatchVideoPage = v.GetBoolean();
             if (TryGetConfigValue(r, "MpvPlayer", out v))                         Cfg.MpvPlayer = v.GetBoolean();
             if (TryGetConfigValue(r, "QuestMaxTeamSize", out v))                  Cfg.QuestMaxTeamSize = v.GetInt32();
             if (TryGetConfigValue(r, "QuestMaxTeamSizeRooms", out v) && v.ValueKind == JsonValueKind.Array)
@@ -716,7 +731,7 @@ public class Mod : MelonMod
     private MethodInfo GetPatchMethod(string name)
     {
         // Look in the core + feature patch holder classes.
-        foreach (var holder in new[] { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(PlexPanel), typeof(MpvScreens) })
+        foreach (var holder in new[] { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(PlexPanel), typeof(VideoWatchPage), typeof(MpvScreens) })
         {
             var m = holder.GetMethod(name, BindingFlags.Public | BindingFlags.Static);
             if (m is not null) return m;

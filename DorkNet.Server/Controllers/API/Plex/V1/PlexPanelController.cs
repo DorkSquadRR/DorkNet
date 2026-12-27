@@ -1,6 +1,5 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Data;
 using DorkNet.Server.Services.Plex;
@@ -58,9 +57,5 @@ public sealed class PlexPanelController(PlexService plex, PlexPanelService panel
         });
     }
 
-    private Task<bool> AllowedAsync(CancellationToken ct)
-    {
-        var id = this.RequireCurrentPlayerId();
-        return db.Players.AnyAsync(p => p.Id == id && (p.CanUsePlex || p.IsAdmin), ct);
-    }
+    private Task<bool> AllowedAsync(CancellationToken ct) => PlexAccess.AllowedAsync(db, this.RequireCurrentPlayerId(), ct);
 }

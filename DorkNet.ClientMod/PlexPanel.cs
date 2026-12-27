@@ -56,6 +56,9 @@ internal static class PlexPanel
     private const float PanelWidthPerMetre = 0.8f; // apparent size
     private const float VerifySeconds = 2f;
 
+    /// <summary>Whether the server lets this player browse its library.</summary>
+    public static bool Enabled => _enabled && !_off;
+
     private static Bindings? _b;
     private static bool _off;
     private static HttpClient? _http;
@@ -129,6 +132,7 @@ internal static class PlexPanel
                 else if (!_waiting) Mod.Log.Msg("[plex] waiting for the player to sign in");
                 _waiting = !signedIn;
             }
+            if (!Mod.Cfg.PlexPanel) return; // only here for the watch page
             if (!_enabled)
             {
                 if (_player is not null) Close();
@@ -156,7 +160,7 @@ internal static class PlexPanel
         catch (Exception ex) { TurnOff("updating the panel", ex); }
     }
 
-    private static float Now(Bindings b) => (float)b.Time.Invoke(null, null)!;
+    public static float Now(Bindings b) => (float)b.Time.Invoke(null, null)!;
 
     /// <summary>Says once why there is no button, or where it is.</summary>
     private static void Explain(string what)
@@ -420,15 +424,14 @@ internal static class PlexPanel
             Close();
             return;
         }
-        var controls = b.Controls.Invoke(_player, null);
         if (action.StartsWith("seek:", StringComparison.Ordinal))
         {
-            if (int.TryParse(action.AsSpan(5), out var seconds)) Seek(b, controls, seconds);
+            if (int.TryParse(action.AsSpan(5), out var seconds)) Seek(b, _player!, seconds);
             return;
         }
         if (action is "pause" or "resume" or "stop")
         {
-            SetPlayback(b, controls, action == "pause" ? 1 : action == "resume" ? 2 : 0);
+            SetPlayback(b, _player!, action == "pause" ? 1 : action == "resume" ? 2 : 0);
             _nextWatch = now; // redraws the bar if the player took it
             return;
         }
@@ -461,42 +464,36 @@ internal static class PlexPanel
         SendNext(b);
     }
 
-    private static void SetPlayback(Bindings b, object? controls, int state)
+    /// <summary>0 stopped, 1 paused, 2 playing, for the whole room.</summary>
+    public static void SetPlayback(Bindings b, object player, int state)
     {
-        if (controls is not null) b.SetPlayback.Invoke(controls, new[] { Enum.ToObject(b.PlaybackType, state) });
+        if (b.Controls.Invoke(player, null) is { } controls) b.SetPlayback.Invoke(controls, new[] { Enum.ToObject(b.PlaybackType, state) });
     }
 
-    private static void Seek(Bindings b, object? controls, int seconds)
+    /// <summary>Where a player is, in seconds; null until its video is loaded.</summary>
+    public static (double Position, double Duration, double FrameRate)? Progress(Bindings b, object player)
     {
-        var video = b.UnityPlayer.Invoke(_player, null);
-        if (controls is null || video is null || b.IsNull(video)) return;
-        double rate;
-        long frames, at;
-        if (MpvScreens.Playing(_player!) is { } mpv)
-            (rate, frames, at) = (mpv.FrameRate, (long)(mpv.Duration * mpv.FrameRate), (long)(mpv.Position * mpv.FrameRate));
-        else
-        {
-            rate = Convert.ToDouble(b.FrameRate.Invoke(video, null));
-            frames = Convert.ToInt64(b.FrameCount.Invoke(video, null));
-            at = Convert.ToInt64(b.Frame.Invoke(video, null));
-        }
-        if (rate <= 0 || frames <= 0) return; // not loaded yet
-        var frame = at + (long)(seconds * rate);
-        var last = Math.Max(0, frames - (long)(rate * 2));
-        b.SetFrame.Invoke(controls, new object[] { (int)Math.Clamp(frame, 0, last) });
+        if (MpvScreens.Playing(player) is { } mpv) return mpv;
+        if (b.UnityPlayer.Invoke(player, null) is not { } video || b.IsNull(video)) return null;
+        var rate = Convert.ToDouble(b.FrameRate.Invoke(video, null));
+        var frames = Convert.ToInt64(b.FrameCount.Invoke(video, null));
+        return rate <= 0 || frames <= 0 ? null : (Convert.ToInt64(b.Frame.Invoke(video, null)) / rate, frames / rate, rate);
     }
 
-    private static void Play(Bindings b, string url)
+    public static void Seek(Bindings b, object player, int seconds)
     {
-        var controls = b.Controls.Invoke(_player, null);
-        if (controls is null) return;
+        if (b.Controls.Invoke(player, null) is not { } controls || Progress(b, player) is not var (at, length, rate)) return;
+        b.SetFrame.Invoke(controls, new object[] { (int)(Math.Clamp(at + seconds, 0, Math.Max(0, length - 2)) * rate) });
+    }
+
+    public static void Play(Bindings b, object player, string url)
+    {
+        if (b.Controls.Invoke(player, null) is not { } controls) return;
         // From the start, also when another video was part-way through.
-        SetPlayback(b, controls, 0);
+        SetPlayback(b, player, 0);
         b.SetFrame.Invoke(controls, new object[] { 0 });
-        b.SetVideoUrl.Invoke(_player, new object[] { url });
-        SetPlayback(b, controls, 2);
-        _verifyUrl = url;
-        _verifyAt = Now(b) + VerifySeconds;
+        b.SetVideoUrl.Invoke(player, new object[] { url });
+        SetPlayback(b, player, 2);
     }
 
     // ── Server ────────────────────────────────────────────────────────────
@@ -540,7 +537,8 @@ internal static class PlexPanel
             if (json.GetProperty("Play") is not { ValueKind: JsonValueKind.Object } play
                 || play.GetProperty("Url").GetString() is not { Length: > 0 } url) return;
             Mod.Log.Msg($"[plex] playing \"{play.GetProperty("Title").GetString()}\"");
-            Play(b, url);
+            Play(b, player, url);
+            (_verifyUrl, _verifyAt) = (url, Now(b) + VerifySeconds);
             (_shownUrl, _shownPlayback) = (url, 2); // what this picture already shows
         });
     }
@@ -560,35 +558,43 @@ internal static class PlexPanel
     });
 
     /// <summary>Calls the server off the main thread; <paramref name="done"/>
-    /// runs back on it, with null when there was no usable answer.</summary>
-    private static void Run(Bindings b, string path, string? body, Action<JsonElement?> done)
+    /// runs back on it, with null when there was no usable answer. A
+    /// <paramref name="body"/> makes it a POST.</summary>
+    public static void Run(Bindings b, string path, string? body, Action<JsonElement?> done) => Send<JsonElement?>(b, path, body, done,
+        async content => JsonDocument.Parse(await content.ReadAsStringAsync().ConfigureAwait(false)).RootElement,
+        missing: path == "status" ? JsonDocument.Parse("{}").RootElement : null); // a server without this feature
+
+    /// <summary>The same for a picture.</summary>
+    public static void Fetch(Bindings b, string path, Action<byte[]?> done) =>
+        Send<byte[]?>(b, path, null, done, async content => await content.ReadAsByteArrayAsync().ConfigureAwait(false), missing: null);
+
+    private static void Send<T>(Bindings b, string path, string? body, Action<T?> done, Func<HttpContent, Task<T?>> read, T? missing)
     {
-        var (origin, token) = (_origin!, b.SessionToken());
-        if (token is null) // signed out meanwhile
+        var (origin, token) = (_origin, b.SessionToken());
+        if (origin is null || token is null) // signed out meanwhile
         {
-            Finished.Enqueue(() => done(null));
+            Finished.Enqueue(() => done(default));
             return;
         }
         var http = _http ??= CreateHttp();
+        // Without what the player typed.
+        var name = path.Split('?')[0];
         Task.Run(async () =>
         {
-            JsonElement? answer = null;
+            T? answer = default;
             try
             {
                 using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, origin + "api/plex/v1/" + path);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
                 using var response = await http.SendAsync(request).ConfigureAwait(false);
-                if (response.IsSuccessStatusCode)
-                    answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false)).RootElement;
-                else if (path == "status" && response.StatusCode == HttpStatusCode.NotFound)
-                    answer = JsonDocument.Parse("{}").RootElement; // a server without this feature
-                else
-                    Mod.Log.Warning($"[plex] {path}: the server answered {(int)response.StatusCode}");
+                if (response.IsSuccessStatusCode) answer = await read(response.Content).ConfigureAwait(false);
+                else if (missing is not null && response.StatusCode == HttpStatusCode.NotFound) answer = missing;
+                else Mod.Log.Warning($"[plex] {name}: the server answered {(int)response.StatusCode}");
             }
             catch (Exception ex)
             {
-                Mod.Log.Warning($"[plex] {path}: {ex.Message}");
+                Mod.Log.Warning($"[plex] {name}: {ex.Message}");
             }
             Finished.Enqueue(() => done(answer));
         });
@@ -603,9 +609,9 @@ internal static class PlexPanel
 
     // ── Helpers ───────────────────────────────────────────────────────────
 
-    private static string VideoUrl(Bindings b, object player) => b.GetVideoUrl.Invoke(player, null) as string ?? "";
+    public static string VideoUrl(Bindings b, object player) => b.GetVideoUrl.Invoke(player, null) as string ?? "";
 
-    private static int Playback(Bindings b, object player) =>
+    public static int Playback(Bindings b, object player) =>
         b.Controls.Invoke(player, null) is { } controls ? Convert.ToInt32(b.GetPlayback.Invoke(controls, null)) : 0;
 
     private static void Buzz(Bindings b, Pointer p)
@@ -993,7 +999,7 @@ internal static class PlexPanel
         public static object? Item(object? array, int i) =>
             array?.GetType().GetMethod("get_Item", new[] { typeof(int) })?.Invoke(array, new object[] { i });
 
-        private static object Il2CppTypeOf(Type type)
+        protected static object Il2CppTypeOf(Type type)
         {
             foreach (var m in typeof(Il2CppInterop.Runtime.Il2CppType).GetMethods(BindingFlags.Public | BindingFlags.Static))
             {
@@ -1005,7 +1011,7 @@ internal static class PlexPanel
         }
 
         // Null-tolerant, so one missing member doesn't hide the rest.
-        private static Type ParameterType(MethodInfo? m) => m?.GetParameters()[0].ParameterType!;
+        protected static Type ParameterType(MethodInfo? m) => m?.GetParameters()[0].ParameterType!;
         protected static Type? ReturnType(MethodInfo? m) => m?.ReturnType;
 
         protected Type T(string name)
@@ -1033,7 +1039,7 @@ internal static class PlexPanel
             return null!;
         }
 
-        private FieldInfo F(Type? type, string name)
+        protected FieldInfo F(Type? type, string name)
         {
             var f = type?.GetField(name, Declared);
             if (f is null && type is not null) Missing.Add($"{type.Name}.{name}");

@@ -235,9 +235,17 @@ posters, seasons and episodes, search, play, pause and ±30 seconds. A pick
 plays on that player for everyone in the room. Players without the mod, or
 who aren't allowed, can watch but don't get the browser.
 
-The mod side is on by default and shows nothing until the server says the
-player may use it; `"PlexPanel": false` in `dorknet-clientmod.json` turns it
-off. Server setup: [`docs/deploy.md`](docs/deploy.md#plex-on-remote-video-players).
+**In the watch.** While a Remote Video Player stands in the room, the room's
+page in the watch has a **Video player** button for its owners and co-owners.
+It opens a page in the watch's own style with the same library, and a bar at
+the bottom with what's playing, play, pause, stop and ±30 seconds. With several
+players in the room, the bar switches between them. The bar works for any video
+and for every room owner; browsing needs the same permission as the Plex button.
+
+The mod side is on by default, and the library shows only once the server says
+the player may use it. In `dorknet-clientmod.json`, `"PlexPanel": false` turns
+off the button by the screen and `"WatchVideoPage": false` the page in the
+watch. Server setup: [`docs/deploy.md`](docs/deploy.md#plex-on-remote-video-players).
 
 **Any format, with mpv (optional).** The game's own player only opens what
 Windows can decode, so the server has Plex convert most titles for it. With

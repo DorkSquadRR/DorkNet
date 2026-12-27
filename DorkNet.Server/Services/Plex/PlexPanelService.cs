@@ -157,9 +157,9 @@ public sealed class PlexPanelService(PlexService plex, PlexLinks links)
             if (!c.Picture(stills[i], still, 6)) c.Box(still, PlexCanvas.Raised, 6);
             var x = still.Right + 20;
             var width = row.Right - x - 150;
-            c.Line(e.Index is int n ? $"{n}. {e.Title}" : e.Title, x, row.Top + 34, 23, PlexCanvas.Text, width, bold: true);
+            c.Line(PlexText.Name(e, inSeason: true), x, row.Top + 34, 23, PlexCanvas.Text, width, bold: true);
             if (!string.IsNullOrWhiteSpace(e.Summary)) c.Paragraph(e.Summary, x, row.Top + 62, 17, PlexCanvas.Muted, width, 2);
-            if (e.Duration is TimeSpan d) c.Line(Length(d), row.Right - 20, row.Top + 34, 20, PlexCanvas.Muted, align: SKTextAlign.Right);
+            if (e.Duration is TimeSpan d) c.Line(PlexText.Length(d), row.Right - 20, row.Top + 34, 20, PlexCanvas.Muted, align: SKTextAlign.Right);
             c.Tap(row, $"item:{e.Id}");
         }
     }
@@ -178,7 +178,7 @@ public sealed class PlexPanelService(PlexService plex, PlexLinks links)
         var y = c.Paragraph(item.Title, x, art.Top + 34, 36, PlexCanvas.Text, width, 2, bold: true);
         var facts = string.Join("   ", new[]
         {
-            item.EpisodeCode, item.Year?.ToString(), item.Duration is TimeSpan d ? Length(d) : null, item.ContentRating,
+            item.EpisodeCode, item.Year?.ToString(), item.Duration is TimeSpan d ? PlexText.Length(d) : null, item.ContentRating,
         }.Where(s => !string.IsNullOrEmpty(s)));
         c.Line(facts, x, y, 22, PlexCanvas.Muted, width);
         y += 24;
@@ -290,16 +290,10 @@ public sealed class PlexPanelService(PlexService plex, PlexLinks links)
         {
             var item = items[i];
             var r = SKRect.Create(left + i % columns * (posterWidth + gap), top + i / columns * rowHeight, posterWidth, posterHeight);
-            var name = item.Type == "episode" ? item.GrandparentTitle ?? item.Title : item.Title;
+            var name = PlexText.Name(item);
             if (!c.Picture(art[i], r)) Placeholder(c, r, name, 20);
             c.Line(name, r.Left, r.Bottom + 24, 18, PlexCanvas.Text, posterWidth, bold: true);
-            var detail = item.Type switch
-            {
-                "episode" => string.Join(" ", new[] { item.EpisodeCode, item.Title }.Where(s => !string.IsNullOrEmpty(s))),
-                "season" => item.LeafCount is int n ? n == 1 ? "1 episode" : $"{n} episodes" : item.ParentTitle ?? "",
-                _ => item.Year?.ToString() ?? "",
-            };
-            c.Line(detail, r.Left, r.Bottom + 46, 16, PlexCanvas.Muted, posterWidth);
+            c.Line(PlexText.Detail(item), r.Left, r.Bottom + 46, 16, PlexCanvas.Muted, posterWidth);
             c.Tap(SKRect.Create(r.Left - 6, r.Top - 4, posterWidth + 12, posterHeight + 58), $"item:{item.Id}");
         }
     }
@@ -369,9 +363,6 @@ public sealed class PlexPanelService(PlexService plex, PlexLinks links)
         path is null ? null : await plex.GetImageAsync(path, width, height, ct);
 
     private static int Pages(int count, int perPage) => Math.Max(1, (count + perPage - 1) / perPage);
-
-    private static string Length(TimeSpan d) =>
-        d.TotalHours >= 1 ? $"{(int)d.TotalHours} h {d.Minutes} min" : $"{Math.Max(1, (int)Math.Round(d.TotalMinutes))} min";
 
     private static string Tail(string s, int length) => s.Length <= length ? s : "…" + s[^length..];
 }
