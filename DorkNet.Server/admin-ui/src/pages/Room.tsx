@@ -78,7 +78,7 @@ export function Room() {
       {room && (
         <>
           <RoomHeaderCard room={room} />
-          <Tabs className="mt-4" tabs={roomTabs} active={tab} onChange={setTab} idBase={idBase} />
+          <Tabs label="Room sections" className="mt-4" tabs={roomTabs} active={tab} onChange={setTab} idBase={idBase} />
           <TabPanel idBase={idBase} active={tab}>
             {tab === 'general' && <GeneralTab room={room} onSaved={refresh} />}
             {tab === 'roles' && <RolesTab room={room} onChanged={refresh} />}

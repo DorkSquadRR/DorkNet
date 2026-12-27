@@ -20,10 +20,11 @@ export function Players({ embedded }: { embedded?: boolean } = {}) {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   // Links elsewhere (room owners, members, leaderboards) open a player with
-  // ?focus=<id>; the parameter is dropped again when the dialog closes.
+  // ?focus=<id>; the parameter is dropped again when the dialog closes, and
+  // going Back past it closes the dialog.
   const focus = Number(params.get('focus')) || null;
   const [selectedId, setSelectedId] = useState<number | null>(focus);
-  useEffect(() => { if (focus) setSelectedId(focus); }, [focus]);
+  useEffect(() => { setSelectedId(focus); }, [focus]);
   const closePlayer = () => {
     setSelectedId(null);
     if (params.has('focus')) {
@@ -267,6 +268,7 @@ export function PlayerPanel({ id, online, whereabouts, onChanged, onDeleted }: {
         <button onClick={() => setTab('mod')} className="btn-secondary py-2 text-danger sm:py-1.5">{banned ? 'Unban' : 'Ban'}</button>
       </div>
       <Tabs
+        label="Player sections"
         className="mt-5"
         tabs={[
           { key: 'overview', label: 'Overview' },

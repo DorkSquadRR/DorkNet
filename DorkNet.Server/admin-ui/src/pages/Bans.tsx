@@ -21,6 +21,7 @@ export function Bans({ embedded }: { embedded?: boolean } = {}) {
         />
       )}
       <Tabs
+        label="Ban types"
         idBase={idBase}
         active={tab}
         onChange={setTab}

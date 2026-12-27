@@ -12,12 +12,15 @@ export function Tabs<T extends string>({
   active,
   onChange,
   idBase,
+  label,
   className = '',
 }: {
   tabs: ReadonlyArray<{ key: T; label: string }>;
   active: T;
   onChange: (key: T) => void;
   idBase: string;
+  // Names the strip for screen readers, e.g. "Room sections".
+  label: string;
   className?: string;
 }) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -36,7 +39,7 @@ export function Tabs<T extends string>({
   };
 
   return (
-    <div ref={strip} className={`mb-4 flex overflow-x-auto border-b border-ink-800 text-[13.5px] ${className}`} role="tablist">
+    <div ref={strip} className={`mb-4 flex overflow-x-auto border-b border-ink-800 text-[13.5px] ${className}`} role="tablist" aria-label={label}>
       {tabs.map((t, i) => (
         <button
           key={t.key}
