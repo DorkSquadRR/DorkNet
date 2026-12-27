@@ -87,11 +87,11 @@ public sealed class PlexRoomController(
         var answers = new List<object>();
         foreach (var ((screen, link), viewing) in screens.Zip(viewings))
         {
-            var choice = rooms.Choice(instance, link);
             string? next = null;
             if (screen.State is "playing" or "paused")
                 try
                 {
+                    await FinishAddingAsync(instance, link, ct);
                     if (rooms.Moved(me, link.Title, screen.Position) && await plex.GetItemAsync(link.Title, ct) is { } item)
                         await history.SaveAsync(me, item, viewing.Position, ct);
                     await watching.HeardAsync(instance, link.Title, viewing, ct);
@@ -99,6 +99,7 @@ public sealed class PlexRoomController(
                         next = await upNext.AnnounceAsync(instance, roomId, link, ct);
                 }
                 catch (PlexUnavailableException) { /* the tracks don't depend on it */ }
+            var choice = rooms.Choice(instance, link);
             answers.Add(new { screen.VideoUrl, choice.Subtitles, choice.Sound, Next = next });
         }
         return Ok(new { Screens = answers });
@@ -152,10 +153,11 @@ public sealed class PlexRoomController(
         if (links.Open(body.VideoUrl, allowExpired: true) is not { } link)
             return Ok(new
             {
-                Subtitles = Array.Empty<object>(), Sounds = Array.Empty<object>(), Subtitle = (long?)null, Sound = (long?)null,
+                Subtitles = Array.Empty<object>(), Sounds = Array.Empty<object>(), Subtitle = (long?)null, Sound = (long?)null, Adding = (object?)null,
                 Qualities = Array.Empty<object>(), Quality = 0, Players = Array.Empty<object>(),
                 Next = (object?)null, Autoplay = true, Queue = queue,
             });
+        await FinishAddingAsync(instance, link, ct);
         if (await plex.GetItemAsync(link.Title, ct) is not { } item) return NotFound();
         var tracks = plex.Tracks(item, converted: link.Kbps > 0);
         var choice = rooms.Choice(instance, link);
@@ -166,10 +168,11 @@ public sealed class PlexRoomController(
             .Select(p => new { p.Id, p.DisplayName, p.Username }).ToListAsync(ct);
         return Ok(new
         {
-            Subtitles = tracks.Where(t => t.IsSubtitles).Select(t => new { t.Id, t.Title }),
+            Subtitles = tracks.Where(t => t.IsSubtitles).Select(t => new { t.Id, t.Title, t.Detail }),
             Sounds = tracks.Where(t => !t.IsSubtitles).Select(t => new { t.Id, t.Title }),
             Subtitle = choice.Subtitles?.Id,
             Sound = choice.Sound?.Id,
+            Adding = rooms.Adding(instance, link) is var (language, failed) ? new { Language = language, Failed = failed } : null,
             Qualities = plex.Qualities(item).Prepend(new PlexQuality(0, plex.OriginalQuality(item))),
             Quality = link.Kbps,
             Players = names.Select(p => new { Name = p.DisplayName.Length > 0 ? p.DisplayName : p.Username, Viewing = viewers[p.Id] })
@@ -291,6 +294,7 @@ public sealed class PlexRoomController(
                 return NotFound();
             track = new PlexTrack(found.Id, found.Index);
         }
+        if (body.Kind == "subtitles") rooms.EndAdding(instance, link); // or those would replace this pick
         var choice = rooms.Choice(instance, link);
         rooms.Choose(instance, link, body.Kind == "subtitles" ? choice with { Subtitles = track } : choice with { Sound = track });
         return Ok(new { Track = track?.Id });
@@ -308,26 +312,41 @@ public sealed class PlexRoomController(
             return StatusCode(StatusCodes.Status429TooManyRequests);
         if (await plex.GetItemAsync(link.Title, ct) is not { } item) return NotFound();
         var found = await plex.FindSubtitlesAsync(item, language, ct);
-        rooms.SetFound(instance, link.Title, found);
+        rooms.SetFound(instance, link.Title, new PlexFound(language, found));
         return Ok(new { Found = found });
     }
 
     /// <summary>POST api/plex/v1/room/subtitles/add: has Plex download one of
-    /// those and picks it for the room. Track is null while Plex isn't done;
-    /// it's among the title's tracks later.</summary>
+    /// those. It becomes the room's subtitles once Plex has it, unless someone
+    /// picks others first; until then <see cref="View"/> says it's coming.
+    /// Track is always null, for mods that expect the outcome here.</summary>
     [HttpPost("subtitles/add")]
     public async Task<IActionResult> AddSubtitles([FromBody] AddSubtitlesRequest body, CancellationToken ct)
     {
         if (links.Open(body.VideoUrl, allowExpired: true) is not { } link) return NotFound();
         if (await ControlledInstanceAsync(ct) is not { } instance) return Forbid();
-        if (rooms.Found(instance, link.Title).FirstOrDefault(f => f.Id == body.Id) is not { } found
+        if (rooms.Found(instance, link.Title) is not { } search || search.Subtitles.FirstOrDefault(f => f.Id == body.Id) is not { } found
             || await plex.GetItemAsync(link.Title, ct) is not { } item) return NotFound();
         if (!rooms.Allow("add-subtitles", this.RequireCurrentPlayerId(), MaxAdded, TimeSpan.FromHours(1)))
             return StatusCode(StatusCodes.Status429TooManyRequests);
-        var added = await plex.AddSubtitlesAsync(item, found, converted: link.Kbps > 0, ct);
-        if (added is not null)
-            rooms.Choose(instance, link, rooms.Choice(instance, link) with { Subtitles = new PlexTrack(added.Id, added.Index) });
-        return Ok(new { Track = added?.Id });
+        var before = await plex.SubtitleFilesAsync(link.Title, converted: link.Kbps > 0, ct);
+        await plex.DownloadSubtitlesAsync(item, found, ct);
+        rooms.SetAdding(instance, link, search.Language, before.Select(t => t.Id));
+        return Ok(new { Track = (long?)null });
+    }
+
+    /// <summary>Turns subtitles on once Plex has downloaded them. Viewers'
+    /// reports get here every few seconds, so nobody has to keep a page
+    /// open for it.</summary>
+    private async Task FinishAddingAsync(string instance, PlexLink link, CancellationToken ct)
+    {
+        if (rooms.TakeLook(instance, link) is not { } adding) return;
+        // Another room can be adding to the same title.
+        var added = (await plex.SubtitleFilesAsync(link.Title, converted: link.Kbps > 0, ct)).Where(t => !adding.Before.Contains(t.Id))
+            .OrderByDescending(t => t.Language == adding.Language).ThenByDescending(t => t.Id).FirstOrDefault();
+        if (added is null || rooms.Adding(instance, link) is null) return;
+        rooms.Choose(instance, link, rooms.Choice(instance, link) with { Subtitles = new PlexTrack(added.Id, added.Index) });
+        rooms.EndAdding(instance, link);
     }
 
     /// <summary>POST api/plex/v1/room/quality: the same title in another

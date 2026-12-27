@@ -501,7 +501,7 @@ public sealed partial class PlexTests
 
         await Report(elsewhere.Client, "playing", 1, 0);
         var view = await Post(owner.Client, "view", new { VideoUrl = link });
-        Assert.Equal(["English (SRT)", "Hebrew (SRT External)"], view.GetProperty("Subtitles").EnumerateArray().Select(t => t.GetProperty("Title").GetString()));
+        Assert.Equal(["English, with sound descriptions", "Hebrew"], view.GetProperty("Subtitles").EnumerateArray().Select(t => t.GetProperty("Title").GetString()));
         Assert.Equal("English (AAC Stereo)", Assert.Single(view.GetProperty("Sounds").EnumerateArray()).GetProperty("Title").GetString());
         var people = view.GetProperty("Players").EnumerateArray().ToList();
         Assert.Equal(3, people.Count); // not the other instance
@@ -598,7 +598,7 @@ public sealed partial class PlexTests
         // The tracks in the file are gone; the picked subtitle file stays on.
         view = await View(smaller);
         Assert.Equal((3000, FakePlex.SubtitleFile), (view.GetProperty("Quality").GetInt32(), view.GetProperty("Subtitle").GetInt64()));
-        Assert.Equal("Hebrew (SRT External)", Assert.Single(view.GetProperty("Subtitles").EnumerateArray()).GetProperty("Title").GetString());
+        Assert.Equal("Hebrew", Assert.Single(view.GetProperty("Subtitles").EnumerateArray()).GetProperty("Title").GetString());
         Assert.Empty(view.GetProperty("Sounds").EnumerateArray());
 
         // Everyone gets the conversion, also players who could open the original.
@@ -724,7 +724,8 @@ public sealed partial class PlexTests
     {
         using var fake = new FakePlex();
         using var factory = new DorkNetServerFactory();
-        using var app = Host(factory, fake);
+        var clock = new Clock { Now = DateTimeOffset.UtcNow };
+        using var app = Host(factory, fake, clock);
         var cinema = await Cinema.OpenAsync(app, factory, fake);
         var (owner, second) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: true, instance: "there"));
         var link = cinema.Links.Create(DirectMovie);
@@ -744,14 +745,57 @@ public sealed partial class PlexTests
 
         // Only what was found, and only where it was.
         Assert.Equal((HttpStatusCode.NotFound, HttpStatusCode.NotFound), (await Add(owner, FakePlex.SoundTrack), await Add(second, FakePlex.FoundSubtitles)));
-        var track = (await owner.Post("room/subtitles/add", new { VideoUrl = link, Id = FakePlex.FoundSubtitles })).GetProperty("Track").GetInt64();
-        Assert.Equal(FakePlex.AddedSubtitles, track);
-        var view = await owner.Post("room/view", new { VideoUrl = link });
-        Assert.Equal(track, view.GetProperty("Subtitle").GetInt64());
-        Assert.Contains(view.GetProperty("Subtitles").EnumerateArray(), t => t.GetProperty("Title").GetString() == "Dutch (SRT External)");
-        Assert.Equal(JsonValueKind.Null, (await second.Post("room/view", new { VideoUrl = link })).GetProperty("Subtitle").ValueKind);
-        var file = await app.CreateClient().GetAsync($"http://cdn.{factory.ApexDomain}/video/{link}/subtitles/{track}");
+        async Task<(string? Adding, bool Failed, long? Picked)> Look(Viewer v)
+        {
+            clock.Now += TimeSpan.FromSeconds(3);
+            var view = await v.Post("room/view", new { VideoUrl = link });
+            var (adding, picked) = (view.GetProperty("Adding"), view.GetProperty("Subtitle"));
+            return (adding.ValueKind == JsonValueKind.Null ? null : adding.GetProperty("Language").GetString(),
+                adding.ValueKind != JsonValueKind.Null && adding.GetProperty("Failed").GetBoolean(), picked.ValueKind == JsonValueKind.Null ? null : picked.GetInt64());
+        }
+
+        // Plex takes its time, and everyone in the room sees that it does.
+        Assert.Equal(HttpStatusCode.OK, await Add(owner, FakePlex.FoundSubtitles));
+        Assert.Equal(("nl", false, null), await Look(owner));
+        Assert.Equal((null, false, null), await Look(second));
+
+        // Picking something else meanwhile is the last word.
+        await owner.Post("room/choose", new { VideoUrl = link, Kind = "subtitles", Track = (long?)null });
+        fake.FinishDownload();
+        Assert.Equal((null, false, null), await Look(owner));
+
+        // Once Plex is done, a viewer's report is enough to turn them on.
+        fake.ForgetDownload();
+        Assert.Equal(HttpStatusCode.OK, await Add(owner, FakePlex.FoundSubtitles));
+        fake.FinishDownload();
+        await owner.Report(link, "playing", 5);
+        Assert.Equal((null, false, FakePlex.AddedSubtitles), await Look(owner));
+        Assert.Equal((null, false, null), await Look(second));
+        var added = (await owner.Post("room/view", new { VideoUrl = link })).GetProperty("Subtitles").EnumerateArray().Last();
+        Assert.Equal(("Dutch", "Direct.File.1080p.BluRay, OpenSubtitles"), (added.GetProperty("Title").GetString(), added.GetProperty("Detail").GetString()));
+        var file = await app.CreateClient().GetAsync($"http://cdn.{factory.ApexDomain}/video/{link}/subtitles/{FakePlex.AddedSubtitles}");
         Assert.Equal("added", await file.Content.ReadAsStringAsync());
+
+        // Some never come. That shows for a while, and what was on stays on.
+        Assert.Equal(HttpStatusCode.OK, await Add(owner, FakePlex.FoundSubtitles + 1));
+        Assert.Equal(("nl", false, FakePlex.AddedSubtitles), await Look(owner));
+        clock.Now += TimeSpan.FromMinutes(2);
+        Assert.Equal(("nl", true, FakePlex.AddedSubtitles), await Look(owner));
+    }
+
+    [Theory]
+    [InlineData("English", null, false, false, "English", "")]
+    [InlineData("English", "SDH", false, false, "English, with sound descriptions", "")]
+    [InlineData("English", "Forced", false, true, "English, foreign parts only", "")]
+    [InlineData("English", "english", true, false, "English, with sound descriptions", "")]
+    [InlineData("English", "Commentary", false, false, "English", "Commentary")]
+    [InlineData(null, "Signs & Songs", false, false, "Unknown language", "Signs & Songs")]
+    public void Subtitles_have_names_people_understand(string? language, string? name, bool hearing, bool forced, string title, string detail)
+    {
+        var stream = new { id = 5, streamType = 3, index = 2, codec = "srt", language, title = name, hearingImpaired = hearing, forced, extendedDisplayTitle = "SDH SRT (English)" };
+        var item = PlexItem.Read(JsonSerializer.SerializeToElement(new { type = "movie", ratingKey = "1", Media = new[] { new { Part = new[] { new { key = "/library/parts/1/file", Stream = new[] { stream, stream } } } } } }), 1)!;
+        var track = item.Media[0].Streams[0];
+        Assert.Equal((title, detail), (track.Title, track.Detail));
     }
 
     [Fact]
@@ -944,10 +988,14 @@ public sealed partial class PlexTests
 
     // ── Helpers ──────────────────────────────────────────────────────────
 
-    private static WebApplicationFactory<Program> Host(DorkNetServerFactory factory, FakePlex fake) => factory.WithWebHostBuilder(b =>
+    private static WebApplicationFactory<Program> Host(DorkNetServerFactory factory, FakePlex fake, Clock? clock = null) => factory.WithWebHostBuilder(b =>
     {
         foreach (var (k, v) in FakePlex.Settings) b.UseSetting(k, v);
-        b.ConfigureServices(s => s.AddHttpClient(PlexService.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => fake.Handler));
+        b.ConfigureServices(s =>
+        {
+            s.AddHttpClient(PlexService.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => fake.Handler);
+            if (clock is not null) s.AddSingleton<TimeProvider>(clock);
+        });
     });
 
     private static async Task Allow(IServiceProvider services, long playerId, bool admin, bool plex)
@@ -1022,7 +1070,7 @@ public sealed partial class PlexTests
         private static readonly string Media = Path.Combine(AppContext.BaseDirectory, "data", "plex-hls");
         private readonly HashSet<string> _decided = [], _sessions = [];
         private readonly List<string> _requests = [];
-        private int _readsUntilAdded = -1; // of the title, as Plex downloads after it answered
+        private bool _downloading, _added; // Plex downloads subtitles after it answered
 
         public FakePlex() => Handler = new Stub(Answer);
 
@@ -1034,6 +1082,8 @@ public sealed partial class PlexTests
         public IEnumerable<string> Segments => Requests.Select(r => Regex.Match(r, @"/(\d{5})\.ts$")).Where(m => m.Success).Select(m => m.Groups[1].Value);
 
         public HttpClient CreateClient(string name) => new(Handler, disposeHandler: false);
+        public void FinishDownload() { lock (_requests) _added = _downloading; }
+        public void ForgetDownload() { lock (_requests) _added = _downloading = false; }
         public void DropSessions() { lock (_requests) _sessions.Clear(); }
         public void Dispose() => Handler.Dispose();
 
@@ -1084,7 +1134,7 @@ public sealed partial class PlexTests
             }
             if (path == $"/library/metadata/{DirectMovie}/subtitles" && req.Method == HttpMethod.Put)
             {
-                if (query["key"] == $"/library/streams/{FoundSubtitles}") _readsUntilAdded = 1;
+                _downloading = query["key"] == $"/library/streams/{FoundSubtitles}";
                 return Text("");
             }
             if (Regex.IsMatch(path, @"^/library/metadata/\d+/subtitles$") && req.Method == HttpMethod.Get)
@@ -1101,9 +1151,8 @@ public sealed partial class PlexTests
             if (Regex.Match(path, @"^/library/metadata/(\d+(,\d+)*)$") is { Success: true } item)
             {
                 var ids = item.Groups[1].Value.Split(',');
-                if (ids.Contains($"{DirectMovie}") && _readsUntilAdded >= 0 && --_readsUntilAdded < 0) _added = true;
                 if (_added) movies[0] = Movie(DirectMovie, 1, "mp4", "Direct File",
-                    new { id = AddedSubtitles, streamType = 3, codec = "srt", key = $"/library/streams/{AddedSubtitles}", extendedDisplayTitle = "Dutch (SRT External)" });
+                    new { id = AddedSubtitles, streamType = 3, codec = "srt", key = $"/library/streams/{AddedSubtitles}", language = "Dutch", languageTag = "nl", title = "Direct.File.1080p.BluRay", providerTitle = "OpenSubtitles", extendedDisplayTitle = "Dutch (SRT External)" });
                 return Json(new { Metadata = movies.Concat(tv).Where(m => ids.Contains(m["ratingKey"])) });
             }
             if (path == "/photo/:/transcode") return Text("jpeg");
@@ -1145,12 +1194,10 @@ public sealed partial class PlexTests
         [
             new { id = 70, streamType = 1, index = 0, codec = "h264", displayTitle = "720p" },
             new { id = SoundTrack, streamType = 2, index = 1, codec = "aac", displayTitle = "English (AAC Stereo)" },
-            new { id = SubtitleTrack, streamType = 3, index = 2, codec = "srt", displayTitle = "English (SRT)" },
-            new { id = SubtitleFile, streamType = 3, codec = "srt", key = $"/library/streams/{SubtitleFile}", displayTitle = "Hebrew", extendedDisplayTitle = "Hebrew (SRT External)" },
+            new { id = SubtitleTrack, streamType = 3, index = 2, codec = "srt", language = "English", title = "SDH", extendedDisplayTitle = "SDH SRT (English)" },
+            new { id = SubtitleFile, streamType = 3, codec = "srt", key = $"/library/streams/{SubtitleFile}", language = "Hebrew", displayTitle = "Hebrew", extendedDisplayTitle = "Hebrew (SRT External)" },
             new { id = SubtitleFile + 5, streamType = 3, codec = "vobsub", key = $"/library/streams/{SubtitleFile + 5}", displayTitle = "French" },
         ];
-
-        private bool _added;
 
         private static Dictionary<string, object> Movie(long id, int section, string container, string title, params object[] more) => new()
         {

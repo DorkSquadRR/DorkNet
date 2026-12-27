@@ -2759,8 +2759,10 @@ DorkNet's own and not part of the game's contract, called by the client mods:
     minute the name of what follows, else null.
   - `ready` `{VideoUrl}` → `{Players,Watching,Ready}`: how many are in the
     room, report this title, and have loaded it. Any player in the room.
-  - `view` `{VideoUrl}` → `{Subtitles,Sounds,Subtitle,Sound,Qualities,Quality,Players,Next,Autoplay,Queue}`:
-    tracks, qualities (`[{Kbps,Title}]`, 0 = the original), picks, everyone's
+  - `view` `{VideoUrl}` → `{Subtitles,Sounds,Subtitle,Sound,Adding,Qualities,Quality,Players,Next,Autoplay,Queue}`:
+    tracks (`[{Id,Title}]`, subtitles also with a `Detail` that tells those in
+    one language apart, or ""), qualities (`[{Kbps,Title}]`, 0 = the original),
+    picks, subtitles on their way (`Adding`, see `subtitles/add`), everyone's
     state and what follows: `Next` `{Title,Queued}` or null, `Queue`
     `[{Id,Title,By,Suggested}]`. With an empty `VideoUrl` only the queue is
     filled in. Any player in the room; only owners get suggestions.
@@ -2769,9 +2771,12 @@ DorkNet's own and not part of the game's contract, called by the client mods:
   - `subtitles/search` `{VideoUrl,Language}` → `{Found:[{Id,Name,Detail}]}`:
     what Plex finds online, best first. `Language` is two lowercase letters.
     Who may control, 30 per hour (else 429).
-  - `subtitles/add` `{VideoUrl,Id}` → `{Track}`: Plex downloads one that the
-    room's last search found (404 after 15 minutes), and it becomes the room's
-    subtitles. Null while Plex is still at it. Who may control, 10 per hour.
+  - `subtitles/add` `{VideoUrl,Id}` → `{Track}`, always null: Plex starts to
+    download one that the room's last search found (404 after 15 minutes). It
+    becomes the room's subtitles once Plex has it, which any viewer's `report`
+    or `view` notices, unless someone picks others first. Until then `view` has
+    `Adding` `{Language,Failed}`, else null; `Failed` is true for 30 seconds
+    when Plex took more than 2 minutes. Who may control, 10 per hour.
   - `quality` `{VideoUrl,Kbps}` → `{Url}`: the link to the same title in that
     quality, with the same expiry; 404 for one `view` didn't offer. The mod then
     sets it as the gadget's Video Url. Who may control.

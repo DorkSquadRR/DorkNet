@@ -35,7 +35,7 @@ public sealed class PlexService : IDisposable
 
     private static readonly TimeSpan ApiTimeout = TimeSpan.FromSeconds(10);
     // Plex asks other sites for subtitles. The mods wait 20 seconds.
-    private static readonly TimeSpan SubtitleTimeout = TimeSpan.FromSeconds(16), SubtitlePoll = TimeSpan.FromMilliseconds(700);
+    private static readonly TimeSpan SubtitleTimeout = TimeSpan.FromSeconds(16);
     private const int MaxFound = 20;
     private static readonly TimeSpan StreamHeaderTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ListLifetime = TimeSpan.FromSeconds(60);
@@ -47,7 +47,6 @@ public sealed class PlexService : IDisposable
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<PlexService> _log;
     private readonly PlexConnections _connections;
-    private readonly SemaphoreSlim _adding = new(1, 1);
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 64 * 1024 * 1024 });
 
     public PlexService(IConfiguration config, IHttpClientFactory httpClientFactory, ILogger<PlexService> log, PlexConnections? connections = null)
@@ -107,8 +106,16 @@ public sealed class PlexService : IDisposable
     /// <summary>The tracks viewers can switch between. Those inside the file
     /// only reach a viewer who gets the original.</summary>
     public IReadOnlyList<PlexStream> Tracks(PlexItem item, bool converted = false) =>
-        !converted && OriginalMedia(item) is { } original ? original.Streams
-            : item.Media.SelectMany(m => m.Streams).Where(s => s.Key is not null).DistinctBy(s => s.Id).ToList();
+        Numbered(!converted && OriginalMedia(item) is { } original ? original.Streams
+            : item.Media.SelectMany(m => m.Streams).Where(s => s.Key is not null).DistinctBy(s => s.Id));
+
+    /// <summary>Subtitles by the same name become "English", "English 2".</summary>
+    private static List<PlexStream> Numbered(IEnumerable<PlexStream> tracks)
+    {
+        var seen = new Dictionary<string, int>();
+        return tracks.Select(t => !t.IsSubtitles || (seen[t.Title] = seen.GetValueOrDefault(t.Title) + 1) is 1 ? t
+            : t with { Title = $"{t.Title} {seen[t.Title]}" }).ToList();
+    }
 
     /// <summary>The movie and TV libraries players may browse.</summary>
     public async Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct)
@@ -205,37 +212,29 @@ public sealed class PlexService : IDisposable
     }
 
     /// <summary>Has Plex download found subtitles. They stay with the title in
-    /// the library, like those added in Plex's own apps.</summary>
-    /// <returns>The new track, or null when Plex is still at it.</returns>
-    public async Task<PlexStream?> AddSubtitlesAsync(PlexItem item, PlexFoundSubtitles found, bool converted, CancellationToken ct)
+    /// the library, like those added in Plex's own apps. Plex answers before
+    /// it has them, and gives them another id: sooner or later there's one
+    /// more among <see cref="SubtitleFilesAsync"/>.</summary>
+    public async Task DownloadSubtitlesAsync(PlexItem item, PlexFoundSubtitles found, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
         limit.CancelAfter(SubtitleTimeout);
         try
         {
-            // One at a time: what's new afterwards is what we asked for.
-            await _adding.WaitAsync(limit.Token);
-            try
-            {
-                async Task<List<PlexStream>> Files() => await GetItemAgainAsync(item.Id, limit.Token) is { } now
-                    ? Tracks(now, converted).Where(t => t is { IsSubtitles: true, Key: not null }).ToList() : [];
-                var before = (await Files()).Select(t => t.Id).ToHashSet();
-                using (var res = await SendAsync(HttpMethod.Put,
-                           $"library/metadata/{item.Id}/subtitles?key={Uri.EscapeDataString($"/library/streams/{found.Id}")}",
-                           "application/json", range: null, limit.Token))
-                    if (!res.IsSuccessStatusCode) throw new PlexUnavailableException($"Plex answered {(int)res.StatusCode}.");
-                // It answers before it has them, and gives them another id.
-                while (true)
-                {
-                    if ((await Files()).Where(t => !before.Contains(t.Id)).MaxBy(t => t.Id) is { } added) return added;
-                    await Task.Delay(SubtitlePoll, limit.Token);
-                }
-            }
-            finally { _adding.Release(); }
+            using var res = await SendAsync(HttpMethod.Put,
+                $"library/metadata/{item.Id}/subtitles?key={Uri.EscapeDataString($"/library/streams/{found.Id}")}",
+                "application/json", range: null, limit.Token);
+            if (!res.IsSuccessStatusCode) throw new PlexUnavailableException($"Plex answered {(int)res.StatusCode}.");
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
-        catch (HttpRequestException ex) { throw new PlexUnavailableException("Plex didn't answer.", ex); }
+        catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !ct.IsCancellationRequested)
+        {
+            throw new PlexUnavailableException("Plex didn't answer.", ex);
+        }
     }
+
+    /// <summary>The subtitle files a title has now, not as remembered.</summary>
+    public async Task<IReadOnlyList<PlexStream>> SubtitleFilesAsync(long title, bool converted, CancellationToken ct) =>
+        await GetItemAgainAsync(title, ct) is { } now ? Tracks(now, converted).Where(t => t is { IsSubtitles: true, Key: not null }).ToList() : [];
 
     /// <summary>One title as Plex has it now, not as remembered.</summary>
     private Task<PlexItem?> GetItemAgainAsync(long ratingKey, CancellationToken ct)
@@ -317,7 +316,6 @@ public sealed class PlexService : IDisposable
     public void Dispose()
     {
         _cache.Dispose();
-        _adding.Dispose();
     }
 
     private Task<PlexPage> GetPageAsync(string path, int offset, int count, CancellationToken ct) =>

@@ -1229,7 +1229,7 @@ internal static class VideoWatchPage
     {
         private const float Side = 90, Width = PageWidth - 2 * Side, Gap = 20;
         private const float Top = 44, PictureHeight = 351, PictureGap = 56, Below = Top + PictureHeight + 56;
-        private const float ChipHeight = 70, MainHeight = 90, MainWidth = 270;
+        private const float ChipHeight = 70, MainHeight = 90, MainWidth = 270, ShareWidth = 500;
         private const float TracksWidth = 1020, NameWidth = 240, FieldHeight = 84, FieldGap = 18;
         private const float PeopleWidth = Width - TracksWidth - 90, StateWidth = 330, RowHeight = 54;
         private const float InStep = 1; // seconds off that nobody notices across a room
@@ -1250,8 +1250,9 @@ internal static class VideoWatchPage
         private readonly Frame _frame;
         private readonly object _menuArea, _stats, _share, _volumeName, _volume, _people, _peopleFacts, _sync, _rows;
         private readonly Loudness _loudness;
-        private readonly Menu _subtitles, _language, _found, _sounds, _quality;
-        private readonly object _findFacts;
+        private readonly SubtitleMenu _subtitles;
+        private readonly Menu _sounds, _quality;
+        private readonly object _problem; // with the subtitles
         private readonly Menu[] _menus;
         private readonly UpNext _upNext;
         private float _leftHeight;
@@ -1320,13 +1321,11 @@ internal static class VideoWatchPage
             _volume = ui.Copy(slider, _menuArea, "Your volume");
             _loudness = new Loudness(ui, _volume);
             ui.Show(_volume, true);
-            _subtitles = new Menu(this, dropDown, "Subtitles", id => Choose("subtitles", id));
-            _language = new Menu(this, dropDown, "Find online", FindSubtitles);
-            _found = new Menu(this, dropDown, "Found", AddSubtitles);
-            _findFacts = Word(_menuArea, "Finding", WatchUi.Size.XS);
+            _subtitles = new SubtitleMenu(this, dropDown, toggle, id => Choose("subtitles", id));
+            _problem = Word(_menuArea, "Problem", WatchUi.Size.XS);
             _sounds = new Menu(this, dropDown, "Sound", id => Choose("sound", id));
             _quality = new Menu(this, dropDown, "Quality", id => Convert((int)(id ?? 0)));
-            _menus = new[] { _subtitles, _language, _found, _sounds, _quality };
+            _menus = new[] { _subtitles, _sounds, _quality };
             _upNext = new UpNext(this, toggle);
 
             _people = ui.NewNode(Node, "People");
@@ -1343,7 +1342,6 @@ internal static class VideoWatchPage
             _peopleFacts = Word(_people, "Facts", WatchUi.Size.XS);
             _rows = ui.NewNode(_people, "Rows");
 
-            Finding(null);
             ui.Show(_people, false);
             ui.Show(Node, false);
         }
@@ -1390,8 +1388,6 @@ internal static class VideoWatchPage
                 // Another video: nothing about the last one holds.
                 (_roomFor, _askAt, _film) = (url, 0, null);
                 foreach (var menu in _menus) menu.Forget();
-                _finding = null;
-                Finding(null);
                 _upNext.Forget();
                 _ui.Show(_people, false);
             }
@@ -1499,10 +1495,8 @@ internal static class VideoWatchPage
                 static long? Picked(JsonElement id) => id.ValueKind == JsonValueKind.Number ? id.GetInt64() : null;
                 static IEnumerable<(string, long?)> Tracks(JsonElement tracks, string none) =>
                     tracks.EnumerateArray().Select(t => (Words(t, "Title"), (long?)t.GetProperty("Id").GetInt64())).Prepend((none, null));
-                _subtitles.Set(Tracks(json.GetProperty("Subtitles"), "Off"), Picked(json.GetProperty("Subtitle")), Least(2));
                 // Servers that know "Everyone can control" can search too.
-                _language.Set(Languages.Select((l, i) => (l.Name, l.Code.Length == 0 ? null : (long?)i)), _finding,
-                    LinkOf(url).Length > 0 && _everyone is not null ? Least(2) : int.MaxValue);
+                _subtitles.Set(json, canSearch: LinkOf(url).Length > 0 && _everyone is not null);
                 _sounds.Set(Tracks(json.GetProperty("Sounds"), "Usual track"), Picked(json.GetProperty("Sound")), Least(3));
                 _quality.Set(json.GetProperty("Qualities").EnumerateArray().Select(q => (Words(q, "Title"), (long?)q.GetProperty("Kbps").GetInt64())),
                     json.GetProperty("Quality").GetInt64(), Least(2));
@@ -1578,78 +1572,6 @@ internal static class VideoWatchPage
             foreach (var menu in _menus) menu.KeepUntil = 0;
         }
 
-        // ── Subtitles from the internet ──
-
-        // Plex takes two letters only.
-        private static readonly (string Name, string Code)[] Languages =
-        {
-            ("Pick a language", ""), ("English", "en"), ("Arabic", "ar"), ("Bulgarian", "bg"), ("Chinese", "zh"), ("Croatian", "hr"), ("Czech", "cs"),
-            ("Danish", "da"), ("Dutch", "nl"), ("Finnish", "fi"), ("French", "fr"), ("German", "de"), ("Greek", "el"), ("Hebrew", "he"),
-            ("Hindi", "hi"), ("Hungarian", "hu"), ("Indonesian", "id"), ("Italian", "it"), ("Japanese", "ja"), ("Korean", "ko"),
-            ("Norwegian", "no"), ("Persian", "fa"), ("Polish", "pl"), ("Portuguese", "pt"), ("Romanian", "ro"), ("Russian", "ru"),
-            ("Serbian", "sr"), ("Spanish", "es"), ("Swedish", "sv"), ("Thai", "th"), ("Turkish", "tr"), ("Ukrainian", "uk"), ("Vietnamese", "vi"),
-        };
-
-        private long? _finding; // the language being looked for, by its place above
-        private string _findText = "";
-        private List<(string Text, long? Id)> _foundOnes = new();
-
-        /// <summary>What to say about it; null when there's nothing.</summary>
-        private void Finding(string? text)
-        {
-            _findText = text ?? "";
-            _ui.Show(_findFacts, _findText.Length > 0);
-            if (_findText.Length > 0) _ui.Text(_findFacts, _findText);
-            _next = 0;
-        }
-
-        private void FindSubtitles(long? language)
-        {
-            if (language is not { } picked) return;
-            var ((name, code), url) = (Languages[picked], _roomFor);
-            _finding = picked;
-            _found.Forget();
-            Finding($"Looking for {name} subtitles…");
-            Ask(_ui, "room/subtitles/search", new JsonObject { ["VideoUrl"] = url, ["Language"] = code }.ToJsonString(), answer =>
-            {
-                if (_finding == picked) _finding = null;
-                _askAt = 0;
-                if (url != _roomFor || !May || _finding is not null) return; // looking for others by now
-                _language.KeepUntil = 0;
-                if (answer is not { } json)
-                {
-                    Finding("Plex couldn't search for subtitles. Try again later.");
-                    return;
-                }
-                var found = json.GetProperty("Found").EnumerateArray()
-                    .Select(f => (Words(f, "Detail") is { Length: > 0 } detail ? $"{Words(f, "Name")} ({detail})" : Words(f, "Name"), (long?)f.GetProperty("Id").GetInt64())).ToList();
-                Finding(found.Count == 0 ? $"No {name} subtitles found." : null);
-                if (found.Count == 0) return;
-                _foundOnes = found.Prepend(($"{name}: pick one of {found.Count}", null)).ToList();
-                _found.Set(_foundOnes, null, least: 2);
-                _found.Open(true);
-            });
-        }
-
-        private void AddSubtitles(long? id)
-        {
-            if (id is not { } picked) return;
-            var url = _roomFor;
-            Finding("Plex is downloading them…");
-            Ask(_ui, "room/subtitles/add", new JsonObject { ["VideoUrl"] = url, ["Id"] = picked }.ToJsonString(), answer =>
-            {
-                Answered();
-                VideoRoom.AskSoon();
-                if (url != _roomFor) return;
-                var added = answer is { } json && json.GetProperty("Track").ValueKind == JsonValueKind.Number;
-                if (added) _found.Forget();
-                else if (_found.Shown) _found.Set(_foundOnes, null, least: 2); // to try again
-                Finding(answer is null ? "Plex couldn't get these. Try others."
-                    : added ? "Added, and on for everyone here."
-                    : "Plex is still downloading them. They'll be under Subtitles soon.");
-            });
-        }
-
         /// <summary>The same place in another quality, for everyone.</summary>
         private void Convert(int kbps)
         {
@@ -1688,13 +1610,15 @@ internal static class VideoWatchPage
                 }
                 end = Math.Max(end, to);
                 y += FieldHeight + FieldGap;
-                if (menu != (_found.Shown ? _found : _language) || _findText.Length == 0) continue;
-                _ui.Place(_findFacts, new(0, 1), new(0, 1), new(0, 1), new(NameWidth, -y + 8), new(TracksWidth - NameWidth, 44));
+                if (menu != _subtitles || _subtitles.Problem.Length == 0) continue;
+                _ui.Text(_problem, _subtitles.Problem);
+                _ui.Place(_problem, new(0, 1), new(0, 1), new(0, 1), new(NameWidth, -y + 8), new(TracksWidth - NameWidth, 44));
                 y += 44;
             }
+            _ui.Show(_problem, _subtitles.Shown && _subtitles.Problem.Length > 0);
             y = _upNext.Place(y + 16);
-            if (share) _ui.Place(_share, new(0, 1), new(0, 1), new(0, 1), new(0, -y - 30), new(420, ChipHeight));
-            if (stats) _ui.Place(_stats, new(0, 1), new(0, 1), new(0, 1), new(share ? 420 + Gap : 0, -y - 30), new(330, ChipHeight));
+            if (share) _ui.Place(_share, new(0, 1), new(0, 1), new(0, 1), new(0, -y - 30), new(ShareWidth, ChipHeight));
+            if (stats) _ui.Place(_stats, new(0, 1), new(0, 1), new(0, 1), new(share ? ShareWidth + Gap : 0, -y - 30), new(330, ChipHeight));
             if (share || stats) y += 30 + ChipHeight;
             _leftHeight = Math.Max(y, end);
         }
@@ -1846,52 +1770,55 @@ internal static class VideoWatchPage
 
         /// <summary>A drop-down: the game's field, and below it while open a
         /// list made of the same parts.</summary>
-        private sealed class Menu
+        private class Menu
         {
-            private const float OptionHeight = 80, Edge = 14;
-            private readonly Remote _of;
-            private readonly WatchUi _ui;
-            private readonly object _name, _field, _list;
+            protected const float Edge = 14;
+            private const float OptionHeight = 80;
+            protected readonly Remote Of;
+            protected readonly WatchUi Ui;
+            protected readonly object List;
+            private readonly object _name, _field;
             private readonly Action<long?> _pick;
             private readonly List<object> _rows = new();
-            private List<(string Text, long? Id)> _options = new();
-            private long? _picked;
-            private bool _open;
+            private float _listHeight;
 
+            protected List<(string Text, long? Id)> Options { get; private set; } = new();
+            protected long? Picked { get; private set; }
+            protected bool IsOpen { get; private set; }
             public bool Shown { get; private set; }
             public bool JustOpened;
             public float KeepUntil; // our pick shows until then, whatever an older answer says
 
             public Menu(Remote of, object dropDown, string name, Action<long?> pick)
             {
-                (_of, _ui, _pick) = (of, of._ui, pick);
+                (Of, Ui, _pick) = (of, of._ui, pick);
                 _name = of.Word(of._menuArea, name, WatchUi.Size.S);
-                _ui.Text(_name, name);
-                _ui.Show(_name, false);
-                _field = _ui.Copy(_ui.Find(dropDown, "MultiGraphicButton"), of._menuArea, "[DropDown] " + name);
-                var bright = _ui.Children(_field).Last(c => _ui.Name(c) == "[ButtonBorder]");
-                _ui.Rename(bright, "[ButtonBorder] Selected");
-                _ui.Show(bright, false);
-                _ui.TextFit(_field, wrap: false);
-                _ui.Click(_field, Safe(() => Open(!_open)));
+                Ui.Text(_name, name);
+                Ui.Show(_name, false);
+                _field = Ui.Copy(Ui.Find(dropDown, "MultiGraphicButton"), of._menuArea, "[DropDown] " + name);
+                var bright = Ui.Children(_field).Last(c => Ui.Name(c) == "[ButtonBorder]");
+                Ui.Rename(bright, "[ButtonBorder] Selected");
+                Ui.Show(bright, false);
+                Ui.TextFit(_field, wrap: false);
+                Ui.Click(_field, Safe(() => Open(!IsOpen)));
 
                 // Its own column would squeeze the options, so they lie on it.
-                _list = _ui.NewNode(of._menuArea, "[DropDown] List");
-                var surface = _ui.Copy(dropDown, _list, "Surface");
-                foreach (var old in _ui.Children(surface).ToList())
+                List = Ui.NewNode(of._menuArea, "[DropDown] List");
+                var surface = Ui.Copy(dropDown, List, "Surface");
+                foreach (var old in Ui.Children(surface).ToList())
                 {
-                    _ui.Show(old, false);
-                    _ui.Remove(old);
+                    Ui.Show(old, false);
+                    Ui.Remove(old);
                 }
-                _ui.Fill(surface);
-                _ui.Show(surface, true);
-                var edge = _ui.Duplicate(_ui.Find(_field, "[ButtonBorder]"), _list);
-                _ui.Fill(edge);
-                _ui.Show(edge, true);
-                _ui.Show(_list, false);
+                Ui.Fill(surface);
+                Ui.Show(surface, true);
+                var edge = Ui.Duplicate(Ui.Find(_field, "[ButtonBorder]"), List);
+                Ui.Fill(edge);
+                Ui.Show(edge, true);
+                Ui.Show(List, false);
             }
 
-            public void Forget()
+            public virtual void Forget()
             {
                 KeepUntil = 0;
                 Open(false);
@@ -1908,82 +1835,381 @@ internal static class VideoWatchPage
                     Open(false);
                     return;
                 }
-                var same = now.SequenceEqual(_options);
+                var same = now.SequenceEqual(Options);
                 // An answer from before the last pick would undo it on screen.
-                if (same && Plex.Now(_ui) < KeepUntil) return;
-                if (!same) Open(false);
-                (_options, _picked) = (now, picked);
+                if (same && Plex.Now(Ui) < KeepUntil) return;
+                (Options, Picked) = (now, picked);
+                if (!same) Changed();
                 Mark();
             }
 
             /// <summary>Puts the field there; answers where it all ends.</summary>
             public float Place(float y)
             {
-                const float width = TracksWidth - NameWidth;
-                _ui.Place(_name, new(0, 1), new(0, 1), new(0, 1), new(0, -y - 20), new(NameWidth - Gap, 50));
-                _ui.Place(_field, new(0, 1), new(0, 1), new(0, 1), new(NameWidth, -y), new(width, FieldHeight));
-                if (!_open) return y + FieldHeight;
-                var height = _options.Count * OptionHeight + 2 * Edge;
-                _ui.Place(_list, new(0, 1), new(0, 1), new(0, 1), new(NameWidth, -y - FieldHeight - 6), new(width, height));
+                Ui.Place(_name, new(0, 1), new(0, 1), new(0, 1), new(0, -y - 20), new(NameWidth - Gap, 50));
+                Ui.Place(_field, new(0, 1), new(0, 1), new(0, 1), new(NameWidth, -y), new(TracksWidth - NameWidth, FieldHeight));
+                if (!IsOpen) return y + FieldHeight;
+                Ui.Place(List, new(0, 1), new(0, 1), new(0, 1), new(TracksWidth - ListWidth, -y - FieldHeight - 6), new(ListWidth, _listHeight));
                 Mark();
-                return y + FieldHeight + 6 + height;
+                return y + FieldHeight + 6 + _listHeight;
             }
 
             private void Show(bool show)
             {
                 Shown = show;
-                _ui.Show(_name, show);
-                _ui.Show(_field, show);
+                Ui.Show(_name, show);
+                Ui.Show(_field, show);
             }
 
             public void Open(bool open)
             {
-                if (_open == open) return;
-                _open = open;
+                if (IsOpen == open) return;
+                IsOpen = open;
                 if (open)
                 {
-                    JustOpened = true;
-                    _ui.Show(_list, true); // first: a new option resets its borders
-                    foreach (var other in _of._menus)
+                    foreach (var other in Of._menus)
                         if (other != this) other.Open(false);
-                    for (var i = _rows.Count; i < _options.Count; i++)
-                    {
-                        var (row, at) = (_ui.Duplicate(_field, _list), i);
-                        _ui.Rename(row, "[Option]");
-                        _ui.Show(_ui.Find(row, "[Icon]"), false);
-                        _ui.Show(_ui.Find(row, "[ButtonBorder]"), false);
-                        _ui.Place(row, new(0, 1), new(1, 1), new(0.5f, 1), new(0, -Edge - i * OptionHeight), new(-2 * Edge, OptionHeight - 4));
-                        _ui.Click(row, Safe(() => Pick(at)));
-                        _rows.Add(row);
-                    }
-                    for (var i = 0; i < _rows.Count; i++)
-                    {
-                        _ui.Show(_rows[i], i < _options.Count);
-                        if (i < _options.Count) _ui.Text(_rows[i], _options[i].Text);
-                    }
-                    Mark();
-                    _ui.ToFront(_list);
+                    Opening();
+                    Refill();
+                    Ui.ToFront(List);
                 }
-                else _ui.Show(_list, false);
-                _of._next = 0;
+                else Ui.Show(List, false);
+                Of._next = 0;
             }
 
-            private void Mark()
+            protected virtual void Opening() { }
+
+            /// <summary>Puts what belongs there in the open list.</summary>
+            protected void Refill()
             {
-                var at = _options.FindIndex(o => o.Id == _picked);
-                _ui.Text(_field, at < 0 ? _options[0].Text : _options[at].Text);
-                for (var i = 0; i < Math.Min(_rows.Count, _options.Count); i++)
-                    _ui.Show(_ui.Find(_rows[i], "[ButtonBorder] Selected"), i == at);
+                if (!IsOpen) return;
+                JustOpened = true;
+                Ui.Show(List, true); // first: a new option resets its borders
+                _listHeight = Fill();
+                Mark();
+                Of._next = 0;
             }
 
-            private void Pick(int at)
+            protected virtual float ListWidth => TracksWidth - NameWidth;
+
+            /// <summary>Fills the list; answers how high it is.</summary>
+            protected virtual float Fill()
+            {
+                for (var i = _rows.Count; i < Options.Count; i++)
+                {
+                    var at = i;
+                    var row = NewOption(() => Pick(at));
+                    Ui.Place(row, new(0, 1), new(1, 1), new(0.5f, 1), new(0, -Edge - i * OptionHeight), new(-2 * Edge, OptionHeight - 4));
+                    _rows.Add(row);
+                }
+                for (var i = 0; i < _rows.Count; i++)
+                {
+                    Ui.Show(_rows[i], i < Options.Count);
+                    if (i < Options.Count) Ui.Text(_rows[i], Options[i].Text);
+                }
+                return Options.Count * OptionHeight + 2 * Edge;
+            }
+
+            /// <summary>Something to press in the list.</summary>
+            protected object NewOption(Action press)
+            {
+                var row = Ui.Duplicate(_field, List);
+                Ui.Rename(row, "[Option]");
+                Ui.Show(Ui.Find(row, "[Icon]"), false);
+                Ui.Show(Ui.Find(row, "[ButtonBorder]"), false);
+                Ui.Click(row, Safe(press));
+                return row;
+            }
+
+            /// <summary>There are other options. Nobody should press one
+            /// that just took another's place.</summary>
+            protected virtual void Changed() => Open(false);
+
+            protected virtual string FieldText => Options[PickedAt < 0 ? 0 : PickedAt].Text;
+            protected int PickedAt => Options.FindIndex(o => o.Id == Picked);
+
+            protected void Mark()
+            {
+                if (Options.Count == 0) return;
+                Ui.Text(_field, FieldText);
+                if (IsOpen) MarkRows(PickedAt);
+            }
+
+            protected virtual void MarkRows(int at)
+            {
+                for (var i = 0; i < Math.Min(_rows.Count, Options.Count); i++) MarkRow(_rows[i], i == at);
+            }
+
+            protected void MarkRow(object row, bool picked) => Ui.Show(Ui.Find(row, "[ButtonBorder] Selected"), picked);
+
+            protected virtual void Pick(int at)
             {
                 Open(false);
-                if (at >= _options.Count || _options[at].Id == _picked) return;
-                _picked = _options[at].Id;
-                KeepUntil = Plex.Now(_ui) + 5;
+                if (at >= Options.Count || Options[at].Id == Picked) return;
+                Picked = Options[at].Id;
+                KeepUntil = Plex.Now(Ui) + 5;
                 Mark();
-                _pick(_picked);
+                _pick(Picked);
+            }
+        }
+
+        /// <summary>Everything about subtitles in one drop-down: the ones the
+        /// title has, and on two more pages of the same list a language to
+        /// look for online and what Plex found. What's picked there turns on
+        /// for the room by itself once Plex has downloaded it.</summary>
+        private sealed class SubtitleMenu : Menu
+        {
+            // Plex takes two letters only.
+            private static readonly (string Name, string Code)[] Languages =
+            {
+                ("English", "en"), ("Arabic", "ar"), ("Bulgarian", "bg"), ("Chinese", "zh"), ("Croatian", "hr"), ("Czech", "cs"),
+                ("Danish", "da"), ("Dutch", "nl"), ("Finnish", "fi"), ("French", "fr"), ("German", "de"), ("Greek", "el"), ("Hebrew", "he"),
+                ("Hindi", "hi"), ("Hungarian", "hu"), ("Indonesian", "id"), ("Italian", "it"), ("Japanese", "ja"), ("Korean", "ko"),
+                ("Norwegian", "no"), ("Persian", "fa"), ("Polish", "pl"), ("Portuguese", "pt"), ("Romanian", "ro"), ("Russian", "ru"),
+                ("Serbian", "sr"), ("Spanish", "es"), ("Swedish", "sv"), ("Thai", "th"), ("Turkish", "tr"), ("Ukrainian", "uk"), ("Vietnamese", "vi"),
+            };
+            private const string LastLanguage = "DorkNet.SubtitleLanguage"; // with the game's own settings
+            private const float ButtonHeight = 68, ButtonGap = 16, LineHeight = 76, DetailedHeight = 104, CellHeight = 76, BackWidth = 170;
+            private const float Inside = TracksWidth - 2 * Edge;
+            private const int Columns = 4;
+
+            private enum Page { Tracks, Languages, Found }
+            private sealed record Line(object Node, object Title, object Detail);
+
+            private readonly object _tab, _heading, _back, _find, _others;
+            private readonly List<Line> _lines = new();
+            private readonly List<object> _cells = new();
+            private Page _page, _before; // the latter: where Back leads from what was found
+            private bool _stay; // on what was found, when it opens again
+            private Dictionary<long, string> _details = new();
+            private bool _canSearch;
+
+            private int _last; // the language looked for last, or -1
+            private int _searches;
+            private string _said = "";
+            private List<(string Name, string Detail, long Id)> _found = new();
+            private string? _adding; // the language of what Plex is downloading
+            private bool _asking;
+
+            /// <summary>What went wrong, for below the field; or "".</summary>
+            public string Problem { get; private set; } = "";
+
+            public SubtitleMenu(Remote of, object dropDown, object tab, Action<long?> pick) : base(of, dropDown, "Subtitles", pick)
+            {
+                _tab = tab;
+                var last = Ui.ReadTextSetting.Invoke(null, new object[] { LastLanguage, "" }) as string;
+                _last = Array.FindIndex(Languages, l => l.Code == last);
+                _heading = of.Word(List, "Heading", WatchUi.Size.S);
+                of.Across(_heading, Edge + 10, 50, left: Edge + BackWidth + 24, right: Edge);
+                object Header(string text, Action press)
+                {
+                    var made = Quiet(Ui, tab, List, text, ButtonHeight, press);
+                    Ui.ButtonTextSize(made, WatchUi.Size.S);
+                    return made;
+                }
+                _back = Header("Back", () =>
+                {
+                    _stay = false;
+                    Turn(_page == Page.Found ? _before : Page.Tracks);
+                });
+                _find = Header("Find online", () =>
+                {
+                    if (_last < 0) Turn(Page.Languages);
+                    else Search(_last);
+                });
+                _others = Header("Other languages", () => Turn(Page.Languages));
+                At(_back, 0, BackWidth);
+            }
+
+            /// <summary>A button at the top of the list.</summary>
+            private void At(object button, float left, float width)
+            {
+                Ui.WideChip(button, width, ButtonHeight);
+                Ui.Place(button, new(0, 1), new(0, 1), new(0, 1), new(Edge + left, -Edge), new(width, ButtonHeight));
+            }
+
+            protected override float ListWidth => TracksWidth;
+
+            public override void Forget()
+            {
+                _searches++; // what's still being looked for is for the last video
+                (_page, _stay, _adding, _asking, Problem, _said) = (Page.Tracks, false, null, false, "", "");
+                _found.Clear();
+                base.Forget();
+            }
+
+            /// <summary>What the server says about the room's subtitles.</summary>
+            public void Set(JsonElement json, bool canSearch)
+            {
+                if (!_asking)
+                {
+                    // Not there on servers that don't tell.
+                    var adding = json.TryGetProperty("Adding", out var a) && a.ValueKind == JsonValueKind.Object ? a : (JsonElement?)null;
+                    var failed = adding?.GetProperty("Failed").GetBoolean() == true;
+                    if (failed) Problem = "Plex couldn't get those. Try others.";
+                    else if (adding is not null) Problem = "";
+                    else if (_adding is not null) _stay = false; // they're on
+                    _adding = adding is { } coming && !failed ? NameOf(Words(coming, "Language")) : null;
+                }
+                var tracks = json.GetProperty("Subtitles").EnumerateArray().ToList();
+                _details = tracks.ToDictionary(t => t.GetProperty("Id").GetInt64(), t => t.TryGetProperty("Detail", out var d) ? d.GetString() ?? "" : "");
+                _canSearch = canSearch;
+                Set(tracks.Select(t => (Words(t, "Title"), (long?)t.GetProperty("Id").GetInt64())).Prepend(("Off", null)),
+                    json.GetProperty("Subtitle") is { ValueKind: JsonValueKind.Number } id ? id.GetInt64() : null, !May ? int.MaxValue : canSearch ? 1 : 2);
+            }
+
+            private static string NameOf(string code) => Languages.FirstOrDefault(l => l.Code == code).Name ?? "new";
+
+            protected override string FieldText => _adding is null ? base.FieldText : $"Getting {_adding} subtitles…";
+
+            protected override void Changed()
+            {
+                if (_page == Page.Tracks) base.Changed(); // the others don't show them
+            }
+
+            protected override void Opening()
+            {
+                Problem = "";
+                if (!_stay) _page = Page.Tracks;
+            }
+
+            private void Turn(Page page)
+            {
+                _page = page;
+                Refill();
+            }
+
+            protected override float Fill()
+            {
+                foreach (var node in _cells.Concat(_lines.Select(l => l.Node))) Ui.Show(node, false);
+                Ui.Show(_back, _page != Page.Tracks);
+                Ui.Show(_heading, _page != Page.Tracks);
+                Ui.Show(_find, _page == Page.Tracks && _canSearch);
+                Ui.Show(_others, _page == Page.Tracks && _canSearch && _last >= 0);
+                var top = _page == Page.Tracks && !_canSearch ? Edge : Edge + ButtonHeight + ButtonGap;
+                switch (_page)
+                {
+                    case Page.Languages:
+                        Ui.Text(_heading, "Subtitles in which language?");
+                        return Grid(top);
+                    case Page.Found:
+                        Ui.Text(_heading, _said);
+                        return Rows(top, _found.Select(f => (f.Name, f.Detail)).ToList());
+                    default:
+                        var half = (Inside - ButtonGap) / 2;
+                        Ui.Text(_find, _last < 0 ? "Find online" : $"Find {Languages[_last].Name} online");
+                        At(_find, 0, _last < 0 ? Inside : half);
+                        At(_others, half + ButtonGap, half);
+                        return Rows(top, Options.Select(o => (o.Text, o.Id is { } id ? _details.GetValueOrDefault(id, "") : "")).ToList());
+                }
+            }
+
+            private float Rows(float top, List<(string Title, string Detail)> rows)
+            {
+                var height = rows.Any(r => r.Detail.Length > 0) ? DetailedHeight : LineHeight;
+                for (var i = 0; i < rows.Count; i++)
+                {
+                    if (i == _lines.Count) _lines.Add(NewLine(i));
+                    var ((node, title, detail), (name, facts)) = (_lines[i], rows[i]);
+                    Of.Across(node, top + i * height, height - 4, Edge, Edge);
+                    Ui.Text(title, name);
+                    Ui.Text(detail, facts);
+                    Ui.Show(detail, facts.Length > 0);
+                    Of.Across(title, facts.Length > 0 ? 6 : (height - 4 - 48) / 2, 48);
+                    Of.Across(detail, 52, 40);
+                    Ui.Show(node, true);
+                }
+                return rows.Count == 0 ? top - ButtonGap + Edge : top + rows.Count * height - 4 + Edge;
+            }
+
+            /// <summary>An option with a line below its name, from the left.</summary>
+            private Line NewLine(int at)
+            {
+                var node = NewOption(() => { if (_page == Page.Found) Add(at); else Pick(at); });
+                Ui.Show(Ui.Find(node, "Text - Change Text Here"), false);
+                var words = Ui.NewNode(node, "Words");
+                Ui.Row(node, 0);
+                Ui.Pad(node, 32, 32, 0, 0);
+                Ui.Wants(words, width: 0, stretchX: 1);
+                return new(node, Of.Word(words, "Title", WatchUi.Size.S), Of.Word(words, "Detail", WatchUi.Size.XS));
+            }
+
+            private float Grid(float top)
+            {
+                // The last one first: most look for the same language each time.
+                var order = Enumerable.Range(0, Languages.Length).OrderBy(i => i != _last).ToList();
+                for (var i = _cells.Count; i < order.Count; i++)
+                {
+                    var at = i;
+                    _cells.Add(NewOption(() => Search(Order(at))));
+                    var (column, row) = (i % Columns, i / Columns);
+                    Ui.Place(_cells[i], new(0, 1), new(0, 1), new(0, 1), new(Edge + column * Inside / Columns, -top - row * CellHeight),
+                        new(Inside / Columns - 4, CellHeight - 4));
+                }
+                for (var i = 0; i < order.Count; i++)
+                {
+                    Ui.Text(_cells[i], Languages[order[i]].Name);
+                    Ui.Show(_cells[i], true);
+                }
+                return top + (order.Count + Columns - 1) / Columns * CellHeight - 4 + Edge;
+            }
+
+            /// <summary>The language in a cell, with the last one first.</summary>
+            private int Order(int cell) => _last < 0 || cell > _last ? cell : cell == 0 ? _last : cell - 1;
+
+            protected override void MarkRows(int at)
+            {
+                for (var i = 0; i < _lines.Count; i++) MarkRow(_lines[i].Node, _page == Page.Tracks && i == at);
+                foreach (var cell in _cells) MarkRow(cell, false);
+            }
+
+            private void Search(int language)
+            {
+                var ((name, code), url, search) = (Languages[language], Of._roomFor, ++_searches);
+                if (_page != Page.Found) _before = _page;
+                if (language != _last)
+                {
+                    _last = language;
+                    Ui.WriteTextSetting.Invoke(null, new object[] { LastLanguage, code });
+                    Ui.SaveSettings.Invoke(null, null);
+                }
+                _found.Clear();
+                (_said, _stay) = ($"Looking for {name} subtitles…", true);
+                Turn(Page.Found);
+                Ask(Ui, "room/subtitles/search", new JsonObject { ["VideoUrl"] = url, ["Language"] = code }.ToJsonString(), answer =>
+                {
+                    if (search != _searches) return; // looking for others by now
+                    if (answer is { } json)
+                        _found = json.GetProperty("Found").EnumerateArray().Select(f => (Words(f, "Name"), Words(f, "Detail"), f.GetProperty("Id").GetInt64())).ToList();
+                    _said = answer is null ? "Plex couldn't search for them. Try again later."
+                        : _found.Count == 0 ? $"Plex found no {name} subtitles for this."
+                        : $"{name} subtitles, best match first";
+                    if (_page == Page.Found) Refill();
+                });
+            }
+
+            private void Add(int at)
+            {
+                if (at >= _found.Count) return;
+                var url = Of._roomFor;
+                (_adding, _asking) = (Languages[_last].Name, true);
+                Open(false);
+                Mark();
+                Ask(Ui, "room/subtitles/add", new JsonObject { ["VideoUrl"] = url, ["Id"] = _found[at].Id }.ToJsonString(), answer =>
+                {
+                    if (url != Of._roomFor) return;
+                    _asking = false;
+                    if (answer is null) (_adding, Problem) = (null, "Plex couldn't get those. Try others.");
+                    Mark();
+                    Of.Answered();
+                    VideoRoom.AskSoon();
+                });
+            }
+
+            protected override void Pick(int at)
+            {
+                (_adding, _stay) = (null, false); // this one is the last word
+                base.Pick(at);
             }
         }
     }

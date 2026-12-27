@@ -258,12 +258,14 @@ in the watch's audio settings, as **Videos**. For those who control the video
 there is a seek bar, start over, ±30 seconds, play and pause, and stop for
 owners. For Plex titles they also get
 
-- **Subtitles** and **Sound**: drop-downs with the title's tracks, picked for
-  the whole room. They need mpv (below); players without it hear the usual
-  track and see no subtitles.
-- **Find online**: pick a language, and Plex looks for subtitles. The ones you
-  pick are downloaded by Plex and turned on for the room. They stay with the
-  title in the Plex library.
+- **Subtitles**: the ones the title has, picked for the whole room. If the
+  right ones aren't there, the same menu looks for more online: pick a language
+  (it remembers the last one), then one of the results. Plex downloads them, and
+  they turn on for the room by themselves once they're there. They stay with
+  the title in the Plex library.
+- **Sound**: the title's sound tracks, also for the whole room. This and the
+  subtitles need mpv (below); players without it hear the usual track and see
+  no subtitles.
 - **Quality**: the original, or a smaller version that Plex converts, for slow
   connections. It changes for the whole room and goes on at the same place.
   Conversions carry only the usual sound track, and only subtitles that Plex

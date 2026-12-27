@@ -23,6 +23,14 @@ public sealed record PlexViewing(long Title, string State, double Position, doub
 /// <param name="Suggested">Not in the queue until an owner takes it.</param>
 public sealed record PlexQueued(string Id, long Title, long By, bool Suggested);
 
+/// <summary>The outcome of a subtitle search.</summary>
+public sealed record PlexFound(string Language, IReadOnlyList<PlexFoundSubtitles> Subtitles);
+
+/// <summary>Subtitles Plex is downloading for a room.</summary>
+/// <param name="Before">The files the title had, so what's new shows.</param>
+/// <param name="Until">After this they aren't expected any more.</param>
+public sealed record PlexAdding(string Language, IReadOnlyList<long> Before, DateTimeOffset Until, DateTimeOffset LookedAt);
+
 /// <summary>What follows a video, once someone was told to start it.</summary>
 public sealed record PlexTurn(PlexPlay Play, DateTimeOffset At);
 
@@ -97,11 +105,38 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
 
     /// <summary>What the last subtitle search in an instance found for a
     /// title. Plex knows these only for a while.</summary>
-    public IReadOnlyList<PlexFoundSubtitles> Found(string instance, long title) =>
-        Get<List<PlexFoundSubtitles>>(FoundKey(instance, title)) ?? [];
+    public PlexFound? Found(string instance, long title) => Get<PlexFound>(FoundKey(instance, title));
 
-    public void SetFound(string instance, long title, IReadOnlyList<PlexFoundSubtitles> found) =>
-        Put(FoundKey(instance, title), found.ToList(), TimeSpan.FromMinutes(15));
+    public void SetFound(string instance, long title, PlexFound found) => Put(FoundKey(instance, title), found, TimeSpan.FromMinutes(15));
+
+    /// <summary>How long Plex gets to download subtitles, how long it shows
+    /// that it failed, and how often to look whether it's done.</summary>
+    private static readonly TimeSpan AddingTime = TimeSpan.FromMinutes(2), AddingFailed = TimeSpan.FromSeconds(30), AddingLook = TimeSpan.FromSeconds(2);
+
+    /// <summary>Subtitles on their way to be the room's, and whether that
+    /// failed; null when there are none.</summary>
+    public (string Language, bool Failed)? Adding(string instance, PlexLink link) =>
+        Get<PlexAdding>(AddingKey(instance, link)) is { } adding ? (adding.Language, time.GetUtcNow() > adding.Until) : null;
+
+    public void SetAdding(string instance, PlexLink link, string language, IEnumerable<long> before) =>
+        Put(AddingKey(instance, link), new PlexAdding(language, before.ToList(), time.GetUtcNow() + AddingTime, default), AddingTime + AddingFailed);
+
+    public void EndAdding(string instance, PlexLink link) => Edit<PlexAdding>(AddingKey(instance, link), _ => null, AddingTime);
+
+    /// <summary>The same for one caller every few seconds, whose turn it is to
+    /// look whether Plex is done.</summary>
+    public PlexAdding? TakeLook(string instance, PlexLink link)
+    {
+        if (Adding(instance, link) is not { Failed: false }) return null;
+        PlexAdding? mine = null;
+        var now = time.GetUtcNow();
+        return Edit<PlexAdding>(AddingKey(instance, link), adding =>
+        {
+            mine = null;
+            if (adding is null || now > adding.Until || now - adding.LookedAt < AddingLook) return adding;
+            return mine = adding with { LookedAt = now };
+        }, AddingTime + AddingFailed) ? mine : null;
+    }
 
     private sealed record Uses(int Count, DateTimeOffset Since);
 
@@ -189,6 +224,7 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
     private static string StayKey(string instance, PlexLink link) => $"plex-stay:{link.Title}:{link.Kbps}:{link.Expires}:{instance}";
     private static string RecordingKey(string instance, long title) => $"plex-recording:{title}:{instance}";
     private static string OpenKey(string instance) => $"plex-open:{instance}";
+    private static string AddingKey(string instance, PlexLink link) => $"plex-adding:{link.Title}:{link.Kbps}:{instance}";
     private static string FoundKey(string instance, long title) => $"plex-found:{title}:{instance}";
     private static string ReportKey(long playerId) => $"plex-viewer:{playerId}";
 

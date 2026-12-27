@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace DorkNet.Server.Services.Plex;
 
@@ -15,7 +16,9 @@ public sealed record PlexPage(IReadOnlyList<PlexItem> Items, int Total);
 /// <summary>A sound or subtitle track of a file, or a subtitle file next to it.</summary>
 /// <param name="Index">Its place among the file's streams; null for a file of its own.</param>
 /// <param name="Key">Where Plex serves it, when it's a file of its own.</param>
-public sealed record PlexStream(long Id, bool IsSubtitles, int? Index, string Title, string? Key);
+/// <param name="Detail">What tells subtitles in the same language apart.</param>
+/// <param name="Language">Two letters, for subtitles when Plex knows it.</param>
+public sealed record PlexStream(long Id, bool IsSubtitles, int? Index, string Title, string? Key, string Detail = "", string? Language = null);
 
 /// <summary>Subtitles Plex found online for a title.</summary>
 /// <param name="Id">Only known to the search that found them.</param>
@@ -134,18 +137,30 @@ public sealed record PlexItem(
         var index = key is null ? (int?)Long(s, "index") : null;
         // Text formats only: the picture ones come as two files.
         if (key is null ? index is null : !subtitles || !IsText(Lower(s, "codec"))) return null;
-        var title = Str(s, "extendedDisplayTitle") ?? Str(s, "displayTitle") ?? Str(s, "language") ?? "Unknown language";
-        return new PlexStream(id, subtitles, index, title, key);
+        if (!subtitles)
+            return new PlexStream(id, false, index, Str(s, "extendedDisplayTitle") ?? Str(s, "displayTitle") ?? Str(s, "language") ?? "Unknown language", key);
+        // Plex's own names tell the file format ("SDH SRT (English)"), which
+        // is no help in picking one.
+        var (language, name) = (Str(s, "language") ?? "Unknown language", Str(s, "title") ?? "");
+        var hearing = Flag(s, "hearingImpaired") || Regex.IsMatch(name, @"\b(SDH|CC|HI)\b");
+        var forced = Flag(s, "forced") || Regex.IsMatch(name, @"\bforced\b", RegexOptions.IgnoreCase);
+        var said = name.Equals(language, StringComparison.OrdinalIgnoreCase) || Regex.IsMatch(name, @"^\W*(SDH|CC|HI|Forced|Full)\W*$", RegexOptions.IgnoreCase);
+        return new PlexStream(id, true, index, Join(language, Notes(hearing, forced)), key,
+            Join(said ? null : name, Str(s, "providerTitle")), Str(s, "languageTag"));
     }
+
+    private static string? Notes(bool hearing, bool forced) =>
+        hearing || forced ? Join(hearing ? "with sound descriptions" : null, forced ? "foreign parts only" : null) : null;
+
+    private static string Join(params string?[] parts) => string.Join(", ", parts.Where(p => !string.IsNullOrEmpty(p)));
 
     /// <summary>One row of a subtitle search; null for what no player here shows.</summary>
     internal static PlexFoundSubtitles? Found(JsonElement s)
     {
         if (Long(s, "id") is not long id || Str(s, "key") != $"/library/streams/{id}"
             || !IsText(Str(s, "codec") is { Length: > 0 } ? Lower(s, "codec") : Lower(s, "format"))) return null;
-        var flags = new[] { Flag(s, "hearingImpaired") ? "with sound descriptions" : null, Flag(s, "forced") ? "foreign parts only" : null };
         return new PlexFoundSubtitles(id, Str(s, "title") ?? Str(s, "displayTitle") ?? "Subtitles",
-            string.Join(", ", flags.Prepend(Str(s, "providerTitle")).Where(p => !string.IsNullOrEmpty(p))));
+            Join(Flag(s, "perfectMatch") ? "Made for this file" : null, Str(s, "providerTitle"), Notes(Flag(s, "hearingImpaired"), Flag(s, "forced"))));
     }
 
     private static bool IsText(string codec) => codec is "srt" or "subrip" or "ass" or "ssa" or "vtt" or "webvtt";
