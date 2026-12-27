@@ -236,21 +236,34 @@ and in screen mode. It opens a page in the watch's own style:
 - **The library**, for players an admin allows: posters, seasons and episodes,
   and search. What you pick plays for everyone in the room, also for players
   without the mod.
-- **The controls**, for the room's owners and co-owners: a bar at the bottom
-  with what's playing, play, pause, stop and ±30 seconds. With several players
-  in the room, the bar switches between them. It works for any video.
+- **What's playing**, for everyone in the room while something is on: a bar at
+  the bottom, and the **Now playing** tab. With several players in the room,
+  the bar switches between them. It works for any video.
+- **The controls** in both, for the room's owners and co-owners. They can let
+  the others in too, with **Everyone can control** in Now playing: play, pause,
+  seek, subtitles, sound and quality. It is off until an owner turns it on, and
+  lasts as long as the room stays open. Picking what plays, the queue and stop
+  stay with the owners.
 
 **Continue watching** comes first and lists what you haven't finished. A show
 goes on with its next episode. A title you left part-way offers **Resume from
 28:43** next to **Start over**. The server remembers this for each player, also
 when someone else picked the title, but not for players without the mod.
+**History** lists everything you watched, finished or not, last watched first.
+Both need library access, and nobody else sees yours.
 
-**Now playing**, for owners, has all the controls: a seek bar, start
-over, ±30 seconds, play, pause and stop. For Plex titles it also has
+**Now playing** shows everyone what's on, who is in sync and what comes next,
+and has **Your volume**: how loud videos are for you alone. The same slider is
+in the watch's audio settings, as **Videos**. For those who control the video
+there is a seek bar, start over, ±30 seconds, play and pause, and stop for
+owners. For Plex titles they also get
 
 - **Subtitles** and **Sound**: drop-downs with the title's tracks, picked for
   the whole room. They need mpv (below); players without it hear the usual
   track and see no subtitles.
+- **Find online**: pick a language, and Plex looks for subtitles. The ones you
+  pick are downloaded by Plex and turned on for the room. They stay with the
+  title in the Plex library.
 - **Quality**: the original, or a smaller version that Plex converts, for slow
   connections. It changes for the whole room and goes on at the same place.
   Conversions carry only the usual sound track, and only subtitles that Plex

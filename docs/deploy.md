@@ -606,11 +606,17 @@ Conversions are kept in the memory of the replica that started them, so with
 several replicas route `/video/plex/` to one of them. A title's subtitle files
 are at `<link>/subtitles/<id>`, open to whoever has the link.
 
+**Subtitles from the internet.** Players who control a room's video can have
+Plex search for subtitles and download them. That uses the Plex server's own
+subtitle search, so this server contacts nobody else, and what is downloaded
+stays with the title in your Plex library. A player can search 30 times and
+download 10 per hour.
+
 **Watching together.** Viewers' mods report every few seconds how their player
-is doing. That, the room's subtitles and sound, and its queue are kept in Redis
+is doing. That, the room's subtitles and sound, its queue and whether everyone may control the video are kept in Redis
 when it is configured, otherwise in memory, and expire by themselves. With
 several replicas, configure Redis: it is also what lets only one of a room's
-owners start the next title. How far each player got in what they watched is
+owners start the next title. How far each player got in what they watched, which is also their history, is
 in the database (`PlexProgress`), separately for each Plex server, and goes when their account is deleted.
 
 **Behind a CDN or proxy**, keep `/video/plex/*` out of the cache (on

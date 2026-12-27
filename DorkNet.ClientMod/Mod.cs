@@ -481,6 +481,7 @@ public class Mod : MelonMod
         if (_recRoyaleNightArmed) RecRoyaleNight.Tick();
         if (_plexArmed) Plex.Tick();
         if (_watchVideoPageArmed) VideoWatchPage.Tick();
+        if (_plexArmed) VideoVolume.Tick();
         if (_mpvArmed) MpvScreens.Tick();
         if (_plexArmed) VideoRoom.Tick();
 

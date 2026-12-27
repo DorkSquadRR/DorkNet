@@ -28,8 +28,8 @@ public sealed record PlexTurn(PlexPlay Play, DateTimeOffset At);
 
 /// <summary>
 /// What a room watching a Plex title shares beyond the video player's own
-/// synchronized values: the picked tracks, the queue, and how each viewer is
-/// doing. Viewers' mods report every few seconds; the server passes it on and
+/// synchronized values: the picked tracks, the queue, whether everyone may
+/// control it, and how each viewer is doing. Viewers' mods report every few seconds; the server passes it on and
 /// keeps each viewer's place (<see cref="PlexHistory"/>).
 ///
 /// All of it belongs to the live instance the player is in according to their
@@ -86,6 +86,36 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
             .ToDictionary(id => id, id => Get<Report>(ReportKey(id)) is { } report && report.Instance == instance
                 ? report.Screens.FirstOrDefault(s => s.Title == title)
                 : null);
+
+    /// <summary>Whether the room's owners let everyone in the instance
+    /// control what's on. Not until one of them says so.</summary>
+    public bool OpenToAll(string instance) => Get<string>(OpenKey(instance)) is not null;
+
+    /// <summary>False when it wasn't stored.</summary>
+    public bool SetOpenToAll(string instance, bool open) =>
+        Edit<string>(OpenKey(instance), _ => open ? "open" : null, PlexLinks.Lifetime);
+
+    /// <summary>What the last subtitle search in an instance found for a
+    /// title. Plex knows these only for a while.</summary>
+    public IReadOnlyList<PlexFoundSubtitles> Found(string instance, long title) =>
+        Get<List<PlexFoundSubtitles>>(FoundKey(instance, title)) ?? [];
+
+    public void SetFound(string instance, long title, IReadOnlyList<PlexFoundSubtitles> found) =>
+        Put(FoundKey(instance, title), found.ToList(), TimeSpan.FromMinutes(15));
+
+    private sealed record Uses(int Count, DateTimeOffset Since);
+
+    /// <summary>True unless a player did something more often than allowed.</summary>
+    public bool Allow(string what, long playerId, int most, TimeSpan per)
+    {
+        var (allowed, now) = (false, time.GetUtcNow());
+        return Edit<Uses>($"plex-uses:{what}:{playerId}", used =>
+        {
+            if (used is null || now - used.Since >= per) used = new Uses(0, now);
+            allowed = used.Count < most;
+            return used with { Count = Math.Min(used.Count + 1, most) };
+        }, per) && allowed;
+    }
 
     // ── The queue ─────────────────────────────────────────────────────────
 
@@ -158,6 +188,8 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
     private static string TurnKey(string instance, string after) => $"plex-turn:{after}:{instance}";
     private static string StayKey(string instance, PlexLink link) => $"plex-stay:{link.Title}:{link.Kbps}:{link.Expires}:{instance}";
     private static string RecordingKey(string instance, long title) => $"plex-recording:{title}:{instance}";
+    private static string OpenKey(string instance) => $"plex-open:{instance}";
+    private static string FoundKey(string instance, long title) => $"plex-found:{title}:{instance}";
     private static string ReportKey(long playerId) => $"plex-viewer:{playerId}";
 
     private void Put<T>(string key, T value, TimeSpan lifetime)

@@ -101,9 +101,12 @@ internal static class VideoRoom
     /// picture and loaded it, then plays on.</summary>
     public static void SyncAll(Plex.Bindings b, object gadget)
     {
-        if (_off || _hold is not null || Plex.Playback(b, gadget) != 2) return;
-        _hold = new Hold(gadget, Plex.VideoUrl(b, gadget), Plex.Now(b)) { Still = true };
-        Plex.SetPlayback(b, gadget, 1);
+        Plex.Take(b, gadget, () =>
+        {
+            if (_off || _hold is not null || Plex.Playback(b, gadget) != 2) return;
+            _hold = new Hold(gadget, Plex.VideoUrl(b, gadget), Plex.Now(b)) { Still = true };
+            Plex.PutPlayback(b, gadget, 1);
+        });
     }
 
     /// <summary>Whether we hold this video for the others.</summary>
@@ -145,9 +148,12 @@ internal static class VideoRoom
             }
             if (now - h.Since < BeginSeconds) return;
             (h.Still, h.Changed) = (true, now);
-            Plex.SetPlayback(b, h.Gadget, 1);
-            // Back to the first picture, for anyone who was quick to start.
-            if (b.Controls.Invoke(h.Gadget, null) is { } controls) b.SetFrame.Invoke(controls, new object[] { h.Frame });
+            Plex.Take(b, h.Gadget, () =>
+            {
+                Plex.PutPlayback(b, h.Gadget, 1);
+                // Back to the first picture, for anyone who was quick to start.
+                if (b.Controls.Invoke(h.Gadget, null) is { } controls) b.SetFrame.Invoke(controls, new object[] { h.Frame });
+            });
             AskSoon();
         }
         if (now >= h.NextAsk && !h.Asking)

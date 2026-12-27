@@ -17,9 +17,11 @@ namespace DorkNet.Server.Controllers.API.Plex.V1;
 ///
 /// Every viewer's mod calls <see cref="Report"/> and, at the end of a video,
 /// <see cref="Next"/>; whoever starts a title calls <see cref="Ready"/>.
+/// Everyone in the room may <see cref="View"/> what's on. What it plays is up
+/// to the room's owner and co-owners, with or without library access; they can
+/// let everyone in the room pick tracks and quality (<see cref="Control"/>).
 /// <see cref="Queue"/> is for players with library access: an owner adds to
-/// the queue, anyone else suggests. The others are for the owner and co-owners
-/// of the room they're in, with or without library access.
+/// the queue, anyone else suggests.
 /// A video goes by the player's "Video Url", which only this server can sign.
 /// </summary>
 [ApiController]
@@ -36,6 +38,7 @@ public sealed class PlexRoomController(
     private const double MaxSeconds = 1_000_000;
     private const double AnnounceSeconds = 60; // before the end
     private const int MaxQueued = 50, MaxSuggestions = 3; // for a room, and from one player
+    private const int MaxSearches = 30, MaxAdded = 10; // of subtitles, for one player in an hour
     private static readonly HashSet<string> States = ["loading", "playing", "paused", "buffering", "failed"];
 
     /// <param name="Length">Of the whole video in seconds; 0 while unknown.</param>
@@ -49,6 +52,13 @@ public sealed class PlexRoomController(
 
     /// <param name="Kbps">One of the title's qualities, or 0 for the original.</param>
     public sealed record QualityRequest(string? VideoUrl, int Kbps);
+
+    /// <param name="Language">Two letters, such as "en".</param>
+    public sealed record FindSubtitlesRequest(string? VideoUrl, string? Language);
+
+    /// <param name="Id">One the last search in this room found.</param>
+    public sealed record AddSubtitlesRequest(string? VideoUrl, long Id);
+    public sealed record ControlRequest(bool Everyone);
 
     /// <param name="Now">A press on "Play now", not the end of the video.</param>
     public sealed record NextRequest(string? VideoUrl, bool Now);
@@ -111,15 +121,34 @@ public sealed class PlexRoomController(
         });
     }
 
+    /// <summary>GET api/plex/v1/room/control: whether the room is the
+    /// caller's, and whether everyone may control what's on in it.</summary>
+    [HttpGet("control")]
+    public async Task<IActionResult> Control(CancellationToken ct) =>
+        Ok(new
+        {
+            Owner = await OwnedInstanceAsync(ct) is not null,
+            Everyone = rooms.Where(this.RequireCurrentPlayerId()) is var (instance, _) && rooms.OpenToAll(instance),
+        });
+
+    /// <summary>POST api/plex/v1/room/control: an owner lets everyone in the
+    /// room control what's on, or no longer. It holds for this instance.</summary>
+    [HttpPost("control")]
+    public async Task<IActionResult> SetControl([FromBody] ControlRequest body, CancellationToken ct)
+    {
+        if (await OwnedInstanceAsync(ct) is not var (instance, _)) return Forbid();
+        return rooms.SetOpenToAll(instance, body.Everyone) ? Ok(new { body.Everyone }) : StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+
     /// <summary>POST api/plex/v1/room/view: a title's tracks, the ones picked,
     /// everyone in the room, and what comes next. Without a VideoUrl only the
-    /// queue.</summary>
+    /// queue. For everyone in the room; only owners see what's suggested.</summary>
     [HttpPost("view")]
     public async Task<IActionResult> View([FromBody] ViewRequest body, CancellationToken ct)
     {
         if (!string.IsNullOrEmpty(body.VideoUrl) && links.Read(body.VideoUrl, allowExpired: true) is null) return NotFound();
-        if (await OwnedInstanceAsync(ct) is not var (instance, roomId)) return Forbid();
-        var queue = await QueueAsync(instance, ct);
+        if (rooms.Where(this.RequireCurrentPlayerId()) is not var (instance, roomId)) return Forbid();
+        var queue = await QueueAsync(instance, suggestions: await OwnedInstanceAsync(ct) is not null, ct);
         if (links.Open(body.VideoUrl, allowExpired: true) is not { } link)
             return Ok(new
             {
@@ -233,7 +262,7 @@ public sealed class PlexRoomController(
                 _ => [.. others, entry with { Suggested = false }],
             };
         });
-        return stored ? Ok(new { Queue = await QueueAsync(instance, ct) }) : StatusCode(StatusCodes.Status503ServiceUnavailable);
+        return stored ? Ok(new { Queue = await QueueAsync(instance, suggestions: true, ct) }) : StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
 
     /// <summary>GET api/plex/v1/room/suggestions: how many wait for an answer
@@ -253,7 +282,7 @@ public sealed class PlexRoomController(
     {
         if (links.Open(body.VideoUrl, allowExpired: true) is not { } link) return NotFound();
         if (body.Kind is not ("subtitles" or "sound")) return BadRequest();
-        if (await OwnedInstanceAsync(ct) is not var (instance, _)) return Forbid();
+        if (await ControlledInstanceAsync(ct) is not { } instance) return Forbid();
         PlexTrack? track = null;
         if (body.Track is long id)
         {
@@ -267,6 +296,40 @@ public sealed class PlexRoomController(
         return Ok(new { Track = track?.Id });
     }
 
+    /// <summary>POST api/plex/v1/room/subtitles/search: what Plex finds online
+    /// for a title in one language, best first.</summary>
+    [HttpPost("subtitles/search")]
+    public async Task<IActionResult> FindSubtitles([FromBody] FindSubtitlesRequest body, CancellationToken ct)
+    {
+        if (links.Open(body.VideoUrl, allowExpired: true) is not { } link) return NotFound();
+        if (body.Language is not { Length: 2 } language || !language.All(char.IsAsciiLetterLower)) return BadRequest();
+        if (await ControlledInstanceAsync(ct) is not { } instance) return Forbid();
+        if (!rooms.Allow("find-subtitles", this.RequireCurrentPlayerId(), MaxSearches, TimeSpan.FromHours(1)))
+            return StatusCode(StatusCodes.Status429TooManyRequests);
+        if (await plex.GetItemAsync(link.Title, ct) is not { } item) return NotFound();
+        var found = await plex.FindSubtitlesAsync(item, language, ct);
+        rooms.SetFound(instance, link.Title, found);
+        return Ok(new { Found = found });
+    }
+
+    /// <summary>POST api/plex/v1/room/subtitles/add: has Plex download one of
+    /// those and picks it for the room. Track is null while Plex isn't done;
+    /// it's among the title's tracks later.</summary>
+    [HttpPost("subtitles/add")]
+    public async Task<IActionResult> AddSubtitles([FromBody] AddSubtitlesRequest body, CancellationToken ct)
+    {
+        if (links.Open(body.VideoUrl, allowExpired: true) is not { } link) return NotFound();
+        if (await ControlledInstanceAsync(ct) is not { } instance) return Forbid();
+        if (rooms.Found(instance, link.Title).FirstOrDefault(f => f.Id == body.Id) is not { } found
+            || await plex.GetItemAsync(link.Title, ct) is not { } item) return NotFound();
+        if (!rooms.Allow("add-subtitles", this.RequireCurrentPlayerId(), MaxAdded, TimeSpan.FromHours(1)))
+            return StatusCode(StatusCodes.Status429TooManyRequests);
+        var added = await plex.AddSubtitlesAsync(item, found, converted: link.Kbps > 0, ct);
+        if (added is not null)
+            rooms.Choose(instance, link, rooms.Choice(instance, link) with { Subtitles = new PlexTrack(added.Id, added.Index) });
+        return Ok(new { Track = added?.Id });
+    }
+
     /// <summary>POST api/plex/v1/room/quality: the same title in another
     /// quality, as a new link for the room's player. It lasts no longer than
     /// the one given, so this is no way to keep a title open.</summary>
@@ -274,7 +337,7 @@ public sealed class PlexRoomController(
     public async Task<IActionResult> Quality([FromBody] QualityRequest body, CancellationToken ct)
     {
         if (links.Open(body.VideoUrl) is not { } link) return NotFound();
-        if (await OwnedInstanceAsync(ct) is not var (instance, _)) return Forbid();
+        if (await ControlledInstanceAsync(ct) is not { } instance) return Forbid();
         if (await plex.GetItemAsync(link.Title, ct) is not { } item
             || body.Kbps != 0 && plex.Qualities(item).All(q => q.Kbps != body.Kbps)) return NotFound();
         var next = link with { Kbps = body.Kbps };
@@ -285,11 +348,11 @@ public sealed class PlexRoomController(
         return Ok(new { Url = links.Create(next) });
     }
 
-    /// <summary>The queue as an owner sees it: what plays first comes first,
-    /// suggestions last. Titles gone from the library are left out.</summary>
-    private async Task<IReadOnlyList<object>> QueueAsync(string instance, CancellationToken ct)
+    /// <summary>What plays first comes first, suggestions last. Titles gone
+    /// from the library are left out.</summary>
+    private async Task<IReadOnlyList<object>> QueueAsync(string instance, bool suggestions, CancellationToken ct)
     {
-        var queue = rooms.Queue(instance);
+        var queue = rooms.Queue(instance).Where(q => suggestions || !q.Suggested).ToList();
         if (queue.Count == 0) return [];
         var titles = (await plex.GetItemsAsync(queue.Select(q => q.Title).ToList(), ct)).ToDictionary(i => i.Id);
         var ids = queue.Select(q => q.By).Distinct().ToList();
@@ -298,6 +361,12 @@ public sealed class PlexRoomController(
         return queue.Where(q => titles.ContainsKey(q.Title)).OrderBy(q => q.Suggested)
             .Select(q => (object)new { q.Id, Title = titles[q.Title].FullTitle, By = names.GetValueOrDefault(q.By, ""), q.Suggested }).ToList();
     }
+
+    /// <summary>The instance the caller is in, if they may control what's on:
+    /// in their own room always, else while its owners let everyone.</summary>
+    private async Task<string?> ControlledInstanceAsync(CancellationToken ct) =>
+        await OwnedInstanceAsync(ct) is var (own, _) ? own
+            : rooms.Where(this.RequireCurrentPlayerId()) is var (instance, _) && rooms.OpenToAll(instance) ? instance : null;
 
     /// <summary>The instance the caller is in, if the room is theirs to
     /// change: the same test as for the room's settings.</summary>

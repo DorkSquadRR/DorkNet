@@ -57,6 +57,7 @@ internal static unsafe class Entry
         Web.Tick(Plex.Now(b));
         Plex.Tick();
         VideoWatchPage.Tick();
+        VideoVolume.Tick();
         VideoRoom.Tick();
     });
 

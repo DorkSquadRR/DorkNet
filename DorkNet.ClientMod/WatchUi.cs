@@ -43,7 +43,7 @@ internal sealed class WatchUi : Plex.Bindings
     private readonly MethodInfo _newFontAsset, _spareFonts, _rightToLeft;
     private readonly ConstructorInfo _newFont;
     private readonly MethodInfo _setText, _getText, _wrap, _overflow, _labelSize, _toggleSize;
-    private readonly MethodInfo _slideTo, _slidTo, _held, _wholeSteps;
+    private readonly MethodInfo _slideTo, _slidTo, _held, _wholeSteps, _slideFrom, _slideUpTo;
     private readonly MethodInfo[] _sliderLinks;
     private readonly MethodInfo _setClick, _addClick, _interactable, _toAction, _setToggle;
     private readonly MethodInfo _fieldText, _setFieldText, _fieldLimit, _fieldHint;
@@ -140,6 +140,8 @@ internal sealed class WatchUi : Plex.Bindings
         _slideTo = M(_sliderType, "SetValueWithoutNotify", "Single");
         _slidTo = M(_sliderType, "get_value");
         _wholeSteps = M(_sliderType, "set_wholeNumbers", "Boolean");
+        _slideFrom = M(_sliderType, "set_minValue", "Single");
+        _slideUpTo = M(_sliderType, "set_maxValue", "Single");
         _held = M(T("UnityEngine.UI.Selectable"), "get_isPointerDown");
         _gameSliderType = T("RRUI.InputFieldSlider");
         _sliderLinks = new[]
@@ -571,6 +573,8 @@ internal sealed class WatchUi : Plex.Bindings
         var slider = PartBelow(node, _gameSliderType);
         foreach (var link in _sliderLinks) link.Invoke(slider, new object?[] { null });
         _wholeSteps.Invoke(slider, new object[] { false });
+        _slideFrom.Invoke(slider, new object[] { 0f });
+        _slideUpTo.Invoke(slider, new object[] { 1f });
         return slider;
     }
 

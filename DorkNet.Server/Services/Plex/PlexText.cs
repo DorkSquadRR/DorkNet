@@ -30,6 +30,12 @@ public static class PlexText
         left is not TimeSpan rest ? $"Next: {item.EpisodeCode ?? item.Title}"
             : item.EpisodeCode is { } code ? $"{code}, {Length(rest)} left" : $"{Length(rest)} left";
 
+    /// <summary>The second line in a player's history.</summary>
+    /// <param name="left">Null for a title seen to the end.</param>
+    public static string History(PlexItem item, TimeSpan? left) =>
+        left is not null ? Continue(item, left)
+            : item.EpisodeCode is { } code ? $"{code}, watched" : "Watched";
+
     public static string Length(TimeSpan d) =>
         d.TotalHours >= 1 ? $"{(int)d.TotalHours} h {d.Minutes} min" : $"{Math.Max(1, (int)Math.Round(d.TotalMinutes))} min";
 }
