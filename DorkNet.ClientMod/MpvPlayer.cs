@@ -54,7 +54,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
 
     // What was last asked for, so repeating it costs nothing.
     private bool _paused = true, _looping;
-    private string? _overlay;
+    private string? _overlay, _drawn;
     private double _volume = -1, _seekTarget;
     private long _seekStarted;
 
@@ -140,6 +140,9 @@ internal sealed unsafe class MpvPlayer : IDisposable
         _events = new Thread(ReadEvents) { IsBackground = true, Name = "DorkNet mpv events" };
         _drawing.Start();
         _events.Start();
+        // A black picture until the first one is there, for Drawing. Not an
+        // option above: it needs the renderer.
+        Command(0, "set", "force-window", "immediate");
         Command(0, "loadfile", url);
     }
 
@@ -222,6 +225,16 @@ internal sealed unsafe class MpvPlayer : IDisposable
         }
         if (text is null != _overlay is null) Command(0, "set", "osd-level", text is null ? "0" : "1");
         _overlay = text;
+    }
+
+    /// <summary>Puts a drawing (ASS events for a canvas of the given size)
+    /// over the picture, also before there is one; null for none.</summary>
+    public void Drawing(string? events, int width = 0, int height = 0)
+    {
+        if (events == _drawn) return;
+        _drawn = events;
+        Command(0, "osd-overlay", "1", events is null ? "none" : "ass-events", events ?? "",
+            width.ToString(CultureInfo.InvariantCulture), height.ToString(CultureInfo.InvariantCulture));
     }
 
     /// <summary>For the end of an <see cref="Overlay"/>, a text to show as it is.</summary>
@@ -312,7 +325,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
 
                 // The TV's screen is 16:9; mpv adds the black bars. No larger
                 // than the video needs, as every pixel is copied twice.
-                var wanted = Volatile.Read(ref _videoHeight) is > 0 and <= 720 ? 720 : 1080;
+                var wanted = Volatile.Read(ref _videoHeight) > 720 ? 1080 : 720;
                 if (wanted != height)
                 {
                     (width, height) = (wanted * 16 / 9, wanted);

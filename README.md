@@ -282,6 +282,10 @@ plays: formats, bitrates, decoder, dropped frames, how much is loaded and how
 far off the room it is, with the countdown to the next title below. Only you
 see it, and only with mpv.
 
+**While a video loads**, an arc turns on the screen: when it opens, after a
+jump, when the connection can't keep up, and while the room waits, with how many
+players are ready. This needs mpv too.
+
 The mod side is on by default, and the library shows only once the server says
 the player may use it. `"WatchVideoPage": false` in `dorknet-clientmod.json`
 turns the page off. Server setup: [`docs/deploy.md`](docs/deploy.md#plex-on-remote-video-players).

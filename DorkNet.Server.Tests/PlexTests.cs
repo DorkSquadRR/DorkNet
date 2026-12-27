@@ -195,6 +195,11 @@ public sealed partial class PlexTests
         var references = Enumerable.Range(0, 3).Select(i => System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(whole.AsSpan(sidx + 32 + i * 12))).ToList();
         Assert.Equal(moofs[1] - moofs[0], references[0]);
         Assert.Equal(boxes[^1].Offset, moofs[0] + references.Sum());
+        // They also take the title's length from it, in the units of the video
+        // track and not in the ones it states: the two have to be the same.
+        Assert.Equal(FragmentedMp4.VideoTimescale, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(whole.AsSpan(sidx + 16)));
+        var length = Enumerable.Range(0, 3).Sum(i => System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(whole.AsSpan(sidx + 36 + i * 12)));
+        Assert.InRange(length / (double)FragmentedMp4.VideoTimescale, 23.9, 24.1);
         // Every picture made it: 24 s at 23.976 fps, the count in the source.
         Assert.Equal(575, moofs.Sum(o => SampleCount(whole, o)));
 
