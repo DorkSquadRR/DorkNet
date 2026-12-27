@@ -61,11 +61,14 @@ public static class FragmentedMp4
         return result;
     }
 
-    /// <summary>Segment index in front of the first fragment (Android seeks
-    /// with this one).</summary>
-    public static byte[] Sidx(IReadOnlyList<TimeSpan> durations, int fragmentSize)
+    /// <summary>Segment index in front of the first fragment (Android and
+    /// FFmpeg, so mpv, seek with this one). FFmpeg trusts it only when it
+    /// reaches exactly to the mfra; otherwise it reads its way through every
+    /// fragment on opening. <paramref name="tail"/> is the filler in between,
+    /// counted with the last fragment.</summary>
+    public static byte[] Sidx(IReadOnlyList<TimeSpan> durations, int fragmentSize, int tail)
     {
-        var refs = durations.SelectMany(d => (byte[])[.. U32((uint)fragmentSize), .. U32((uint)d.TotalMilliseconds), .. U32(0x90000000)]);
+        var refs = durations.SelectMany((d, i) => (byte[])[.. U32((uint)(fragmentSize + (i == durations.Count - 1 ? tail : 0))), .. U32((uint)d.TotalMilliseconds), .. U32(0x90000000)]);
         return Box("sidx", [.. U32(0), .. U32(VideoTrack), .. U32(1000), .. U32(0), .. U32(0), .. U16(0), .. U16((ushort)durations.Count), .. refs]);
     }
 

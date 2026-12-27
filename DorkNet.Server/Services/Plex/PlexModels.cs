@@ -41,6 +41,13 @@ public sealed record PlexItem(
         Media.Where(m => m.Playable && m.Height <= maxHeight && m.Bitrate <= maxBitrate)
             .OrderByDescending(m => m.Height).ThenByDescending(m => m.Bitrate).FirstOrDefault();
 
+    /// <summary>The best version whatever its format, or null. A title split
+    /// over several files is one only after converting, and a version without
+    /// a stated bitrate could be of any size.</summary>
+    public PlexMedia? OriginalMedia(int maxBitrate) =>
+        Media.Where(m => m.PartKeys.Count == 1 && m.Bitrate > 0 && m.Bitrate <= maxBitrate)
+            .OrderByDescending(m => m.Height).ThenByDescending(m => m.Bitrate).FirstOrDefault();
+
     /// <summary>"Show · S1 E2 · Title" for an episode, else the title.</summary>
     public string FullTitle => Type switch
     {

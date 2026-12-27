@@ -189,6 +189,46 @@ public sealed class PlexTests
     }
 
     [Fact]
+    public async Task A_client_that_plays_anything_gets_the_original_file()
+    {
+        using var fake = new FakePlex();
+        var (plex, links) = fake.Services();
+
+        var (body, response) = await Request(plex, links, links.Create(ConvertedMovie), "bytes=2-5", query: "?original=1");
+
+        Assert.Equal(206, response.StatusCode);
+        Assert.Equal("2345", Encoding.ASCII.GetString(body));
+        Assert.Equal("private, no-store", response.Headers.CacheControl.ToString());
+        Assert.DoesNotContain(fake.Requests, r => r.Contains("/transcode/"));
+    }
+
+    [Fact]
+    public async Task An_original_over_the_limit_is_converted()
+    {
+        using var fake = new FakePlex();
+        var (plex, links) = fake.Services(("DorkNet:Plex:OriginalBitrate", "999")); // the file has 1000
+
+        var (body, response) = await Request(plex, links, links.Create(ConvertedMovie), query: "?original=1");
+
+        Assert.Equal("video/mp4", response.ContentType);
+        Assert.Equal("ftyp", Boxes(body)[0].Type);
+    }
+
+    [Fact]
+    public async Task Asking_for_the_original_opens_nothing_more()
+    {
+        using var fake = new FakePlex();
+        var (plex, links) = fake.Services(("DorkNet:Plex:Libraries", "Films"));
+
+        var (_, unshared) = await Request(plex, links, links.Create(PrivateMovie), "bytes=0-1", query: "?original=1");
+        var (_, forged) = await Request(plex, links, $"plex/{DirectMovie}-9999999999-00000000000000000000.mp4", "bytes=0-1", query: "?original=1");
+
+        Assert.Equal(404, unshared.StatusCode);
+        Assert.Equal(404, forged.StatusCode);
+        Assert.DoesNotContain(fake.Requests, r => r.Contains("/library/parts/"));
+    }
+
+    [Fact]
     public async Task A_converted_title_is_one_mp4_that_reads_the_same_in_pieces()
     {
         using var fake = new FakePlex();
@@ -206,6 +246,12 @@ public sealed class PlexTests
         var moofs = boxes.Where(b => b.Type == "moof").Select(b => b.Offset).ToList();
         Assert.Equal(3, moofs.Count);
         Assert.Equal(moofs[1] - moofs[0], moofs[2] - moofs[1]);
+        // The index in front reaches exactly to the one at the end. Players
+        // built on FFmpeg otherwise read, so convert, the whole title to open it.
+        var sidx = boxes[3].Offset;
+        var references = Enumerable.Range(0, 3).Select(i => System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(whole.AsSpan(sidx + 32 + i * 12))).ToList();
+        Assert.Equal(moofs[1] - moofs[0], references[0]);
+        Assert.Equal(boxes[^1].Offset, moofs[0] + references.Sum());
         // Every picture made it: 24 s at 23.976 fps, the count in the source.
         Assert.Equal(575, moofs.Sum(o => SampleCount(whole, o)));
 
@@ -216,6 +262,7 @@ public sealed class PlexTests
             Assert.Equal($"bytes {from}-{to}/{whole.Length}", partial.Headers.ContentRange.ToString());
             Assert.Equal(whole[from..(to + 1)], piece);
         }
+        if (Environment.GetEnvironmentVariable("PLEX_TEST_DUMP") is { Length: > 0 } dump) await File.WriteAllBytesAsync(dump, whole);
         var (_, beyond) = await Request(plex, links, links.Create(ConvertedMovie), $"bytes={whole.Length}-", conversions: conversions);
         Assert.Equal(416, beyond.StatusCode);
         Assert.Single(fake.Requests, r => r.Contains("start.m3u8"));
@@ -364,11 +411,12 @@ public sealed class PlexTests
     }
 
     private static async Task<(byte[] Body, HttpResponse Response)> Request(PlexService plex, PlexLinks links, string videoUrl,
-        string? range = null, string host = "cdn.example.com", PlexConversions? conversions = null)
+        string? range = null, string host = "cdn.example.com", PlexConversions? conversions = null, string query = "")
     {
         var ctx = new DefaultHttpContext();
         ctx.Request.Method = "GET";
         ctx.Request.Host = new HostString(host);
+        ctx.Request.QueryString = new QueryString(query);
         if (range is not null) ctx.Request.Headers.Range = range;
         var body = new MemoryStream();
         ctx.Response.Body = body;

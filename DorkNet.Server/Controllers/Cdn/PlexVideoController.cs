@@ -14,6 +14,10 @@ namespace DorkNet.Server.Controllers.Cdn;
 /// from Plex; anything else is read from a <see cref="PlexConversion"/>. Both
 /// have a fixed length and honour Range, which seeking and the client's
 /// frame-based room sync need.
+///
+/// <c>?original=1</c> is the PC mod asking for its mpv player, which opens any
+/// format: it gets the file as it is on the Plex server. Same link, same
+/// title, so it opens nothing the plain address doesn't.
 /// </summary>
 [ApiController]
 [AllowAnonymous]
@@ -44,11 +48,12 @@ public sealed class PlexVideoController(
                 Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
-            Response.ContentType = "video/mp4";
+            var original = Request.Query["original"] == "1" ? plex.OriginalMedia(item) : null;
+            Response.ContentType = original is null ? "video/mp4" : "application/octet-stream";
             Response.Headers.AcceptRanges = "bytes";
             // Never kept by a proxy: the link is private and films are large.
             Response.Headers.CacheControl = "private, no-store";
-            if (plex.DirectMedia(item) is { } media) await PassThroughAsync(media, ct);
+            if ((original ?? plex.DirectMedia(item)) is { } media) await PassThroughAsync(media, ct);
             else await ConvertAsync(ratingKey, ct);
         }
         catch (Exception ex) when (ex is PlexUnavailableException or PlexBusyException)

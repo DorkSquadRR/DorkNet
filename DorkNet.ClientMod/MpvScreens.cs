@@ -1,0 +1,425 @@
+// Plays Plex titles on Remote Video Players with mpv instead of the game's
+// own video player, which only opens what Windows can decode.
+//
+// The room notices nothing: link, play state and position stay in the
+// player's synchronized values, so people without mpv (Quest, or no library
+// installed) watch the same thing at the same place through the game's own
+// player. What the game does there, and what we do instead (2023-03-21, ISIL
+// RemoteVideoPlayer.txt):
+//   • OnVideoUrlChanged resolves "plex/<...>.mp4" to <CDN host>/video/<value>
+//     and hands that to <OnVideoUrlChanged>b__0(resolvedUrl). We note it.
+//   • A coroutine (PFGECCOMNCL.MoveNext) prepares and starts Unity's
+//     VideoPlayer. We end it before it does, for our links only. It is kept in
+//     GOLLCHBGHKD while it runs and no second one starts until that is empty,
+//     so we empty it.
+//   • Update: whoever owns the gadget writes the frame it is at to the synced
+//     position. EGMIFIJHFKB: everyone else jumps there when too far off, and
+//     the owner when someone else set it. Both do nothing while Unity's player
+//     isn't playing, so with mpv they are ours (Sync).
+//   • Stopping hides the "screen" object; we show it with our first picture.
+//   • The picture goes to _BaseMap of the screen's renderer.
+//
+// mpv is only ever given an address the game itself resolved from a link of
+// our server's form. The value is synchronized, so anyone who may edit the
+// gadget can set it: anything else is left to the game.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Numerics;
+using System.Reflection;
+using System.Text.RegularExpressions;
+using Il2CppInterop.Runtime.InteropTypes;
+
+namespace DorkNet.ClientMod;
+
+internal static class MpvScreens
+{
+    private const string PictureSlot = "_BaseMap";
+    private const float ScanSeconds = 1f;
+    private const int MaxPlaying = 2;          // each one streams and decodes the whole file
+    private const double MaxDrift = 3;         // seconds from the room before jumping
+    private const double JoinTolerance = 1.5;
+    private const float SeekPause = 5f;
+    private const float OpenSeconds = 60f;     // then the game's own player gets a try
+
+    private static readonly Regex Link = new(@"^plex/[0-9]{1,18}-[0-9]{1,18}-[0-9a-f]{8,64}\.mp4\z", RegexOptions.CultureInvariant);
+
+    private static Bindings? _b;
+    private static string? _library;
+    private static bool _ready;
+    private static float _nextScan;
+    private static readonly Dictionary<IntPtr, string> Addresses = new(); // by gadget, as the game resolved them
+    private static readonly Dictionary<IntPtr, Screen> Screens = new();
+    private static readonly HashSet<(IntPtr, string)> GivenUp = new();
+    private static readonly List<object> Loaders = new(); // gadgets whose ended coroutine is still noted
+
+    /// <summary>Looks everything up; false leaves the game as it is.</summary>
+    public static bool Prepare(string libraryPath)
+    {
+        if (!File.Exists(libraryPath))
+        {
+            Mod.Log.Msg("[mpv] not installed; Remote Video Players use the game's own player");
+            return false;
+        }
+        _library = libraryPath;
+        return true;
+    }
+
+    // Loading takes a moment and the game's types aren't complete before its
+    // first scene, so both wait until the first link shows up.
+    private static bool Ready()
+    {
+        if (_ready) return true;
+        if (_library is null) return false;
+        try
+        {
+            var b = new Bindings(Mod.ResolveType);
+            if (b.Missing.Count > 0) throw new MissingMemberException("this game version lacks " + string.Join(", ", b.Missing));
+            var watch = Stopwatch.StartNew();
+            MpvPlayer.LoadLibrary(_library);
+            Mod.Log.Msg($"[mpv] library loaded in {watch.ElapsedMilliseconds} ms");
+            _b = b;
+            return _ready = true;
+        }
+        catch (Exception ex)
+        {
+            TurnOff("starting", ex);
+            return false;
+        }
+    }
+
+    // ── What the game would have done ─────────────────────────────────────
+
+    /// <summary>Harmony prefix on &lt;OnVideoUrlChanged&gt;b__0(resolvedUrl).</summary>
+    public static void Resolved_Prefix(object __instance, string __0)
+    {
+        if (_library is null) return;
+        try
+        {
+            var owner = __instance.GetType().GetProperty("__4__this")?.GetValue(__instance);
+            if (owner is Il2CppObjectBase gadget) Addresses[gadget.Pointer] = __0;
+        }
+        catch (Exception ex) { TurnOff("reading a video's address", ex); }
+    }
+
+    /// <summary>Harmony prefix on PFGECCOMNCL.MoveNext, which loads and starts
+    /// the game's own player.</summary>
+    public static bool Load_Prefix(object __instance, ref bool __result)
+    {
+        if (_library is null) return true;
+        try
+        {
+            var gadget = __instance.GetType().GetProperty("__4__this")?.GetValue(__instance);
+            if (gadget is null || !Wants(gadget)) return true;
+            Loaders.Add(gadget);
+            __result = false; // finished
+            return false;
+        }
+        catch (Exception ex)
+        {
+            TurnOff("taking over a video player", ex);
+            return true;
+        }
+    }
+
+    private static bool Wants(object gadget) =>
+        LinkOf(gadget) is { } link && Ready() && !GivenUp.Contains((Pointer(gadget), link));
+
+    private static string? LinkOf(object gadget)
+    {
+        // Also asked before Ready, so without the bindings.
+        var link = gadget.GetType().GetMethod("get_VideoUrl", Type.EmptyTypes)?.Invoke(gadget, null) as string;
+        return link is not null && Link.IsMatch(link) ? link : null;
+    }
+
+    /// <summary>The https address for a link, or null while the game hasn't
+    /// resolved it yet.</summary>
+    internal static string? Address(string link, string? resolved) =>
+        resolved is not null
+        && Uri.TryCreate(resolved, UriKind.Absolute, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+        && uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0
+        && uri.AbsolutePath == "/video/" + link
+            // The file as it is on the Plex server; one that doesn't know the
+            // word sends the converted MP4, which plays as well.
+            ? uri.AbsoluteUri + "?original=1"
+            : null;
+
+    /// <summary>Where a gadget's mpv is, for the panel's skip buttons; null
+    /// when the game's own player is in charge.</summary>
+    public static (double Position, double Duration, double FrameRate)? Playing(object gadget) =>
+        Screens.TryGetValue(Pointer(gadget), out var s) && s.Player.Loaded
+            ? (s.Player.Position, s.Player.Duration, s.Player.FrameRate)
+            : null;
+
+    // ── Frame ─────────────────────────────────────────────────────────────
+
+    public static void Tick()
+    {
+        if (!_ready || _b is not { } b) return;
+        try
+        {
+            foreach (var gadget in Loaders)
+                if (!b.IsNull(gadget)) b.SetLoader.Invoke(gadget, new object?[] { null });
+            Loaders.Clear();
+
+            var now = (float)b.Time.Invoke(null, null)!;
+            if (now >= _nextScan)
+            {
+                _nextScan = now + ScanSeconds;
+                Scan(b);
+            }
+            foreach (var (key, screen) in Screens.ToArray())
+                if (!Update(b, screen, now))
+                {
+                    screen.Close(b);
+                    Screens.Remove(key);
+                }
+        }
+        catch (Exception ex) { TurnOff("playing", ex); }
+    }
+
+    /// <summary>Starts what should be playing nearby.</summary>
+    private static void Scan(Bindings b)
+    {
+        var found = b.FindObjects.Invoke(null, new[] { b.PlayerIl2CppType });
+        var gadgets = new List<object>();
+        for (var i = 0; i < Bindings.Count(found); i++)
+            if (Bindings.Item(found, i) is { } o) gadgets.Add(Bindings.As(o, b.PlayerType));
+
+        var ear = Ear(b);
+        foreach (var gadget in gadgets.OrderBy(g => Vector3.Distance(ear, b.Position(b.ComponentTransform.Invoke(g, null)!))))
+        {
+            if (Screens.Count >= MaxPlaying) return;
+            var key = Pointer(gadget);
+            if (Screens.ContainsKey(key) || !Wants(gadget) || Playback(b, gadget) == 0) continue;
+            var link = LinkOf(gadget)!;
+            if (Address(link, Addresses.GetValueOrDefault(key)) is not { } address) continue;
+            Mod.Log.Msg("[mpv] opening a video");
+            Screens[key] = new Screen(gadget, link, new MpvPlayer(address, !Mod.Cfg.EnableTlsTrustBypass, s => Mod.Log.Msg("[mpv] " + s)));
+        }
+    }
+
+    private static int Playback(Bindings b, object gadget) =>
+        b.Controls.Invoke(gadget, null) is { } controls ? Convert.ToInt32(b.GetPlayback.Invoke(controls, null)) : 0;
+
+    /// <summary>False when this screen is done.</summary>
+    private static bool Update(Bindings b, Screen s, float now)
+    {
+        if (b.IsNull(s.Gadget) || b.GetVideoUrl.Invoke(s.Gadget, null) as string != s.Link || b.Controls.Invoke(s.Gadget, null) is not { } controls) return false;
+        var playback = Convert.ToInt32(b.GetPlayback.Invoke(controls, null));
+        if (playback == 0) return false; // the game has hidden the screen
+
+        var player = s.Player;
+        if (s.Opened == 0) s.Opened = now;
+        var error = player.Error ?? (!player.Loaded && now - s.Opened > OpenSeconds ? $"not open after {OpenSeconds:0} s" : null);
+        if (error is not null)
+        {
+            Mod.Log.Warning($"[mpv] couldn't play it ({error}); leaving it to the game's own player");
+            GivenUp.Add((Pointer(s.Gadget), s.Link));
+            s.GameTakesOver = true;
+            return false;
+        }
+
+        player.Volume = Loudness(b, s.Gadget);
+        if (player.Loaded)
+        {
+            if (s.Rate == 0)
+            {
+                // Fixed from here on: frame numbers mean nothing if it moves.
+                s.Rate = player.FrameRate;
+                Mod.Log.Msg($"[mpv] playing: {TimeSpan.FromSeconds(player.Duration):h\\:mm\\:ss} at {s.Rate:0.###} pictures per second");
+            }
+            player.Looping = b.GetLooping.Invoke(controls, null) is true;
+            Sync(b, s, controls, now);
+            player.Paused = playback != 2;
+        }
+        s.Draw(b);
+        return true;
+    }
+
+    /// <summary>The synced position is a frame number. The gadget's owner
+    /// keeps it up to date; everyone else follows it.</summary>
+    private static void Sync(Bindings b, Screen s, object controls, float now)
+    {
+        var (player, frame) = (s.Player, (int)b.GetFrame.Invoke(controls, null)!);
+        var mine = b.PhotonView.Invoke(s.Gadget, null) is { } view && !b.IsNull(view) && b.IsMine.Invoke(view, null) is true;
+        var changed = frame != s.Frame;
+        if (s.Frame is null)
+        {
+            // Just opened, maybe half-way through the film.
+            if (frame / s.Rate > JoinTolerance) player.Seek(frame / s.Rate);
+            Mod.Log.Msg($"[mpv] starting at {TimeSpan.FromSeconds(frame / s.Rate):h\\:mm\\:ss}, {(mine ? "keeping the room's time" : "following the room")}");
+        }
+        else if (changed && mine == s.Mine)
+        {
+            var target = frame / s.Rate;
+            // For the owner, a value it didn't write is someone's jump.
+            if (mine) player.Seek(target);
+            else if (now >= s.NextSeek && Math.Abs(player.Position - target) > MaxDrift)
+            {
+                s.NextSeek = now + SeekPause;
+                player.Seek(target);
+            }
+        }
+        (s.Frame, s.Mine) = (frame, mine);
+
+        if (!mine || player.Paused || player.Seeking) return;
+        var at = (int)(player.Position * s.Rate);
+        if (at == frame) return;
+        b.SetFrame.Invoke(controls, new object[] { at });
+        s.Frame = (int)b.GetFrame.Invoke(controls, null)!; // what it became, should the game refuse
+    }
+
+    /// <summary>As loud as the game would play it from here. mpv has its own
+    /// sound output, so there's distance but no direction.</summary>
+    private static float Loudness(Bindings b, object gadget)
+    {
+        if (b.AudioSource.Invoke(gadget, null) is not { } source || b.IsNull(source)) return 0;
+        if (b.SourceMute.Invoke(source, null) is true || b.ListenerPause.Invoke(null, null) is true) return 0;
+        var volume = (float)b.SourceVolume.Invoke(source, null)! * (float)b.ListenerVolume.Invoke(null, null)!;
+        var distance = Vector3.Distance(Ear(b), b.Position(b.ComponentTransform.Invoke(gadget, null)!));
+        return volume * Fade(distance, (float)b.SourceNear.Invoke(source, null)!, (float)b.SourceFar.Invoke(source, null)!,
+            (float)b.SourceBlend.Invoke(source, null)!);
+    }
+
+    /// <summary>The gadget's straight-line fade: full up to
+    /// <paramref name="near"/>, silent from <paramref name="far"/>. With no
+    /// spatial blend it is equally loud everywhere.</summary>
+    internal static float Fade(float distance, float near, float far, float blend)
+    {
+        var faded = far <= near ? 1 : Math.Clamp(1 - (distance - near) / (far - near), 0, 1);
+        return 1 + (faded - 1) * Math.Clamp(blend, 0, 1);
+    }
+
+    private static Vector3 Ear(Bindings b) =>
+        b.LocalPlayer.Invoke(null, null) is { } me && !b.IsNull(me) ? b.Read(b.HeadPosition.Invoke(me, null)!) : default;
+
+    public static void Quit()
+    {
+        foreach (var s in Screens.Values) s.Player.Dispose();
+        Screens.Clear();
+    }
+
+    private static void TurnOff(string doing, Exception ex)
+    {
+        (_library, _ready) = (null, false);
+        var cause = ex is TargetInvocationException { InnerException: not null } tie ? tie.InnerException! : ex;
+        Mod.Log.Warning($"[mpv] off after an error {doing}: {cause.GetType().Name}: {cause.Message}");
+        Quit();
+    }
+
+    private static IntPtr Pointer(object o) => ((Il2CppObjectBase)o).Pointer;
+
+    /// <summary>One gadget being played by mpv.</summary>
+    private sealed class Screen
+    {
+        public readonly object Gadget;
+        public readonly string Link;
+        public readonly MpvPlayer Player;
+        public double Rate;       // pictures per second, once known
+        public int? Frame;        // the synced position as we last saw or left it
+        public bool Mine;
+        public float NextSeek;
+        public float Opened;      // when we started waiting for it
+        public bool GameTakesOver;
+
+        private object? _texture, _renderer, _before;
+        private int _width, _height;
+
+        public Screen(object gadget, string link, MpvPlayer player) => (Gadget, Link, Player) = (gadget, link, player);
+
+        public void Draw(Bindings b) => Player.TakeFrame((pixels, width, height) =>
+        {
+            var fresh = _texture is null || b.IsNull(_texture) || width != _width || height != _height;
+            if (fresh)
+            {
+                const int rgba32 = 4;
+                DropTexture(b);
+                _texture = b.NewTexture.Invoke(new[] { width, height, Enum.ToObject(b.TextureFormat, rgba32), false });
+                (_width, _height) = (width, height);
+            }
+            b.LoadPixels.Invoke(_texture, new object[] { pixels, width * height * 4 });
+            b.Apply.Invoke(_texture, new object[] { false, false });
+            if (!fresh) return;
+
+            var video = b.UnityPlayer.Invoke(Gadget, null)!;
+            _renderer = b.TargetRenderer.Invoke(video, null)!;
+            if (_before is null)
+            {
+                _before = b.NewBlock.Invoke(null);
+                b.GetBlock.Invoke(_renderer, new[] { _before });
+            }
+            var block = b.NewBlock.Invoke(null);
+            b.GetBlock.Invoke(_renderer, new[] { block });
+            b.SetBlockTexture.Invoke(block, new[] { PictureSlot, Bindings.As(_texture!, b.TextureType) });
+            b.SetBlock.Invoke(_renderer, new[] { block });
+            b.SetActive.Invoke(b.ScreenObject.Invoke(Gadget, null), new object[] { true });
+            Mod.Log.Msg($"[mpv] first picture, {width}x{height}");
+        });
+
+        /// <summary>Leaves the gadget as the game had it.</summary>
+        public void Close(Bindings b)
+        {
+            Player.Dispose();
+            if (!b.IsNull(Gadget))
+            {
+                if (_renderer is not null && !b.IsNull(_renderer)) b.SetBlock.Invoke(_renderer, new[] { _before });
+                if (GameTakesOver) b.StartLoading.Invoke(Gadget, null);
+            }
+            DropTexture(b);
+        }
+
+        private void DropTexture(Bindings b)
+        {
+            if (_texture is not null && !b.IsNull(_texture)) b.Destroy.Invoke(null, new[] { _texture });
+            _texture = null;
+        }
+    }
+
+    /// <summary>What this needs on top of the panel's.</summary>
+    internal sealed class Bindings : PlexPanel.Bindings
+    {
+        public readonly Type TextureType;
+        public readonly MethodInfo GetFrame, GetLooping, SetLoader, StartLoading, ScreenObject, AudioSource, PhotonView, IsMine;
+        public readonly MethodInfo TargetRenderer, LoadPixels, Apply, GetBlock, SetBlock, SetBlockTexture;
+        public readonly MethodInfo SourceVolume, SourceMute, SourceNear, SourceFar, SourceBlend, ListenerVolume, ListenerPause;
+        public readonly ConstructorInfo NewBlock;
+
+        public Bindings(Func<string, Type?> resolve) : base(resolve)
+        {
+            var controls = T("LHNJINFGOLP");
+            GetFrame = M(controls, "CCPLFLAHGLD");
+            GetLooping = M(controls, "ADAIIDDOKMD");
+            SetLoader = M(PlayerType, "set_GOLLCHBGHKD", "Coroutine");
+            StartLoading = M(PlayerType, "ADEGAOJDDCC");
+            ScreenObject = M(PlayerType, "get_screen");
+            AudioSource = M(PlayerType, "get_audioSource");
+            PhotonView = M(PlayerType, "get_photonView");
+            IsMine = M(ReturnType(PhotonView), "get_IsMine");
+
+            TargetRenderer = M(T("UnityEngine.Video.VideoPlayer"), "get_targetMaterialRenderer");
+            TextureType = T("UnityEngine.Texture");
+            var texture = T("UnityEngine.Texture2D");
+            LoadPixels = M(texture, "LoadRawTextureData", "IntPtr", "Int32");
+            Apply = M(texture, "Apply", "Boolean", "Boolean");
+            var block = T("UnityEngine.MaterialPropertyBlock");
+            NewBlock = C(block);
+            SetBlockTexture = M(block, "SetTexture", "String", "Texture");
+            GetBlock = M(RendererType, "GetPropertyBlock", "MaterialPropertyBlock");
+            SetBlock = M(RendererType, "SetPropertyBlock", "MaterialPropertyBlock");
+
+            var source = T("UnityEngine.AudioSource");
+            SourceVolume = M(source, "get_volume");
+            SourceMute = M(source, "get_mute");
+            SourceNear = M(source, "get_minDistance");
+            SourceFar = M(source, "get_maxDistance");
+            SourceBlend = M(source, "get_spatialBlend");
+            var listener = T("UnityEngine.AudioListener");
+            ListenerVolume = M(listener, "get_volume");
+            ListenerPause = M(listener, "get_pause");
+        }
+    }
+}

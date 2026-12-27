@@ -2722,7 +2722,8 @@ URLs and hands `{CDN}/video/{value}` to Unity's `VideoPlayer`, which on PC
 reads it with Media Foundation: ranged GETs, no auth header. MP4 (also
 fragmented) opens; HLS playlists fail with `0xC00D36C4`. A slash in the value
 is kept, which is what DorkNet's Plex links rely on
-(`video/plex/{id}-{expiry}-{signature}.mp4`, `PlexVideoController`). The panel
+(`video/plex/{id}-{expiry}-{signature}.mp4`, `PlexVideoController`; the PC mod's
+mpv player adds `?original=1` to get the unconverted file). The panel
 that picks them is DorkNet's own and not part of the game's contract:
 `GET api/plex/v1/status` and `POST api/plex/v1/panel` (`PlexPanelController`),
 called by the PC client mod.

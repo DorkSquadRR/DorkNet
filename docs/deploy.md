@@ -534,6 +534,9 @@ DorkNet__Plex__MaxBitrate=12000
 DorkNet__Plex__ConvertBitrate=4000
 # Optional: how many titles may be converting at once (default 3, 0 = never).
 DorkNet__Plex__MaxConversions=3
+# Optional: highest bitrate in kbps of an original file sent to PC players
+# with mpv (default 40000, 0 = always send them what the others get).
+DorkNet__Plex__OriginalBitrate=40000
 ```
 
 Nobody has access until you give it: tick **Plex on video players** on the
@@ -548,9 +551,13 @@ the playlist), so this server repackages the segments as one seekable MP4
 while they are being watched. Nothing is written to disk. Viewers of the same
 title share one conversion, and it ends after 5 minutes without viewers.
 
+PC players whose mod has mpv ([`README.md`](../README.md#plex-on-remote-video-players))
+get the original file instead, whatever its format, up to `OriginalBitrate`.
+Nothing is converted for them. They add `?original=1` to the same link.
+
 **Traffic.** All video goes from Plex through this server to every viewer:
-about 4-5 Mbps per viewer for a converted title, and up to `MaxBitrate` for
-one that is passed through. The Plex machine uploads to this server, so when
+about 4-5 Mbps per viewer for a converted title, up to `MaxBitrate` for one
+that is passed through, and up to `OriginalBitrate` for each viewer with mpv. The Plex machine uploads to this server, so when
 it sits on a home connection that upload is the limit.
 
 **Links.** A pick is a link such as `https://cdn.<apex>/video/plex/<id>-<expiry>-<signature>.mp4`.

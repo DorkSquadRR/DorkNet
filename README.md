@@ -239,6 +239,17 @@ The mod side is on by default and shows nothing until the server says the
 player may use it; `"PlexPanel": false` in `dorknet-clientmod.json` turns it
 off. Server setup: [`docs/deploy.md`](docs/deploy.md#plex-on-remote-video-players).
 
+**Any format, with mpv (optional).** The game's own player only opens what
+Windows can decode, so the server has Plex convert most titles for it. With
+[mpv](https://mpv.io) the PC mod plays the original file instead: MKV, HEVC,
+AV1, any sound format, styled subtitles. Put `libmpv-2.dll` (64-bit, from the
+`mpv-dev-x86_64` archive of a
+[Windows build](https://github.com/shinchiro/mpv-winbuild-cmake/releases)) in
+`UserData/mpv/`. Each PC needs its own copy, and players without it, or on
+Quest, see the converted video at the same position. Sound gets quieter with
+distance but has no direction. `"MpvPlayer": false` turns it off. Only Plex
+links go to mpv; other videos stay with the game's player.
+
 ### RRO quest team size (opt-in)
 
 RRO quests ship with a baked 4-player `GameConfigurationAsset` team cap.

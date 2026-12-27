@@ -3,6 +3,7 @@
   "EnableTlsTrustBypass": {ENABLE_TLS_TRUST_BYPASS},
   "AutoCreateAccount": false,
   "PlexPanel": true,
+  "MpvPlayer": true,
   "EnableDebugConsole": false,
   "DebugConsoleToggleKey": "BackQuote",
   "DevCommands": [],

@@ -56,6 +56,10 @@ Third-party components
   the Noto Project Authors, under the SIL Open Font License 1.1. Its license
   text is in DorkNet.Server/Assets/Fonts/OFL.txt.
 
+  DorkNet.ClientMod can load libmpv (https://mpv.io), copyright the mpv
+  developers, under the GNU GPL version 2 or later. It is not included here;
+  players install it themselves.
+
 --------------------------------------------------------------------------
 
 Acknowledgements

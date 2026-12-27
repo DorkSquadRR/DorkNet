@@ -23,7 +23,9 @@ public sealed class PlexUnavailableException(string message, Exception? inner = 
 /// <c>MaxHeight</c> (1080) and <c>MaxBitrate</c> (12000 kbps). Anything else
 /// is converted by Plex (<see cref="PlexConversions"/>) at
 /// <c>ConvertBitrate</c> (4000 kbps), up to <c>MaxConversions</c> (3) titles
-/// at once; 0 turns converting off.
+/// at once; 0 turns converting off. A client that plays anything (the PC mod
+/// with mpv) gets the original file instead, up to <c>OriginalBitrate</c>
+/// (40000 kbps); 0 turns that off.
 /// </summary>
 public sealed class PlexService : IDisposable
 {
@@ -66,9 +68,11 @@ public sealed class PlexService : IDisposable
         ConvertBitrate = Math.Clamp(config.GetValue<int?>("DorkNet:Plex:ConvertBitrate") ?? 4000, 500, 20000);
         MaxConversions = Math.Max(0, config.GetValue<int?>("DorkNet:Plex:MaxConversions") ?? 3);
 
+        OriginalBitrate = Math.Max(0, config.GetValue<int?>("DorkNet:Plex:OriginalBitrate") ?? 40000);
+
         if (IsConfigured)
-            log.LogInformation("[plex] using {Host}, files up to {MaxHeight}p / {MaxBitrate} kbps as they are, {Conversions} conversions at {ConvertBitrate} kbps, {Libraries}",
-                _baseUri!.Authority, MaxHeight, MaxBitrate, MaxConversions, ConvertBitrate, _libraries is null ? "all movie and TV libraries" : $"libraries: {string.Join(", ", _libraries)}");
+            log.LogInformation("[plex] using {Host}, files up to {MaxHeight}p / {MaxBitrate} kbps as they are, {Conversions} conversions at {ConvertBitrate} kbps, originals up to {OriginalBitrate} kbps, {Libraries}",
+                _baseUri!.Authority, MaxHeight, MaxBitrate, MaxConversions, ConvertBitrate, OriginalBitrate, _libraries is null ? "all movie and TV libraries" : $"libraries: {string.Join(", ", _libraries)}");
         else if (!string.IsNullOrEmpty(baseUrl) || !string.IsNullOrEmpty(token))
             log.LogWarning("[plex] off: DorkNet:Plex:BaseUrl (http/https) and DorkNet:Plex:Token must both be set");
     }
@@ -80,9 +84,15 @@ public sealed class PlexService : IDisposable
     /// <summary>Kbps of a converted title's video.</summary>
     public int ConvertBitrate { get; }
     public int MaxConversions { get; }
+    /// <summary>Kbps; the largest file sent to clients that play anything.</summary>
+    public int OriginalBitrate { get; }
 
     /// <summary>The version to pass through, or null when the title needs converting.</summary>
     public PlexMedia? DirectMedia(PlexItem item) => item.DirectMedia(MaxHeight, MaxBitrate);
+
+    /// <summary>The version for a client that plays anything, or null when
+    /// there is none within the limit.</summary>
+    public PlexMedia? OriginalMedia(PlexItem item) => item.OriginalMedia(OriginalBitrate);
 
     public bool CanPlay(PlexItem item) =>
         item.IsVideo && (DirectMedia(item) is not null

@@ -108,7 +108,7 @@ public sealed class PlexConversion
         _format = new(streams.Sps, streams.Pps, width, height, streams.AudioConfig, streams.SampleRate, streams.Channels);
 
         var moov = FragmentedMp4.Header(_format, start);
-        var sidx = FragmentedMp4.Sidx(_durations, FragmentSize);
+        var sidx = FragmentedMp4.Sidx(_durations, FragmentSize, Filler);
         _header = new byte[MoovSpace + sidx.Length];
         if (moov.Length > MoovSpace - 8) throw new PlexUnavailableException("Plex sent unexpected codec settings.");
         moov.CopyTo(_header, 0);

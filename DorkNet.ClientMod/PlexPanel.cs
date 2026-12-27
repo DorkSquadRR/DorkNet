@@ -18,9 +18,15 @@
 //
 // The server draws the panel (POST api/plex/v1/panel) and says which parts of
 // the picture can be pressed; this file shows it on a quad, does the pointing
-// and sends presses back. It asks with the game's own session, read from the
-// game's API requests as they go out, kept in memory only, and sent only to
-// the server it came from. The server decides who may use the panel.
+// and sends presses back. It signs its requests the way the game does:
+//   • The game never puts its session on the request object: PAPLNIPKAMG
+//     .KPBOHOBOHLB(HTTPRequest, Stream) writes the Authorization header into
+//     the stream, for hosts EFEHNBPLCMI(Uri) trusts. So the server's address
+//     comes from an outgoing request to such a host (HttpSend_Prefix),
+//   • and the token from LBNJFPOLCDL.GCAODIGOEDO(), a pooled buffer
+//     (FALIKJDCMDN: bytes, length, signing key) that Dispose() clears.
+// The token is read per request, never kept or logged, and sent only to that
+// server. The server decides who may use the panel.
 //
 // All game and engine members go through reflection (this project never
 // references game assemblies) and are looked up in one place, Bindings.
@@ -54,20 +60,22 @@ internal static class PlexPanel
     private static bool _off;
     private static HttpClient? _http;
 
-    // The game's session, from its own requests.
-    private static volatile Session? _session;
-    private sealed record Session(string Origin, string Token);
+    // The game's API server, from its own requests.
+    private static volatile string? _origin;
 
     private static readonly ConcurrentQueue<Action> Finished = new();
     private static readonly Queue<string> Pending = new();
     private static bool _busy;
-    private static bool _enabled;
+    private static bool _enabled, _answered, _waiting;
     private static byte[]? _buttonImage;
     private static float _nextStatus, _nextScan, _nextWatch, _verifyAt;
     private static string? _verifyUrl;
 
     private static readonly List<object> Players = new();
     private static object? _player; // the one the panel belongs to
+    private static object? _camera, _layerOf;
+    private static int _layer;
+    private static string _explained = "";
     private static string _state = "";
     private static string _shownUrl = "";
     private static int _shownPlayback;
@@ -79,7 +87,7 @@ internal static class PlexPanel
     private static bool _placed;
     private static readonly bool[] HandWasClosed = new bool[2];
 
-    // ── Session ───────────────────────────────────────────────────────────
+    // ── Server address ───────────────────────────────────────────────────────────
 
     /// <summary>Harmony prefix on BestHTTP.HTTPRequest.Send.</summary>
     public static void HttpSend_Prefix(object __instance)
@@ -93,22 +101,20 @@ internal static class PlexPanel
             // Only the API host ("api." or "api-dev."), where the panel lives.
             if (!host.StartsWith("api.", StringComparison.OrdinalIgnoreCase)
                 && !host.StartsWith("api-", StringComparison.OrdinalIgnoreCase)) return;
-            const string bearer = "Bearer ";
-            if (b.RequestHeader.Invoke(__instance, new object[] { "Authorization" }) is not string header
-                || !header.StartsWith(bearer, StringComparison.OrdinalIgnoreCase)) return;
+            if (b.TrustedHost.Invoke(null, new[] { uri }) is not true) return;
             var origin = $"{b.UriScheme.Invoke(uri, null)}://{host}:{b.UriPort.Invoke(uri, null)}/";
-            var token = header.Substring(bearer.Length).Trim();
-            if (_session is { } s && s.Origin == origin && s.Token == token) return;
-            _session = new Session(origin, token);
+            if (_origin == origin) return;
+            Mod.Log.Msg($"[plex] server: {host}");
+            _origin = origin;
         }
-        catch (Exception ex) { TurnOff("reading the game's session", ex); }
+        catch (Exception ex) { TurnOff("reading the game's server address", ex); }
     }
 
     // ── Frame ─────────────────────────────────────────────────────────────
 
     public static void Tick()
     {
-        if (_off || _session is null) return;
+        if (_off || _origin is null) return;
         try
         {
             if (Bind() is not { } b) return;
@@ -116,8 +122,12 @@ internal static class PlexPanel
             var now = Now(b);
             if (now >= _nextStatus)
             {
-                _nextStatus = now + StatusSeconds;
-                AskStatus();
+                // Not signed in yet: look again shortly.
+                var signedIn = b.SessionToken() is not null;
+                _nextStatus = now + (signedIn ? StatusSeconds : ScanSeconds);
+                if (signedIn) AskStatus(b);
+                else if (!_waiting) Mod.Log.Msg("[plex] waiting for the player to sign in");
+                _waiting = !signedIn;
             }
             if (!_enabled)
             {
@@ -136,8 +146,8 @@ internal static class PlexPanel
                 return;
             }
 
-            var camera = b.MainCamera.Invoke(null, null);
-            if (camera is null || b.IsNull(camera)) return;
+            if (_camera is null || b.IsNull(_camera)) _camera = FindCamera(b);
+            if (_camera is not { } camera) return;
             var head = b.Position(b.ComponentTransform.Invoke(camera, null)!);
             var pointers = Pointers(b, camera);
             if (_player is null) ShowButton(b, head, pointers);
@@ -148,13 +158,47 @@ internal static class PlexPanel
 
     private static float Now(Bindings b) => (float)b.Time.Invoke(null, null)!;
 
+    /// <summary>Says once why there is no button, or where it is.</summary>
+    private static void Explain(string what)
+    {
+        if (what == _explained) return;
+        _explained = what;
+        Mod.Log.Msg("[plex] " + what);
+    }
+
+    /// <summary>The camera the player sees through: one at their head that
+    /// draws to the screen. The main camera isn't always that one.</summary>
+    private static object? FindCamera(Bindings b)
+    {
+        var me = b.LocalPlayer.Invoke(null, null);
+        if (me is null || b.IsNull(me))
+        {
+            Explain("no button: not in a room yet");
+            return null;
+        }
+        var head = b.Read(b.HeadPosition.Invoke(me, null)!);
+        var candidates = new List<object?> { b.MainCamera.Invoke(null, null) };
+        var all = b.AllCameras.Invoke(null, null);
+        for (var i = 0; i < Bindings.Count(all); i++) candidates.Add(Bindings.Item(all, i));
+        foreach (var camera in candidates)
+        {
+            if (camera is null || b.IsNull(camera)) continue;
+            if (b.TargetTexture.Invoke(camera, null) is { } texture && !b.IsNull(texture)) continue; // a mirror or a photo
+            if (Vector3.Distance(b.Position(b.ComponentTransform.Invoke(camera, null)!), head) < 1.5f) return camera;
+        }
+        Explain($"no button: none of {candidates.Count} cameras is at the player's head ({head})");
+        return null;
+    }
+
     private static void Scan(Bindings b)
     {
+        _camera = null; // another one may have taken over
         Players.Clear();
         var found = b.FindObjects.Invoke(null, new[] { b.PlayerIl2CppType });
         var count = Bindings.Count(found);
         for (var i = 0; i < count; i++)
             if (Bindings.Item(found, i) is { } o) Players.Add(Bindings.As(o, b.PlayerType));
+        if (Players.Count == 0) Explain("no button: no Remote Video Player in this room");
     }
 
     /// <summary>A ray, and whether it was just pressed.</summary>
@@ -209,16 +253,16 @@ internal static class PlexPanel
         }
         if (best is null || _buttonImage is null)
         {
+            if (Players.Count > 0) Explain($"no button: {Players.Count} video player(s), none stopped or pointed at within {MaxPlayerDistance} m");
             _button?.Hide(b);
             return;
         }
 
-        var away = Flat(box.Center - head);
-        var width = 0.11f * Math.Clamp(Vector3.Distance(head, box.Center), 1.5f, 8f);
-        var height = width * 0.4f;
-        var position = box.Center - away * (Along(box.Extents, away) + 0.06f) + new Vector3(0, height * 0.7f - box.Extents.Y, 0);
+        var (position, away, width) = ButtonPlacement(head, box.Center, box.Extents);
         if (_button is null || !_button.Alive(b)) _button = Quad.Create(b, "DorkNet Plex button", _buttonImage, 3100);
-        _button.Place(b, position, Facing(away), width, height);
+        _button.Layer(b, Layer(b, best));
+        _button.Place(b, position, Facing(away), width, width * 0.4f);
+        Explain($"button shown by a video player of {box.Extents.X * 2:0.0} x {box.Extents.Y * 2:0.0} x {box.Extents.Z * 2:0.0} m");
 
         foreach (var p in pointers)
         {
@@ -231,6 +275,22 @@ internal static class PlexPanel
         }
         _button.Tint(b, Vector4.One);
     }
+
+    /// <summary>In front of the lower part of the screen, always the same
+    /// size to the eye. Measured along the line of sight, so it can't end up
+    /// behind the viewer or inside the screen, however close or turned.</summary>
+    internal static (Vector3 Position, Vector3 Away, float Width) ButtonPlacement(Vector3 head, Vector3 center, Vector3 extents)
+    {
+        var target = center - new Vector3(0, extents.Y * 0.6f, 0);
+        var direction = Vector3.Normalize(target - head);
+        var distance = InFront(head, direction, center, extents);
+        return (head + direction * distance, Flat(direction), distance * 0.2f);
+    }
+
+    /// <summary>How far to go from <paramref name="head"/> to stop just short
+    /// of a box, but no nearer than is comfortable to look at.</summary>
+    private static float InFront(Vector3 head, Vector3 direction, Vector3 center, Vector3 extents) =>
+        Math.Max(0.6f, (BoxDistance(head, direction, center, extents) ?? float.MaxValue) - 0.1f);
 
     private static void Open(Bindings b, object player)
     {
@@ -313,29 +373,38 @@ internal static class PlexPanel
     private static void PlacePanel(Bindings b, Vector3 head, (Vector3 Center, Vector3 Extents) box)
     {
         var (position, away, width) = Placement(head, box.Center, box.Extents);
-        _panel!.Place(b, position, Facing(away), width, width * _height / _width);
+        _panel!.Layer(b, Layer(b, _player!));
+        _panel.Place(b, position, Facing(away), width, width * _height / _width);
     }
 
     /// <summary>Beside the screen as seen from here, but never further than
     /// reading distance: a player on a far wall gets its panel next to it in
-    /// view, not on (or inside) the wall.</summary>
+    /// view, not on (or inside) the wall. Close up, "beside" would be out of
+    /// view, so there it covers part of the screen instead.</summary>
     internal static (Vector3 Position, Vector3 Away, float Width) Placement(Vector3 head, Vector3 center, Vector3 extents)
     {
+        const float maxAngle = 0.6f; // about 35 degrees
         var away = Flat(center - head);
         var side = Vector3.Cross(Vector3.UnitY, away); // the viewer's right, in Unity's left-handed axes
         var distance = Math.Max(0.8f, new Vector2(center.X - head.X, center.Z - head.Z).Length());
         var near = Math.Min(distance, PanelDistance);
-        var width = near * PanelWidthPerMetre;
-        var offset = Along(extents, side) + (width / 2 + 0.08f * near) * distance / near;
-        var direction = Flat(center + side * offset - head);
+        // The panel's width grows with its distance, so its angle is fixed.
+        var angle = MathF.Atan2(Along(extents, side), distance) + MathF.Atan(PanelWidthPerMetre / 2 + 0.08f);
+        angle = Math.Min(angle, maxAngle);
+        var direction = away * MathF.Cos(angle) + side * MathF.Sin(angle);
+        var level = new Vector3(head.X, center.Y, head.Z); // meets the box whatever its height
+        foreach (var offset in new[] { -PanelWidthPerMetre / 2, 0, PanelWidthPerMetre / 2 })
+            if (BoxDistance(level, Vector3.Normalize(direction + Vector3.Cross(Vector3.UnitY, direction) * offset), center, extents) is { } hit)
+                near = Math.Min(near, Math.Max(0.6f, hit * 0.85f));
         var position = head + direction * near;
         position.Y = head.Y - 0.08f;
-        return (position, direction, width);
+        return (position, direction, near * PanelWidthPerMetre);
     }
 
     private static void PlaceOnPanel(Bindings b, Quad quad, float x, float y, float w, float h, float lift)
     {
         var p = _panel!;
+        quad.Layer(b, Layer(b, _player!));
         var perUnit = p.Width / _width;
         var center = p.Position
                      + Vector3.Transform(Vector3.UnitX, p.Rotation) * ((x + w / 2 - _width / 2) * perUnit)
@@ -401,10 +470,18 @@ internal static class PlexPanel
     {
         var video = b.UnityPlayer.Invoke(_player, null);
         if (controls is null || video is null || b.IsNull(video)) return;
-        var rate = Convert.ToDouble(b.FrameRate.Invoke(video, null));
-        var frames = Convert.ToInt64(b.FrameCount.Invoke(video, null));
+        double rate;
+        long frames, at;
+        if (MpvScreens.Playing(_player!) is { } mpv)
+            (rate, frames, at) = (mpv.FrameRate, (long)(mpv.Duration * mpv.FrameRate), (long)(mpv.Position * mpv.FrameRate));
+        else
+        {
+            rate = Convert.ToDouble(b.FrameRate.Invoke(video, null));
+            frames = Convert.ToInt64(b.FrameCount.Invoke(video, null));
+            at = Convert.ToInt64(b.Frame.Invoke(video, null));
+        }
         if (rate <= 0 || frames <= 0) return; // not loaded yet
-        var frame = Convert.ToInt64(b.Frame.Invoke(video, null)) + (long)(seconds * rate);
+        var frame = at + (long)(seconds * rate);
         var last = Math.Max(0, frames - (long)(rate * 2));
         b.SetFrame.Invoke(controls, new object[] { (int)Math.Clamp(frame, 0, last) });
     }
@@ -432,7 +509,7 @@ internal static class PlexPanel
         _shownUrl = VideoUrl(b, player);
         _shownPlayback = Playback(b, player);
         var body = JsonSerializer.Serialize(new { State = _state, Action = Pending.Dequeue(), Playback = _shownPlayback, VideoUrl = _shownUrl });
-        Run("panel", body, answer =>
+        Run(b, "panel", body, answer =>
         {
             _busy = false;
             // Closed or moved to another video player meanwhile: a pick must
@@ -468,30 +545,38 @@ internal static class PlexPanel
         });
     }
 
-    private static void AskStatus() => Run("status", null, answer =>
+    private static void AskStatus(Bindings b) => Run(b, "status", null, answer =>
     {
         // No answer (server restarting) keeps what we had.
         if (answer is not { } json) return;
         var enabled = json.TryGetProperty("Enabled", out var e) && e.ValueKind == JsonValueKind.True;
         if (enabled && _buttonImage is null && json.TryGetProperty("Button", out var image) && image.GetString() is { } data)
             _buttonImage = Convert.FromBase64String(data);
-        if (enabled != _enabled) Mod.Log.Msg(enabled ? "[plex] available on Remote Video Players" : "[plex] not available");
-        _enabled = enabled;
+        if (enabled != _enabled || !_answered)
+            Mod.Log.Msg(enabled
+                ? "[plex] available on Remote Video Players"
+                : "[plex] not available: the server has no Plex server set up, or this player isn't allowed to use it");
+        (_enabled, _answered) = (enabled, true);
     });
 
     /// <summary>Calls the server off the main thread; <paramref name="done"/>
     /// runs back on it, with null when there was no usable answer.</summary>
-    private static void Run(string path, string? body, Action<JsonElement?> done)
+    private static void Run(Bindings b, string path, string? body, Action<JsonElement?> done)
     {
-        var session = _session!;
+        var (origin, token) = (_origin!, b.SessionToken());
+        if (token is null) // signed out meanwhile
+        {
+            Finished.Enqueue(() => done(null));
+            return;
+        }
         var http = _http ??= CreateHttp();
         Task.Run(async () =>
         {
             JsonElement? answer = null;
             try
             {
-                using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, session.Origin + "api/plex/v1/" + path);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Token);
+                using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, origin + "api/plex/v1/" + path);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
                 using var response = await http.SendAsync(request).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode)
@@ -528,22 +613,43 @@ internal static class PlexPanel
         if (p.Hand is not null) b.Vibrate.Invoke(p.Hand, new object[] { 1, 0.3f });
     }
 
-    /// <summary>World box around everything visible of a video player. Its
-    /// screen is switched off while stopped, so the frame counts too.</summary>
+    /// <summary>World box around the solid parts of a video player. Its
+    /// screen is switched off while stopped, so the frame counts too;
+    /// particles and outlines don't.</summary>
     private static (Vector3 Center, Vector3 Extents)? Box(Bindings b, object player)
     {
-        var renderers = b.ChildComponents.Invoke(b.ComponentGameObject.Invoke(player, null), new[] { b.RendererIl2CppType });
         Vector3 min = new(float.MaxValue), max = new(float.MinValue);
-        var count = Bindings.Count(renderers);
-        for (var i = 0; i < count; i++)
+        foreach (var renderer in Meshes(b, player))
         {
-            if (Bindings.Item(renderers, i) is not { } item) continue;
-            var bounds = b.RendererBounds.Invoke(Bindings.As(item, b.RendererType), null)!;
+            var bounds = b.RendererBounds.Invoke(renderer, null)!;
             var (center, extents) = (b.Read(b.BoundsCenter.Invoke(bounds, null)!), b.Read(b.BoundsExtents.Invoke(bounds, null)!));
+            if (extents == Vector3.Zero) continue; // never drawn
             min = Vector3.Min(min, center - extents);
             max = Vector3.Max(max, center + extents);
         }
-        return min.X > max.X ? null : ((min + max) / 2, (max - min) / 2);
+        if (min.X <= max.X) return ((min + max) / 2, (max - min) / 2);
+        // Nothing of its own to measure: about where it stands.
+        return (b.Position(b.ComponentTransform.Invoke(player, null)!), new Vector3(0.4f));
+    }
+
+    private static IEnumerable<object> Meshes(Bindings b, object player)
+    {
+        // The gadget as a whole; the player component is one part of it.
+        var root = b.Gadget.Invoke(player, null) is { } tool && !b.IsNull(tool) ? tool : player;
+        var found = b.ChildComponents.Invoke(b.ComponentGameObject.Invoke(root, null), new[] { b.MeshIl2CppType });
+        for (var i = 0; i < Bindings.Count(found); i++)
+            if (Bindings.Item(found, i) is { } item) yield return Bindings.As(item, b.RendererType);
+    }
+
+    /// <summary>The layer the video player is drawn on: whoever sees it sees
+    /// what we put next to it.</summary>
+    private static int Layer(Bindings b, object player)
+    {
+        if (ReferenceEquals(player, _layerOf)) return _layer; // looked up again after each scan
+        var part = Meshes(b, player).FirstOrDefault() ?? player;
+        _layer = (int)b.GetLayer.Invoke(b.ComponentGameObject.Invoke(part, null), null)!;
+        _layerOf = player;
+        return _layer;
     }
 
     internal static Vector3 Flat(Vector3 v)
@@ -560,11 +666,16 @@ internal static class PlexPanel
     internal static Quaternion Facing(Vector3 away) =>
         Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.Atan2(away.X, away.Z));
 
-    internal static bool HitsBox(Vector3 origin, Vector3 direction, Vector3 center, Vector3 extents)
+    internal static bool HitsBox(Vector3 origin, Vector3 direction, Vector3 center, Vector3 extents) =>
+        BoxDistance(origin, direction, center, extents) is not null;
+
+    /// <summary>How far along a ray a box starts (0 from inside), or null
+    /// when it misses.</summary>
+    internal static float? BoxDistance(Vector3 origin, Vector3 direction, Vector3 center, Vector3 extents)
     {
         float near = 0, far = float.MaxValue;
         var (o, d, e) = (origin - center, direction, extents);
-        return Slab(o.X, d.X, e.X) && Slab(o.Y, d.Y, e.Y) && Slab(o.Z, d.Z, e.Z);
+        return Slab(o.X, d.X, e.X) && Slab(o.Y, d.Y, e.Y) && Slab(o.Z, d.Z, e.Z) ? near : null;
 
         bool Slab(float from, float step, float half)
         {
@@ -617,6 +728,7 @@ internal static class PlexPanel
         private object _object = null!, _transform = null!, _material = null!;
         private object? _texture;
         private bool _visible = true;
+        private int _layer;
         private Vector4 _tint = Vector4.One;
 
         public Vector3 Position { get; private set; }
@@ -656,6 +768,12 @@ internal static class PlexPanel
             b.LoadImage.Invoke(null, new[] { _texture, new Il2CppStructArray<byte>(image) });
         }
 
+        public void Layer(Bindings b, int layer)
+        {
+            if (layer == _layer) return;
+            b.SetLayer.Invoke(_object, new object[] { _layer = layer });
+        }
+
         public void Tint(Bindings b, Vector4 c)
         {
             if (c == _tint) return;
@@ -687,25 +805,26 @@ internal static class PlexPanel
     /// one is listed in <see cref="Missing"/> and turns the feature off, so a
     /// different game version can't half-work.
     /// </summary>
-    internal sealed class Bindings
+    internal class Bindings
     {
         private const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
 
         private readonly Func<string, Type?> _resolve;
-        private object? _playerIl2Cpp, _rendererIl2Cpp, _colliderIl2Cpp, _shader;
+        private object? _playerIl2Cpp, _rendererIl2Cpp, _meshIl2Cpp, _colliderIl2Cpp, _shader;
 
         public List<string> Missing { get; } = new();
 
         // Game
         public readonly Type PlayerType, PlaybackType;
-        public readonly MethodInfo GetVideoUrl, SetVideoUrl, Controls, UnityPlayer, GetPlayback, SetPlayback, SetFrame;
-        public readonly MethodInfo LocalPlayer, LeftHand, RightHand, HandClosed, HandHolding, HandAim, Vibrate;
-        public readonly MethodInfo RequestUri, RequestHeader, UriHost, UriScheme, UriPort;
+        public readonly MethodInfo GetVideoUrl, SetVideoUrl, Controls, UnityPlayer, Gadget, GetPlayback, SetPlayback, SetFrame;
+        public readonly MethodInfo LocalPlayer, HeadPosition, LeftHand, RightHand, HandClosed, HandHolding, HandAim, Vibrate;
+        public readonly MethodInfo RequestUri, UriHost, UriScheme, UriPort, TrustedHost;
+        private readonly MethodInfo _readToken, _tokenBytes, _tokenLength, _clearToken;
         // Engine
-        public readonly Type RendererType, ColliderType, PrimitiveType, TextureFormat;
-        public readonly MethodInfo Time, MainCamera, ScreenRay, MousePosition, MouseDown, VrActive, RayOrigin, RayDirection;
+        public readonly Type RendererType, MeshType, ColliderType, PrimitiveType, TextureFormat;
+        public readonly MethodInfo Time, MainCamera, AllCameras, TargetTexture, ScreenRay, MousePosition, MouseDown, VrActive, RayOrigin, RayDirection;
         public readonly MethodInfo FindObjects, Destroy, SetName, ComponentGameObject, ComponentTransform, GameObjectTransform;
-        public readonly MethodInfo CreatePrimitive, GetComponent, ChildComponents, SetActive;
+        public readonly MethodInfo CreatePrimitive, GetComponent, ChildComponents, SetActive, GetLayer, SetLayer;
         public readonly MethodInfo GetPosition, SetPosition, GetRotation, SetRotation, SetScale;
         public readonly MethodInfo RendererBounds, SetMaterial, BoundsCenter, BoundsExtents;
         public readonly MethodInfo SetMainTexture, SetColor, SetRenderQueue, ShaderFind, LoadImage;
@@ -722,6 +841,7 @@ internal static class PlexPanel
             SetVideoUrl = M(PlayerType, "NHHEKBGEELF", "String");
             Controls = M(PlayerType, "get_PlaybackControls");
             UnityPlayer = M(PlayerType, "get_videoPlayer");
+            Gadget = M(PlayerType, "get_tool");
             var controls = T("LHNJINFGOLP");
             GetPlayback = M(controls, "IEKHGOCCPML");
             SetPlayback = M(controls, "EDEINENFBMK", "PKOLFMHDHOO");
@@ -730,6 +850,7 @@ internal static class PlexPanel
 
             var player = T("Player");
             LocalPlayer = M(player, "get_LocalPlayer");
+            HeadPosition = M(player, "get_CurrentHeadPosition");
             LeftHand = M(player, "get_LeftHand");
             RightHand = M(player, "get_RightHand");
             var hand = T("PlayerHand");
@@ -740,15 +861,22 @@ internal static class PlexPanel
 
             var request = T("BestHTTP.HTTPRequest");
             RequestUri = M(request, "get_Uri");
-            RequestHeader = M(request, "GetFirstHeaderValue", "String");
             var uri = ReturnType(RequestUri);
             UriHost = M(uri, "get_Host");
             UriScheme = M(uri, "get_Scheme");
             UriPort = M(uri, "get_Port");
+            TrustedHost = M(T("PAPLNIPKAMG"), "EFEHNBPLCMI", "Uri");
+            _readToken = M(T("LBNJFPOLCDL"), "GCAODIGOEDO");
+            var token = ReturnType(_readToken);
+            _tokenBytes = M(token, "get_LKDCCJCJDGJ");
+            _tokenLength = M(token, "get_CADKIJKDIHO");
+            _clearToken = M(token, "Dispose");
 
             Time = M(T("UnityEngine.Time"), "get_unscaledTime");
             var camera = T("UnityEngine.Camera");
             MainCamera = M(camera, "get_main");
+            AllCameras = M(camera, "get_allCameras");
+            TargetTexture = M(camera, "get_targetTexture");
             ScreenRay = M(camera, "ScreenPointToRay", "Vector3");
             var input = T("UnityEngine.Input");
             MousePosition = M(input, "get_mousePosition");
@@ -773,6 +901,8 @@ internal static class PlexPanel
             ChildComponents = M(gameObject, "GetComponentsInChildren", "Type");
             GameObjectTransform = M(gameObject, "get_transform");
             SetActive = M(gameObject, "SetActive", "Boolean");
+            GetLayer = M(gameObject, "get_layer");
+            SetLayer = M(gameObject, "set_layer", "Int32");
             var transform = T("UnityEngine.Transform");
             GetPosition = M(transform, "get_position");
             SetPosition = M(transform, "set_position", "Vector3");
@@ -780,6 +910,7 @@ internal static class PlexPanel
             SetRotation = M(transform, "set_rotation", "Quaternion");
             SetScale = M(transform, "set_localScale", "Vector3");
             RendererType = T("UnityEngine.Renderer");
+            MeshType = T("UnityEngine.MeshRenderer");
             ColliderType = T("UnityEngine.Collider");
             RendererBounds = M(RendererType, "get_bounds");
             SetMaterial = M(RendererType, "set_material", "Material");
@@ -812,6 +943,7 @@ internal static class PlexPanel
 
         public object PlayerIl2CppType => _playerIl2Cpp ??= Il2CppTypeOf(PlayerType);
         public object RendererIl2CppType => _rendererIl2Cpp ??= Il2CppTypeOf(RendererType);
+        public object MeshIl2CppType => _meshIl2Cpp ??= Il2CppTypeOf(MeshType);
         public object ColliderIl2CppType => _colliderIl2Cpp ??= Il2CppTypeOf(ColliderType);
 
         public object Vector(Vector3 v) => NewVector.Invoke(new object[] { v.X, v.Y, v.Z });
@@ -822,6 +954,21 @@ internal static class PlexPanel
         {
             var q = GetRotation.Invoke(transform, null)!;
             return new((float)_qx.GetValue(q)!, (float)_qy.GetValue(q)!, (float)_qz.GetValue(q)!, (float)_qw.GetValue(q)!);
+        }
+
+        /// <summary>The signed-in player's token, or null when signed out.</summary>
+        public string? SessionToken()
+        {
+            if (_readToken.Invoke(null, null) is not { } token) return null;
+            try
+            {
+                // The buffer is pooled, so it can be longer than the token.
+                if (_tokenBytes.Invoke(token, null) is not Il2CppStructArray<byte> buffer) return null;
+                var bytes = new byte[Math.Clamp((int)_tokenLength.Invoke(token, null)!, 0, buffer.Length)];
+                for (var i = 0; i < bytes.Length; i++) bytes[i] = buffer[i];
+                return bytes.Length == 0 ? null : Encoding.UTF8.GetString(bytes);
+            }
+            finally { _clearToken.Invoke(token, null); }
         }
 
         /// <summary>Unity's own idea of null: also true once it's destroyed.</summary>
@@ -859,16 +1006,16 @@ internal static class PlexPanel
 
         // Null-tolerant, so one missing member doesn't hide the rest.
         private static Type ParameterType(MethodInfo? m) => m?.GetParameters()[0].ParameterType!;
-        private static Type? ReturnType(MethodInfo? m) => m?.ReturnType;
+        protected static Type? ReturnType(MethodInfo? m) => m?.ReturnType;
 
-        private Type T(string name)
+        protected Type T(string name)
         {
             var t = _resolve(name);
             if (t is null) Missing.Add(name);
             return t!;
         }
 
-        private MethodInfo M(Type? type, string name, params string[] parameters)
+        protected MethodInfo M(Type? type, string name, params string[] parameters)
         {
             // Nearest declaration first, so an inherited overload can't win.
             for (var t = type; t is not null; t = t.BaseType)
@@ -878,7 +1025,7 @@ internal static class PlexPanel
             return null!;
         }
 
-        private ConstructorInfo C(Type? type, params string[] parameters)
+        protected ConstructorInfo C(Type? type, params string[] parameters)
         {
             foreach (var c in type?.GetConstructors() ?? Array.Empty<ConstructorInfo>())
                 if (Matches(c, parameters)) return c;
