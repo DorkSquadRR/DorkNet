@@ -328,12 +328,14 @@ function Libraries({ onChange }: { onChange: () => Promise<void> }) {
   const name = useId();
   const { data, error, refresh } = useLive<PlexLibraries>('/plex/libraries', 0, PLEX_WAIT);
   const { busy, error: failed, clear, run } = useChange(async () => { await Promise.all([refresh(), onChange()]); });
-  const [draft, setDraft] = useState<{ all: boolean; ids: string[] } | null>(null);
+  // Belongs to one server: the same ids are other libraries on the next.
+  const [edit, setDraft] = useState<{ server: string; all: boolean; ids: string[] } | null>(null);
+  const draft = edit && edit.server === data?.server ? edit : null;
   const saved = data && { all: data.all, ids: data.items.filter(l => l.shared).map(l => l.id) };
   const now = draft ?? saved;
   const changed = !!draft && !!saved && (draft.all !== saved.all || (!draft.all && [...draft.ids].sort().join() !== [...saved.ids].sort().join()));
   const none = !!now && !now.all && now.ids.length === 0;
-  const change = (next: { all: boolean; ids: string[] }) => { setDraft(next); clear(); };
+  const change = (next: { all: boolean; ids: string[] }) => { if (data) setDraft({ ...next, server: data.server }); clear(); };
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (data && now && !none && await run(() => shareLibraries(data.server, now.all ? null : now.ids), 'Libraries saved.')) setDraft(null);
