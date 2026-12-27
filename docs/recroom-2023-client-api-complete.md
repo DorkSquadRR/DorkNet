@@ -2722,7 +2722,8 @@ URLs and hands `{CDN}/video/{value}` to Unity's `VideoPlayer`, which on PC
 reads it with Media Foundation: ranged GETs, no auth header. MP4 (also
 fragmented) opens; HLS playlists fail with `0xC00D36C4`. A slash in the value
 is kept, which is what DorkNet's Plex links rely on
-(`video/plex/{id}-{expiry}-{signature}.mp4`, `PlexVideoController`; the PC mod's
+(`video/plex/{id}-{expiry}-{signature}.mp4`, or `{id}-{kbps}-{expiry}-{signature}`
+for a conversion the room picked, `PlexVideoController`; the PC mod's
 mpv player adds `?original=1` to get the unconverted file, and reads subtitle
 files from `{link}/subtitles/{stream id}`). What picks them is
 DorkNet's own and not part of the game's contract, called by the PC client mod:
@@ -2745,10 +2746,14 @@ DorkNet's own and not part of the game's contract, called by the PC client mod:
     `{Id,Index}` or null (`Index` null: a subtitle file).
   - `ready` `{VideoUrl}` → `{Players,Watching,Ready}`: how many are in the
     room, report this title, and have loaded it. Any player in the room.
-  - `view` `{VideoUrl}` → `{Subtitles,Sounds,Subtitle,Sound,Players}`: tracks,
-    picks and everyone's state. Owner and co-owners only.
+  - `view` `{VideoUrl}` → `{Subtitles,Sounds,Subtitle,Sound,Qualities,Quality,Players}`:
+    tracks, qualities (`[{Kbps,Title}]`, 0 = the original), picks and everyone's
+    state. Owner and co-owners only.
   - `choose` `{VideoUrl,Kind,Track}`: `Kind` is `subtitles` or `sound`, `Track`
     an id or null for off / the usual one. Owner and co-owners only.
+  - `quality` `{VideoUrl,Kbps}` → `{Url}`: the link to the same title in that
+    quality, with the same expiry; 404 for one `view` didn't offer. The mod then
+    sets it as the gadget's Video Url. Owner and co-owners only.
 
 #### Not HTTP routes
 

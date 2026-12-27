@@ -45,7 +45,10 @@ internal static class MpvScreens
     private const float SeekPause = 5f;
     private const float OpenSeconds = 60f;     // then the game's own player gets a try
 
-    private static readonly Regex Link = new(@"^plex/[0-9]{1,18}-[0-9]{1,18}-[0-9a-f]{8,64}\.mp4\z", RegexOptions.CultureInvariant);
+    private static readonly Regex Link = new(@"^plex/[0-9]{1,18}(-[0-9]{1,6})?-[0-9]{1,18}-[0-9a-f]{8,64}\.mp4\z", RegexOptions.CultureInvariant);
+
+    /// <summary>Shows how the video plays, on the screen. Only for us.</summary>
+    public static bool ShowStats;
 
     private static Bindings? _b;
     private static string? _library;
@@ -243,9 +246,30 @@ internal static class MpvScreens
             Sync(b, s, controls, now);
             s.Switch(VideoRoom.PickedFor(s.Link));
             player.Paused = playback != 2 || VideoRoom.Waiting(s.Gadget);
+            if (!ShowStats) player.Overlay(null);
+            else if (now >= s.NextStats)
+            {
+                s.NextStats = now + 0.5f;
+                player.Overlay(Stats(s, (int)b.GetFrame.Invoke(controls, null)!));
+            }
         }
         s.Draw(b);
         return true;
+    }
+
+    private static string Stats(Screen s, int frame)
+    {
+        var (player, room) = (s.Player, frame / s.Rate);
+        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $$$"""
+            Picture: ${video-format}, ${video-params/w}x${video-params/h}, {{{s.Rate:0.###}}} fps${?video-bitrate:, ${video-bitrate}}
+            Decoder: ${?hwdec-current==no:software}${!hwdec-current==no:${hwdec-current}}, drawn at ${osd-width}x${osd-height}
+            Sound: ${audio-codec-name}, ${audio-params/hr-channels}, ${audio-params/samplerate} Hz${?audio-bitrate:, ${audio-bitrate}}, volume {{{player.Volume * 100:0}}}%
+            Source: {{{(s.Link.Count(c => c == '-') == 3 ? "converted by Plex" : "original")}}}, ${?file-format==mov,mp4,m4a,3gp,3g2,mj2:mp4}${!file-format==mov,mp4,m4a,3gp,3g2,mj2:${file-format}}
+            Loaded ahead: {{{player.Ahead:0}}} s, ${cache-speed}{{{(player.Ready ? "" : ", not enough yet")}}}
+            Dropped: ${decoder-frame-drop-count} decoding, ${frame-drop-count} drawing
+            Sound to picture: ${avsync} s
+            Room: picture {{{frame}}}, {{{(s.Mine ? "we keep the time" : "we follow")}}}, {{{player.Position - room:+0.00;-0.00;0.00}}} s
+            """).Replace("\r", "");
     }
 
     /// <summary>The synced position is a frame number. The gadget's owner
@@ -343,7 +367,7 @@ internal static class MpvScreens
         public int? Frame;        // the synced position as we last saw or left it
         public bool Mine;
         public int? Held;         // the picture we stopped at with the room
-        public float NextSeek;
+        public float NextSeek, NextStats;
         public float Opened;      // when we started waiting for it
         public bool GameTakesOver;
 

@@ -555,13 +555,20 @@ PC players whose mod has mpv ([`README.md`](../README.md#plex-on-remote-video-pl
 get the original file instead, whatever its format, up to `OriginalBitrate`.
 Nothing is converted for them. They add `?original=1` to the same link.
 
+A room's owner can also pick a smaller version in the watch: 20, 12 or 8 Mbps
+(1080p), 4 or 3 Mbps (720p) or 1.5 Mbps (480p), as far as that is below the
+original, `MaxHeight` and `MaxBitrate`. Then every viewer gets that conversion,
+also those with mpv. Each title and quality is a conversion of its own and
+counts toward `MaxConversions`.
+
 **Traffic.** All video goes from Plex through this server to every viewer:
-about 4-5 Mbps per viewer for a converted title, up to `MaxBitrate` for one
+about 4-5 Mbps per viewer for a converted title (or the quality the room picked), up to `MaxBitrate` for one
 that is passed through, and up to `OriginalBitrate` for each viewer with mpv.
 The Plex machine uploads to this server, so when it sits on a home connection
 that upload is the limit.
 
-**Links.** A pick is a link such as `https://cdn.<apex>/video/plex/<id>-<expiry>-<signature>.mp4`.
+**Links.** A pick is a link such as `https://cdn.<apex>/video/plex/<id>-<expiry>-<signature>.mp4`,
+or `<id>-<kbps>-<expiry>-<signature>.mp4` for a picked quality.
 The game fetches it without signing in, so the signature is the check: a link
 works for that one title, for 24 hours, and changing the server secret ends
 all of them. Replicas must share the server secret, as they already do.

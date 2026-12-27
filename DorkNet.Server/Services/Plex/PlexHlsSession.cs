@@ -25,11 +25,10 @@ public sealed class PlexHlsSession
 
     public List<TimeSpan> Durations { get; } = [];
 
-    public static async Task<PlexHlsSession> StartAsync(PlexService plex, long ratingKey, CancellationToken ct)
+    public static async Task<PlexHlsSession> StartAsync(PlexService plex, long ratingKey, int bitrate, CancellationToken ct)
     {
         var session = new PlexHlsSession(plex, Guid.NewGuid().ToString());
-        var bitrate = plex.ConvertBitrate;
-        var resolution = bitrate >= 8000 ? "1920x1080" : bitrate >= 2500 ? "1280x720" : "854x480";
+        var resolution = PlexQuality.HeightAt(bitrate) switch { 1080 => "1920x1080", 720 => "1280x720", _ => "854x480" };
         var query = string.Join('&', new Dictionary<string, string>
         {
             ["path"] = $"/library/metadata/{ratingKey}",

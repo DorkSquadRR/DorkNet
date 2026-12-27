@@ -17,8 +17,9 @@ namespace DorkNet.Server.Controllers.Cdn;
 ///
 /// <c>?original=1</c> is the PC mod asking for its mpv player, which opens any
 /// format: it gets the file as it is on the Plex server. Same link, same
-/// title, so it opens nothing the plain address doesn't. Subtitle files are
-/// below the link, at <c>/subtitles/{id}</c>.
+/// title, so it opens nothing the plain address doesn't. When the room picked
+/// a quality, the link says so and everyone gets that conversion. Subtitle
+/// files are below the link, at <c>/subtitles/{id}</c>.
 /// </summary>
 [ApiController]
 [AllowAnonymous]
@@ -31,7 +32,7 @@ public sealed class PlexVideoController(
     [HttpHead("/video/plex/{link}")]
     public async Task Get(string link, CancellationToken ct)
     {
-        if (Title(link) is not long ratingKey)
+        if (Opens(link) is not var (ratingKey, kbps, _))
         {
             Response.StatusCode = StatusCodes.Status404NotFound;
             return;
@@ -45,13 +46,13 @@ public sealed class PlexVideoController(
                 Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
             }
-            var original = Request.Query["original"] == "1" ? plex.OriginalMedia(item) : null;
+            var original = kbps == 0 && Request.Query["original"] == "1" ? plex.OriginalMedia(item) : null;
             Response.ContentType = original is null ? "video/mp4" : "application/octet-stream";
             Response.Headers.AcceptRanges = "bytes";
             // Never kept by a proxy: the link is private and films are large.
             Response.Headers.CacheControl = "private, no-store";
-            if ((original ?? plex.DirectMedia(item)) is { } media) await PassThroughAsync(media, ct);
-            else await ConvertAsync(ratingKey, ct);
+            if (kbps == 0 && (original ?? plex.DirectMedia(item)) is { } media) await PassThroughAsync(media, ct);
+            else await ConvertAsync(ratingKey, kbps, ct);
         }
         catch (Exception ex) when (ex is PlexUnavailableException or PlexBusyException)
         {
@@ -77,7 +78,7 @@ public sealed class PlexVideoController(
     [HttpGet("/video/plex/{link}/subtitles/{id:long}")]
     public async Task<IActionResult> Subtitles(string link, long id, CancellationToken ct)
     {
-        if (Title(link) is not long ratingKey) return NotFound();
+        if (Opens(link) is not var (ratingKey, _, _)) return NotFound();
         try
         {
             if (await plex.GetItemAsync(ratingKey, ct) is not { } item
@@ -90,13 +91,13 @@ public sealed class PlexVideoController(
     }
 
     /// <summary>What a link opens on this host, or null.</summary>
-    private long? Title(string link)
+    private PlexLink? Opens(string link)
     {
         var host = Request.Host.Host;
         return plex.IsConfigured
                && (DomainConfig.MatchesSubdomain(host, "cdn") || DomainConfig.MatchesSubdomain(host, "storage")
                    || DomainConfig.MatchesSubdomain(host, "data"))
-            ? links.Read("plex/" + link) : null;
+            ? links.Open("plex/" + link) : null;
     }
 
     private async Task PassThroughAsync(PlexMedia media, CancellationToken ct)
@@ -114,9 +115,9 @@ public sealed class PlexVideoController(
         await body.CopyToAsync(Response.Body, CopyBuffer, ct);
     }
 
-    private async Task ConvertAsync(long ratingKey, CancellationToken ct)
+    private async Task ConvertAsync(long ratingKey, int kbps, CancellationToken ct)
     {
-        var conversion = await conversions.GetAsync(ratingKey, ct);
+        var conversion = await conversions.GetAsync(ratingKey, kbps, ct);
         var (from, to) = (0L, conversion.Length);
         // One plain range, the only kind video players send; else the whole file.
         if (Request.GetTypedHeaders().Range is { Ranges.Count: 1 } range && range.Unit == "bytes")

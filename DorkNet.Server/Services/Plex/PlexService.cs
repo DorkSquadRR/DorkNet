@@ -99,10 +99,21 @@ public sealed class PlexService : IDisposable
         item.IsVideo && (DirectMedia(item) is not null
                          || MaxConversions > 0 && item.Media.Count > 0 && item.Duration is not null);
 
+    /// <summary>What a room may have a title converted to.</summary>
+    public IReadOnlyList<PlexQuality> Qualities(PlexItem item) =>
+        MaxConversions > 0 && item.Duration is not null && Best(item) is { } best ? PlexQuality.Below(best, MaxHeight, MaxBitrate) : [];
+
+    /// <summary>What a title is when nobody picks a quality.</summary>
+    public string OriginalQuality(PlexItem item) => Best(item) is { Height: > 0, Bitrate: > 0 } best
+        ? $"Original ({best.Height}p, {PlexQuality.Mbps(best.Bitrate)})" : "Original";
+
+    private PlexMedia? Best(PlexItem item) =>
+        OriginalMedia(item) ?? item.Media.OrderByDescending(m => m.Height).ThenByDescending(m => m.Bitrate).FirstOrDefault();
+
     /// <summary>The tracks viewers can switch between. Those inside the file
     /// only reach a viewer who gets the original.</summary>
-    public IReadOnlyList<PlexStream> Tracks(PlexItem item) =>
-        OriginalMedia(item) is { } original ? original.Streams
+    public IReadOnlyList<PlexStream> Tracks(PlexItem item, bool converted = false) =>
+        !converted && OriginalMedia(item) is { } original ? original.Streams
             : item.Media.SelectMany(m => m.Streams).Where(s => s.Key is not null).DistinctBy(s => s.Id).ToList();
 
     /// <summary>The movie and TV libraries players may browse.</summary>

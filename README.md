@@ -245,9 +245,13 @@ and for every room owner; browsing needs the same permission as the Plex button.
 **Now playing**, the page's first tab, has all the controls: a seek bar, start
 over, ±30 seconds, play, pause and stop. For Plex titles it also has
 
-- **Subtitles** and **Sound**: the tracks of the title, picked for the whole
-  room. They need mpv (below); players without it hear the usual track and see
-  no subtitles.
+- **Subtitles** and **Sound**: drop-downs with the title's tracks, picked for
+  the whole room. They need mpv (below); players without it hear the usual
+  track and see no subtitles.
+- **Quality**: the original, or a smaller version that Plex converts, for slow
+  connections. It changes for the whole room and goes on at the same place.
+  Conversions carry only the usual sound track, and only subtitles that Plex
+  has as separate files.
 - **In this room**: whether each player is in sync, how far behind or ahead
   they are, or still loading. Players without the PC mod show as unknown.
   **Sync everyone** pauses until all of them are at the same picture.
@@ -256,6 +260,10 @@ over, ±30 seconds, play, pause and stop. For Plex titles it also has
 first picture until every player with the mod has loaded the beginning, at
 least 10 seconds when someone doesn't have it, and never longer than 30.
 **Start now** skips the wait.
+
+**Stats for nerds**, also in Now playing, writes over the picture how the video
+plays: formats, bitrates, decoder, dropped frames, how much is loaded and how
+far off the room it is. Only you see it, and only with mpv.
 
 The mod side is on by default, and the library shows only once the server says
 the player may use it. In `dorknet-clientmod.json`, `"PlexPanel": false` turns

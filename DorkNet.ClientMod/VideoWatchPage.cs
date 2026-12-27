@@ -35,7 +35,7 @@ internal static class VideoWatchPage
     private const string ChipPrefab = "9939ffe48d9620343bb1e3c7d945a439"; // (ButtonChip)
     private static readonly Guid RouteId = new("6d3f0c52-8a41-4b7e-9c1d-52e7a90b3f16");
     private const string ViewKey = "DorkNetVideos";
-    private const string SliderPrefab = "7344ba9ddca7645458d4e814b573dcd4"; // (RoomSettingsSubroomSettings), which has one
+    private const string InputsPrefab = "7344ba9ddca7645458d4e814b573dcd4"; // (RoomSettingsSubroomSettings): a slider and a drop-down field
     private const string Controls = "controls", Recent = "recent", Section = "section:", Entry = "item:";
 
     private const float ScanSeconds = 1.5f, TypingSeconds = 0.4f, RetrySeconds = 5f, KeepSeconds = 300f;
@@ -591,6 +591,13 @@ internal static class VideoWatchPage
             {
                 _remote.Update(now);
                 Height(_remote.Height);
+                if (_remote.Reveal is var (from, to))
+                {
+                    // All of an opened list, or as much as fits below its field.
+                    _remote.Reveal = null;
+                    var at = _ui.PositionOf(_content).Y;
+                    _ui.MoveTo(_content, new(0, Math.Max(at, Math.Min(from - 20, to + 50 - _ui.SizeOf(_view).Height))));
+                }
             }
             var heading = _listing?.Heading ?? (remote ? "Now playing" : "Videos");
             if (heading != _heading) _ui.Text(_title, _heading = heading);
@@ -645,8 +652,8 @@ internal static class VideoWatchPage
         {
             if (_bar is not null) return true;
             // All of them, so they load together.
-            var (card, chip, slider) = (_ui.Prefab(CardPrefab), _ui.Prefab(ChipPrefab), _ui.Prefab(SliderPrefab));
-            if (card is null || chip is null || slider is null) return false;
+            var (card, chip, inputs) = (_ui.Prefab(CardPrefab), _ui.Prefab(ChipPrefab), _ui.Prefab(InputsPrefab));
+            if (card is null || chip is null || inputs is null) return false;
 
             _card = _ui.Copy(card, _body, "[Card] to copy", null, "Hideable", "Highlight");
             _ui.Show(_ui.Find(_card, "[Icon] Secondary"), false);
@@ -692,7 +699,8 @@ internal static class VideoWatchPage
 
             _ui.Show(_film, false);
 
-            _remote = new Remote(_ui, _content, _filmFacts, _ui.Find(card, "Image"), chip, _chip, _ui.Find(slider, "[SliderBase_Continuous]"));
+            _remote = new Remote(_ui, _content, _filmFacts, _ui.Find(card, "Image"), chip, _chip, _ui.Find(inputs, "[SliderBase_Continuous]"),
+                _ui.Find(inputs, "[DropDown]/Container - Put Input Here"));
             _bar = new Bar(_ui, _ui.Find(_root, "[PageBar]"), _body, chip, () => Go(_ui, Contents, Controls));
             Mod.Log.Msg("[watch] video page ready");
             return true;
@@ -951,22 +959,27 @@ internal static class VideoWatchPage
         private const float Side = 90, Width = PageWidth - 2 * Side, Gap = 20;
         private const float Top = 44, PictureHeight = 351, PictureGap = 56, Below = Top + PictureHeight + 56;
         private const float ChipHeight = 70, MainHeight = 90, MainWidth = 270;
-        private const float TracksWidth = 1020, PeopleWidth = Width - TracksWidth - 90, StateWidth = 330, RowHeight = 54;
+        private const float TracksWidth = 1020, NameWidth = 200, FieldHeight = 84, FieldGap = 18;
+        private const float PeopleWidth = Width - TracksWidth - 90, StateWidth = 330, RowHeight = 54;
         private const float InStep = 1; // seconds off that nobody notices across a room
         private const float AskSeconds = 2, RetryViewSeconds = 10;
 
         public readonly object Node;
         public bool Shown;
 
+        public (float From, float To)? Reveal; // a part of it to scroll to
+
         /// <summary>How much of the page it takes.</summary>
-        public float Height => Below + Math.Max(_ui.SizeOf(_tracks).Height, _ui.SizeOf(_people).Height) + 50;
+        public float Height => Below + Math.Max(_menusHeight, _ui.SizeOf(_people).Height) + 50;
 
         private readonly WatchUi _ui;
         private readonly object _word, _picture, _panel, _title, _facts, _at, _length, _slider, _play, _stop, _screen;
         private readonly object[] _transport, _jumps;
         private readonly Frame _frame;
-        private readonly object _tracks, _people, _peopleFacts, _sync, _rows;
-        private readonly Choices _subtitles, _sounds;
+        private readonly object _menuArea, _stats, _people, _peopleFacts, _sync, _rows;
+        private readonly Menu _subtitles, _sounds, _quality;
+        private readonly Menu[] _menus;
+        private float _menusHeight;
         private readonly List<(object Name, object State)> _rowNodes = new();
         private Film? _film; // what's on, when the library knows it
         private float _pictureWidth = -1;
@@ -980,7 +993,7 @@ internal static class VideoWatchPage
         private float _askAt;
         private bool _asking;
 
-        public Remote(WatchUi ui, object parent, object word, object picture, object chip, object toggle, object slider)
+        public Remote(WatchUi ui, object parent, object word, object picture, object chip, object toggle, object slider, object dropDown)
         {
             (_ui, _word) = (ui, word);
             Node = ui.NewNode(parent, "Now playing");
@@ -1035,12 +1048,13 @@ internal static class VideoWatchPage
             _screen = Quiet(_panel, "Screen", () => { NextPlayer(); _next = 0; });
             ui.Place(_screen, new(1, 1), new(1, 1), new(1, 1), new(0), new(280, ChipHeight));
 
-            _tracks = ui.NewNode(Node, "Tracks");
-            ui.Place(_tracks, new(0, 1), new(0, 1), new(0, 1), new(Side, -Below), new(TracksWidth, 0));
-            ui.Column(_tracks, 36);
-            ui.Fit(_tracks, width: false);
-            _subtitles = new Choices(this, toggle, "Subtitles", "subtitles", "Off");
-            _sounds = new Choices(this, toggle, "Sound", "sound", "Usual track");
+            _menuArea = ui.NewNode(Node, "Choices");
+            ui.Place(_menuArea, new(0, 1), new(0, 1), new(0, 1), new(Side, -Below), new(TracksWidth, 0));
+            _stats = Quiet(_menuArea, "Stats for nerds", () => { MpvScreens.ShowStats = !MpvScreens.ShowStats; _next = 0; });
+            _subtitles = new Menu(this, dropDown, "Subtitles", id => Choose("subtitles", id));
+            _sounds = new Menu(this, dropDown, "Sound", id => Choose("sound", id));
+            _quality = new Menu(this, dropDown, "Quality", id => Convert((int)(id ?? 0)));
+            _menus = new[] { _subtitles, _sounds, _quality };
 
             _people = ui.NewNode(Node, "People");
             ui.Place(_people, new(1, 1), new(1, 1), new(1, 1), new(-Side, -Below), new(PeopleWidth, 0));
@@ -1099,8 +1113,7 @@ internal static class VideoWatchPage
             {
                 // Another video: nothing about the last one holds.
                 (_roomFor, _askAt, _film) = (url, 0, null);
-                _subtitles.Forget();
-                _sounds.Forget();
+                foreach (var menu in _menus) menu.Forget();
                 _ui.Show(_people, false);
             }
             Head(now, url);
@@ -1112,6 +1125,10 @@ internal static class VideoWatchPage
             _ui.Usable(_sync, state == 2 && progress is not null);
             _ui.Show(_screen, Players.Count > 1);
             if (Players.Count > 1) _ui.Text(_screen, $"Screen {PlayerNumber} of {Players.Count}");
+            var stats = MpvScreens.StateOf(player) is not null;
+            _ui.Show(_stats, stats);
+            if (stats) _ui.Selected(_stats, MpvScreens.ShowStats);
+            Arrange(stats);
             if (now >= _askAt && !_asking && url.StartsWith("plex/", StringComparison.Ordinal)) AskRoom(now, url);
         }
 
@@ -1190,8 +1207,13 @@ internal static class VideoWatchPage
                 // Not our room after all, or a server without this.
                 _askAt = PlexPanel.Now(_ui) + (answer is null ? RetryViewSeconds : AskSeconds);
                 if (url != _roomFor || answer is not { } json) return;
-                _subtitles.Set(json.GetProperty("Subtitles"), json.GetProperty("Subtitle"), least: 1);
-                _sounds.Set(json.GetProperty("Sounds"), json.GetProperty("Sound"), least: 2);
+                static long? Picked(JsonElement id) => id.ValueKind == JsonValueKind.Number ? id.GetInt64() : null;
+                static IEnumerable<(string, long?)> Tracks(JsonElement tracks, string none) =>
+                    tracks.EnumerateArray().Select(t => (Words(t, "Title"), (long?)t.GetProperty("Id").GetInt64())).Prepend((none, null));
+                _subtitles.Set(Tracks(json.GetProperty("Subtitles"), "Off"), Picked(json.GetProperty("Subtitle")), least: 2);
+                _sounds.Set(Tracks(json.GetProperty("Sounds"), "Usual track"), Picked(json.GetProperty("Sound")), least: 3);
+                _quality.Set(json.GetProperty("Qualities").EnumerateArray().Select(q => (Words(q, "Title"), (long?)q.GetProperty("Kbps").GetInt64())),
+                    json.GetProperty("Quality").GetInt64(), least: 2);
                 People(json.GetProperty("Players"), json.GetProperty("Subtitle").ValueKind == JsonValueKind.Number);
             });
         }
@@ -1244,92 +1266,208 @@ internal static class VideoWatchPage
             };
         }
 
-        /// <summary>One of several tracks, for the whole room.</summary>
-        private sealed class Choices
+        // ── Choices for the room ──
+
+        private void Choose(string kind, long? id) =>
+            Ask(_ui, "room/choose", JsonSerializer.Serialize(new { VideoUrl = _roomFor, Kind = kind, Track = id }), answer =>
+            {
+                if (answer is null) Say(_ui, "The server didn't take that. Try again.");
+                Answered();
+                VideoRoom.AskSoon();
+            });
+
+        /// <summary>What the server says now is after our pick.</summary>
+        private void Answered()
         {
-            private const int Columns = 3;
+            _askAt = 0;
+            foreach (var menu in _menus) menu.KeepUntil = 0;
+        }
+
+        /// <summary>The same place in another quality, for everyone.</summary>
+        private void Convert(int kbps)
+        {
+            var (player, url) = (_player, _roomFor);
+            Ask(_ui, "room/quality", JsonSerializer.Serialize(new { VideoUrl = url, Kbps = kbps }), answer =>
+            {
+                Answered();
+                if (player is null || _ui.IsNull(player) || PlexPanel.VideoUrl(_ui, player) != url) return;
+                if (answer is not { } json || json.GetProperty("Url").GetString() is not { Length: > 0 } next)
+                {
+                    Say(_ui, "Plex can't convert this video right now.");
+                    return;
+                }
+                if (next == url) return;
+                Titles[next] = Titles.GetValueOrDefault(url);
+                PlexPanel.Replace(_ui, player, next);
+                (_verifyUrl, _verifyAt) = (next, PlexPanel.Now(_ui) + 2);
+            });
+        }
+
+        /// <summary>The fields below each other, and an open list over what
+        /// comes after its field.</summary>
+        private void Arrange(bool stats)
+        {
+            var (y, end) = (0f, 0f);
+            foreach (var menu in _menus)
+            {
+                if (!menu.Shown) continue;
+                var to = menu.Place(y);
+                if (menu.JustOpened)
+                {
+                    menu.JustOpened = false;
+                    Reveal = (Below + y, Below + to);
+                }
+                end = Math.Max(end, to);
+                y += FieldHeight + FieldGap;
+            }
+            if (stats)
+            {
+                _ui.Place(_stats, new(0, 1), new(0, 1), new(0, 1), new(NameWidth, -y), new(330, ChipHeight));
+                y += ChipHeight;
+            }
+            _menusHeight = Math.Max(y, end);
+        }
+
+        /// <summary>A drop-down: the game's field, and below it while open a
+        /// list made of the same parts.</summary>
+        private sealed class Menu
+        {
+            private const float OptionHeight = 80, Edge = 14;
             private readonly Remote _of;
             private readonly WatchUi _ui;
-            private readonly object _node, _grid, _toggle;
-            private readonly string _kind, _none;
-            private readonly List<(object Node, long? Id)> _chips = new();
-            private string _tracks = "";
+            private readonly object _name, _field, _list;
+            private readonly Action<long?> _pick;
+            private readonly List<object> _rows = new();
+            private List<(string Text, long? Id)> _options = new();
             private long? _picked;
-            private float _keepUntil;
+            private bool _open;
 
-            public Choices(Remote of, object toggle, string title, string kind, string none)
+            public bool Shown { get; private set; }
+            public bool JustOpened;
+            public float KeepUntil; // our pick shows until then, whatever an older answer says
+
+            public Menu(Remote of, object dropDown, string name, Action<long?> pick)
             {
-                (_of, _ui, _toggle, _kind, _none) = (of, of._ui, toggle, kind, none);
-                _node = _ui.NewNode(of._tracks, title);
-                _ui.Column(_node, 14);
-                _ui.Text(of.Word(_node, "Title", WatchUi.Size.M), title);
-                _grid = _ui.NewNode(_node, "Tracks");
-                _ui.Show(_node, false);
+                (_of, _ui, _pick) = (of, of._ui, pick);
+                _name = of.Word(of._menuArea, name, WatchUi.Size.S);
+                _ui.Text(_name, name);
+                _ui.Show(_name, false);
+                _field = _ui.Copy(_ui.Find(dropDown, "MultiGraphicButton"), of._menuArea, "[DropDown] " + name);
+                var bright = _ui.Children(_field).Last(c => _ui.Name(c) == "[ButtonBorder]");
+                _ui.Rename(bright, "[ButtonBorder] Selected");
+                _ui.Show(bright, false);
+                _ui.TextFit(_field, wrap: false);
+                _ui.Click(_field, Safe(() => Open(!_open)));
+
+                // Its own column would squeeze the options, so they lie on it.
+                _list = _ui.NewNode(of._menuArea, "[DropDown] List");
+                var surface = _ui.Copy(dropDown, _list, "Surface");
+                foreach (var old in _ui.Children(surface).ToList())
+                {
+                    _ui.Show(old, false);
+                    _ui.Remove(old);
+                }
+                _ui.Fill(surface);
+                _ui.Show(surface, true);
+                var edge = _ui.Duplicate(_ui.Find(_field, "[ButtonBorder]"), _list);
+                _ui.Fill(edge);
+                _ui.Show(edge, true);
+                _ui.Show(_list, false);
             }
 
             public void Forget()
             {
-                _keepUntil = 0;
-                _ui.Show(_node, false);
+                KeepUntil = 0;
+                Open(false);
+                Show(false);
             }
 
-            /// <summary>Shown when there are at least that many tracks.</summary>
-            public void Set(JsonElement tracks, JsonElement picked, int least)
+            /// <summary>Shown when there are at least that many options.</summary>
+            public void Set(IEnumerable<(string Text, long? Id)> options, long? picked, int least)
             {
-                var count = tracks.GetArrayLength();
-                _ui.Show(_node, count >= least);
-                if (count < least) return;
-                var fresh = tracks.GetRawText() != _tracks;
-                if (fresh)
+                var now = options.ToList();
+                Show(now.Count >= least);
+                if (!Shown)
                 {
-                    _tracks = tracks.GetRawText();
-                    foreach (var (node, _) in _chips) _ui.Remove(node);
-                    _chips.Clear();
-                    Add(_none, null);
-                    foreach (var t in tracks.EnumerateArray()) Add(Words(t, "Title"), t.GetProperty("Id").GetInt64());
-                    _ui.Wants(_grid, height: (_chips.Count + Columns - 1) / Columns * (ChipHeight + 16) - 16, stretchX: 1);
+                    Open(false);
+                    return;
                 }
-                // An answer from before the last press would undo it on screen.
-                if (!fresh && PlexPanel.Now(_ui) < _keepUntil) return;
-                Mark(picked.ValueKind == JsonValueKind.Number ? picked.GetInt64() : null);
+                var same = now.SequenceEqual(_options);
+                // An answer from before the last pick would undo it on screen.
+                if (same && PlexPanel.Now(_ui) < KeepUntil) return;
+                if (!same) Open(false);
+                (_options, _picked) = (now, picked);
+                Mark();
             }
 
-            private void Add(string text, long? id)
+            /// <summary>Puts the field there; answers where it all ends.</summary>
+            public float Place(float y)
             {
-                const float width = (TracksWidth - (Columns - 1) * Gap) / Columns;
-                var made = _ui.Duplicate(_toggle, _grid);
-                var place = _chips.Count;
-                _ui.Rename(made, "[ToggleChip] Track");
-                _ui.Text(made, text);
-                _ui.TextFit(made, wrap: false);
-                _ui.Place(made, new(0, 1), new(0, 1), new(0, 1),
-                    new(place % Columns * (width + Gap), -(place / Columns) * (ChipHeight + 16)), new(width, ChipHeight));
-                _ui.Click(made, Safe(() => Pick(id)));
-                _ui.Show(made, true);
-                _chips.Add((made, id));
+                const float width = TracksWidth - NameWidth;
+                _ui.Place(_name, new(0, 1), new(0, 1), new(0, 1), new(0, -y - 20), new(NameWidth - Gap, 50));
+                _ui.Place(_field, new(0, 1), new(0, 1), new(0, 1), new(NameWidth, -y), new(width, FieldHeight));
+                if (!_open) return y + FieldHeight;
+                var height = _options.Count * OptionHeight + 2 * Edge;
+                _ui.Place(_list, new(0, 1), new(0, 1), new(0, 1), new(NameWidth, -y - FieldHeight - 6), new(width, height));
+                Mark();
+                return y + FieldHeight + 6 + height;
             }
 
-            private void Mark(long? id)
+            private void Show(bool show)
             {
-                _picked = id;
-                foreach (var (node, at) in _chips) _ui.Selected(node, at == id);
+                Shown = show;
+                _ui.Show(_name, show);
+                _ui.Show(_field, show);
             }
 
-            private void Pick(long? id)
+            private void Open(bool open)
             {
-                var before = _picked;
-                Mark(id);
-                _keepUntil = PlexPanel.Now(_ui) + 5;
-                Ask(_ui, "room/choose", JsonSerializer.Serialize(new { VideoUrl = _of._roomFor, Kind = _kind, Track = id }), answer =>
+                if (_open == open) return;
+                _open = open;
+                if (open)
                 {
-                    _keepUntil = 0;
-                    if (answer is null)
+                    JustOpened = true;
+                    _ui.Show(_list, true); // first: a new option resets its borders
+                    foreach (var other in _of._menus)
+                        if (other != this) other.Open(false);
+                    for (var i = _rows.Count; i < _options.Count; i++)
                     {
-                        Mark(before);
-                        Say(_ui, "The server didn't take that. Try again.");
+                        var (row, at) = (_ui.Duplicate(_field, _list), i);
+                        _ui.Rename(row, "[Option]");
+                        _ui.Show(_ui.Find(row, "[Icon]"), false);
+                        _ui.Show(_ui.Find(row, "[ButtonBorder]"), false);
+                        _ui.Place(row, new(0, 1), new(1, 1), new(0.5f, 1), new(0, -Edge - i * OptionHeight), new(-2 * Edge, OptionHeight - 4));
+                        _ui.Click(row, Safe(() => Pick(at)));
+                        _rows.Add(row);
                     }
-                    VideoRoom.AskSoon();
-                });
+                    for (var i = 0; i < _rows.Count; i++)
+                    {
+                        _ui.Show(_rows[i], i < _options.Count);
+                        if (i < _options.Count) _ui.Text(_rows[i], _options[i].Text);
+                    }
+                    Mark();
+                    _ui.ToFront(_list);
+                }
+                else _ui.Show(_list, false);
+                _of._next = 0;
+            }
+
+            private void Mark()
+            {
+                var at = _options.FindIndex(o => o.Id == _picked);
+                _ui.Text(_field, at < 0 ? _options[0].Text : _options[at].Text);
+                for (var i = 0; i < Math.Min(_rows.Count, _options.Count); i++)
+                    _ui.Show(_ui.Find(_rows[i], "[ButtonBorder] Selected"), i == at);
+            }
+
+            private void Pick(int at)
+            {
+                Open(false);
+                if (at >= _options.Count || _options[at].Id == _picked) return;
+                _picked = _options[at].Id;
+                KeepUntil = PlexPanel.Now(_ui) + 5;
+                Mark();
+                _pick(_picked);
             }
         }
     }

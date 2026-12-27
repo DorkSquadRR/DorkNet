@@ -36,6 +36,7 @@ public sealed class PlexConversion
 
     private readonly PlexService _plex;
     private readonly long _ratingKey;
+    private readonly int _kbps;
     private readonly ILogger _log;
     private readonly SemaphoreSlim _encoder = new(1);
     private readonly Lock _lock = new();
@@ -56,16 +57,16 @@ public sealed class PlexConversion
     private byte[] _header = [];
     private byte[] _index = [];
 
-    private PlexConversion(PlexService plex, long ratingKey, ILogger log) => (_plex, _ratingKey, _log) = (plex, ratingKey, log);
+    private PlexConversion(PlexService plex, long ratingKey, int kbps, ILogger log) => (_plex, _ratingKey, _kbps, _log) = (plex, ratingKey, kbps, log);
 
     public long Length { get; private set; }
     public TimeSpan IdleFor => TimeSpan.FromMilliseconds(Environment.TickCount64 - Volatile.Read(ref _lastUsed));
     private int FragmentSize => _capacity + Filler;
     private long PartsEnd => _header.Length + (long)FragmentSize * _segments.Count;
 
-    public static async Task<PlexConversion> StartAsync(PlexService plex, long ratingKey, ILogger log, CancellationToken ct)
+    public static async Task<PlexConversion> StartAsync(PlexService plex, long ratingKey, int kbps, ILogger log, CancellationToken ct)
     {
-        var conversion = new PlexConversion(plex, ratingKey, log);
+        var conversion = new PlexConversion(plex, ratingKey, kbps, log);
         try
         {
             await conversion.PrepareAsync(ct);
@@ -80,7 +81,7 @@ public sealed class PlexConversion
 
     private async Task PrepareAsync(CancellationToken ct)
     {
-        _session = await PlexHlsSession.StartAsync(_plex, _ratingKey, ct);
+        _session = await PlexHlsSession.StartAsync(_plex, _ratingKey, _kbps, ct);
         var durations = _session.Durations;
         _segmentCount = durations.Count;
         var start = TimeSpan.Zero;
@@ -97,7 +98,7 @@ public sealed class PlexConversion
 
         // The encoder keeps to the bitrate over a buffer of about two seconds,
         // so a part can exceed its share by that much; sound comes on top.
-        var kilobits = _durations.Max(d => d.TotalSeconds) * (_plex.ConvertBitrate + 320) + 2.0 * _plex.ConvertBitrate;
+        var kilobits = _durations.Max(d => d.TotalSeconds) * (_kbps + 320) + 2.0 * _kbps;
         _capacity = (int)(kilobits * 1000 / 8 * 1.05);
 
         var streams = await DemuxAsync(0, ct);
@@ -237,7 +238,7 @@ public sealed class PlexConversion
 
     private async Task<PlexHlsSession> RestartAsync(CancellationToken ct)
     {
-        var session = await PlexHlsSession.StartAsync(_plex, _ratingKey, ct);
+        var session = await PlexHlsSession.StartAsync(_plex, _ratingKey, _kbps, ct);
         if (session.Durations.Count != _segmentCount)
             throw new PlexUnavailableException("The title changed on the Plex server.");
         return session;

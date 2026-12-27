@@ -54,6 +54,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
 
     // What was last asked for, so repeating it costs nothing.
     private bool _paused = true, _looping;
+    private string? _overlay;
     private double _volume = -1, _seekTarget;
     private long _seekStarted;
 
@@ -97,6 +98,8 @@ internal sealed unsafe class MpvPlayer : IDisposable
                          ("sid", "no"),
                          ("access-references", "no"), ("load-unsafe-playlists", "no"), ("audio-display", "no"),
                          ("terminal", "no"), ("osc", "no"), ("osd-level", "0"),
+                         ("osd-font-size", "26"), ("osd-border-style", "opaque-box"), ("osd-back-color", "#B0000000"),
+                         ("osd-border-color", "#B0000000"),
                          ("input-default-bindings", "no"), ("input-media-keys", "no"),
                          ("audio-client-name", "Rec Room video"), ("tls-verify", verifyTls ? "yes" : "no"),
                          ("cache", "yes"), ("demuxer-max-bytes", "128MiB"), ("demuxer-max-back-bytes", "32MiB"),
@@ -200,6 +203,19 @@ internal sealed unsafe class MpvPlayer : IDisposable
         _seekStarted = Environment.TickCount64;
         _seeking = true;
         Command(SeekReply, "seek", FormattableString.Invariant($"{_seekTarget:0.000}"), "absolute+exact");
+    }
+
+    /// <summary>Seconds loaded beyond what's shown.</summary>
+    public double Ahead => Volatile.Read(ref _ahead);
+
+    /// <summary>Text in the corner of the picture, or null for none. mpv
+    /// fills in its own properties, written "${name}", and keeps them current.</summary>
+    public void Overlay(string? text)
+    {
+        if (text == _overlay) return;
+        if (text is not null) Command(0, "set", "osd-msg1", text);
+        if (text is null != _overlay is null) Command(0, "set", "osd-level", text is null ? "0" : "1");
+        _overlay = text;
     }
 
     public void SubtitlesOff() => Command(0, "set", "sid", "no");

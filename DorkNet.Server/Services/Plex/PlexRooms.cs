@@ -40,11 +40,13 @@ public sealed class PlexRooms(PlayerPresenceService presence, ILogger<PlexRooms>
     public (string Instance, long RoomId)? Where(long playerId) =>
         presence.GetRoom(playerId) is { } room ? (PlayerPresenceService.InstanceKey(room), room.RoomId) : null;
 
-    public PlexChoice Choice(string instance, long title) =>
-        Get<PlexChoice>(ChoiceKey(instance, title)) ?? new PlexChoice(null, null);
+    /// <summary>The tracks an instance picked, for a title in one quality:
+    /// a converted title has other tracks than the file.</summary>
+    public PlexChoice Choice(string instance, PlexLink link) =>
+        Get<PlexChoice>(ChoiceKey(instance, link)) ?? new PlexChoice(null, null);
 
-    public void Choose(string instance, long title, PlexChoice choice) =>
-        Put(ChoiceKey(instance, title), choice, PlexLinks.Lifetime);
+    public void Choose(string instance, PlexLink link, PlexChoice choice) =>
+        Put(ChoiceKey(instance, link), choice, PlexLinks.Lifetime);
 
     public void Heard(long playerId, string instance, IReadOnlyList<PlexViewing> screens) =>
         Put(ReportKey(playerId), new Report(instance, screens), ReportLifetime);
@@ -61,7 +63,7 @@ public sealed class PlexRooms(PlayerPresenceService presence, ILogger<PlexRooms>
 
     public void Dispose() => _local.Dispose();
 
-    private static string ChoiceKey(string instance, long title) => $"plex-choice:{title}:{instance}";
+    private static string ChoiceKey(string instance, PlexLink link) => $"plex-choice:{link.Title}:{link.Kbps}:{instance}";
     private static string ReportKey(long playerId) => $"plex-viewer:{playerId}";
 
     private void Put<T>(string key, T value, TimeSpan lifetime)

@@ -14,6 +14,23 @@ public sealed record PlexPage(IReadOnlyList<PlexItem> Items, int Total);
 /// <param name="Key">Where Plex serves it, when it's a file of its own.</param>
 public sealed record PlexStream(long Id, bool IsSubtitles, int? Index, string Title, string? Key);
 
+/// <summary>A quality Plex can convert to, as its own apps offer them.</summary>
+public sealed record PlexQuality(int Kbps, string Title)
+{
+    private static readonly int[] Steps = [20000, 12000, 8000, 4000, 3000, 1500];
+
+    /// <summary>The picture height that suits a bitrate.</summary>
+    public static int HeightAt(int kbps) => kbps >= 8000 ? 1080 : kbps >= 2500 ? 720 : 480;
+
+    /// <summary>What makes a file smaller, within the server's limits. Wide
+    /// films have fewer lines than their format's name says.</summary>
+    public static IReadOnlyList<PlexQuality> Below(PlexMedia source, int maxHeight, int maxBitrate) =>
+        Steps.Where(k => k < source.Bitrate && k <= maxBitrate && HeightAt(k) <= maxHeight && source.Height >= HeightAt(k) * 0.74)
+            .Select(k => new PlexQuality(k, $"{HeightAt(k)}p, {Mbps(k)}")).ToList();
+
+    public static string Mbps(long kbps) => string.Create(CultureInfo.InvariantCulture, $"{kbps / 1000.0:0.#} Mbps");
+}
+
 /// <summary>One version of a film or episode (Plex calls these "Media").</summary>
 public sealed record PlexMedia(
     string Container, string VideoCodec, string AudioCodec, string VideoProfile,

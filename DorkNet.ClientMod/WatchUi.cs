@@ -426,6 +426,9 @@ internal sealed class WatchUi : PlexPanel.Bindings
     /// <summary>Puts a node in front of another in the same row.</summary>
     public void PlaceBefore(object node, object other) => _setIndex.Invoke(node, new[] { _index.Invoke(other, null) });
 
+    /// <summary>Draws a node over the others next to it.</summary>
+    public void ToFront(object node) => _setIndex.Invoke(node, new object[] { (int)_childCount.Invoke(Parent(node), null)! - 1 });
+
     /// <summary>One of the game's prefabs, to copy from. Null while it loads.</summary>
     public object? Prefab(string guid)
     {
@@ -540,7 +543,16 @@ internal sealed class WatchUi : PlexPanel.Bindings
     public void WideChip(object chip, float width, float height)
     {
         Wants(chip, width, height, stretchX: 0, stretchY: 0);
-        Wants(Find(chip, "Background"), stretchX: 1, stretchY: 1);
+        var inside = Find(chip, "Background");
+        Wants(inside, stretchX: 1, stretchY: 1);
+        Middle(inside);
+    }
+
+    /// <summary>What a row or column holds goes to its middle.</summary>
+    private void Middle(object node)
+    {
+        const int middleCenter = 4;
+        _alignment.Invoke(Part(node, _groupType), new[] { Value(_alignment, middleCenter) });
     }
 
     public void Click(object node, Action done)

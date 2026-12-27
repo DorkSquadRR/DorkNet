@@ -306,7 +306,7 @@ public sealed class PlexTests
 
         // Dropped by Plex without us knowing.
         fake.DropSessions();
-        var other = await PlexConversion.StartAsync(plex, ConvertedMovie, NullLogger.Instance, default);
+        var other = await PlexConversion.StartAsync(plex, ConvertedMovie, plex.ConvertBitrate, NullLogger.Instance, default);
         fake.DropSessions();
         again = new MemoryStream();
         await other.CopyToAsync(again, 0, other.Length, default);
@@ -611,6 +611,76 @@ public sealed class PlexTests
         Assert.Empty((await Report(guest.Client, "dancing", 0, 0)).GetProperty("Screens").EnumerateArray());
     }
 
+    [Fact]
+    public async Task The_owner_picks_a_quality_for_everyone()
+    {
+        using var fake = new FakePlex();
+        using var factory = new DorkNetServerFactory();
+        using var app = Host(factory, fake);
+        var links = app.Services.GetRequiredService<PlexLinks>();
+        const long title = ConvertedMovie + 1;
+        var original = links.Create(title);
+        async Task<(HttpClient Client, long Id)> Player()
+        {
+            var client = app.CreateClient();
+            var player = await GameClientSessionFactory.CreateAsync(client, factory.ApexDomain);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", player.AccessToken);
+            return (client, player.PlayerId);
+        }
+        var (owner, guest) = (await Player(), await Player());
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+            var room = new RoomEntity { Name = "Cinema", CreatorPlayerId = owner.Id };
+            db.Rooms.Add(room);
+            await db.SaveChangesAsync();
+            var presence = app.Services.GetRequiredService<PlayerPresenceService>();
+            foreach (var id in new[] { owner.Id, guest.Id })
+            {
+                presence.SetRoom(id, new RoomInstanceDto { RoomId = room.Id, RoomInstanceId = 7, PhotonRoomId = "here", IsPrivate = true });
+                presence.MarkActive(id);
+            }
+        }
+        Task<HttpResponseMessage> Send(HttpClient client, string path, object body) =>
+            client.PostAsJsonAsync($"http://api.{factory.ApexDomain}/api/plex/v1/room/{path}", body);
+        async Task<JsonElement> View(string url) =>
+            await (await Send(owner.Client, "view", new { VideoUrl = url })).Content.ReadFromJsonAsync<JsonElement>();
+
+        var view = await View(original);
+        Assert.Equal(0, view.GetProperty("Quality").GetInt32());
+        Assert.Equal(["Original (720p, 5 Mbps)", "720p, 4 Mbps", "720p, 3 Mbps", "480p, 1.5 Mbps"],
+            view.GetProperty("Qualities").EnumerateArray().Select(q => q.GetProperty("Title").GetString()));
+
+        // Only the owner, only what was offered, and only with a live link.
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(guest.Client, "quality", new { VideoUrl = original, Kbps = 3000 })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(owner.Client, "quality", new { VideoUrl = original, Kbps = 12000 })).StatusCode);
+        var expired = links.Create(new PlexLink(title, 0, DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeSeconds()));
+        Assert.Equal(HttpStatusCode.NotFound, (await Send(owner.Client, "quality", new { VideoUrl = expired, Kbps = 3000 })).StatusCode);
+
+        await Send(owner.Client, "choose", new { VideoUrl = original, Kind = "subtitles", Track = FakePlex.SubtitleFile });
+        var answer = await (await Send(owner.Client, "quality", new { VideoUrl = original, Kbps = 3000 })).Content.ReadFromJsonAsync<JsonElement>();
+        var smaller = answer.GetProperty("Url").GetString()!;
+        Assert.Equal(links.Open(original)!.Value with { Kbps = 3000 }, links.Open(smaller));
+        Assert.Null(links.Open(smaller.Replace("-3000-", "-4000-")));
+
+        // The tracks in the file are gone; the picked subtitle file stays on.
+        view = await View(smaller);
+        Assert.Equal((3000, FakePlex.SubtitleFile), (view.GetProperty("Quality").GetInt32(), view.GetProperty("Subtitle").GetInt64()));
+        Assert.Equal("Hebrew (SRT External)", Assert.Single(view.GetProperty("Subtitles").EnumerateArray()).GetProperty("Title").GetString());
+        Assert.Empty(view.GetProperty("Sounds").EnumerateArray());
+
+        // Everyone gets the conversion, also players who could open the original.
+        using var video = new HttpRequestMessage(HttpMethod.Get, $"http://cdn.{factory.ApexDomain}/video/{smaller}?original=1");
+        video.Headers.Range = new RangeHeaderValue(4, 7);
+        var piece = await app.CreateClient().SendAsync(video);
+        Assert.Equal("ftyp", await piece.Content.ReadAsStringAsync());
+        Assert.Contains(fake.Requests, r => r.Contains("start.m3u8") && r.Contains("maxVideoBitrate=3000") && r.Contains("videoResolution=1280x720"));
+
+        // And back.
+        answer = await (await Send(owner.Client, "quality", new { VideoUrl = smaller, Kbps = 0 })).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(original, answer.GetProperty("Url").GetString());
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────
 
     private static WebApplicationFactory<Program> Host(DorkNetServerFactory factory, FakePlex fake) => factory.WithWebHostBuilder(b =>
@@ -800,7 +870,7 @@ public sealed class PlexTests
         private static Dictionary<string, object> Movie(long id, int section, string container, string title) => new()
         {
             ["ratingKey"] = id.ToString(), ["type"] = "movie", ["title"] = title, ["duration"] = 24000, ["librarySectionID"] = section,
-            ["Media"] = new[] { new { container, videoCodec = "h264", audioCodec = "aac", height = 720, bitrate = 1000, Part = new[] { new { key = "/library/parts/1/file", Stream = Streams } } } },
+            ["Media"] = new[] { new { container, videoCodec = "h264", audioCodec = "aac", height = 720, bitrate = id == ConvertedMovie + 1 ? 5000 : 1000, Part = new[] { new { key = "/library/parts/1/file", Stream = Streams } } } },
         };
 
         private static Dictionary<string, object> Tv(long id, string type, string title, string? parent, int index)

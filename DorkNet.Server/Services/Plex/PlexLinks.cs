@@ -4,9 +4,16 @@ using System.Text;
 
 namespace DorkNet.Server.Services.Plex;
 
+/// <summary>What a link opens.</summary>
+/// <param name="Kbps">Converted to this bitrate for everyone; 0 is the usual:
+/// the file as it is where the viewer can play it.</param>
+public readonly record struct PlexLink(long Title, int Kbps, long Expires);
+
 /// <summary>
 /// The value the panel puts in a Remote Video Player's "Video Url":
-/// <c>plex/{ratingKey}-{expiry}-{signature}.mp4</c>.
+/// <c>plex/{ratingKey}-{expiry}-{signature}.mp4</c>, or
+/// <c>plex/{ratingKey}-{kbps}-{expiry}-{signature}.mp4</c> when the room
+/// picked a quality.
 ///
 /// The 2023 client refuses absolute URLs there and turns anything else into
 /// <c>{cdn}/video/{value}</c>, then hands that to Unity's VideoPlayer, which
@@ -40,35 +47,43 @@ public sealed class PlexLinks
     }
 
     /// <summary>The "Video Url" value for a title.</summary>
-    public string Create(long ratingKey)
-    {
-        var expires = _time.GetUtcNow().Add(Lifetime).ToUnixTimeSeconds();
-        return $"{Prefix}{ratingKey.ToString(CultureInfo.InvariantCulture)}-{expires.ToString(CultureInfo.InvariantCulture)}-{Sign(ratingKey, expires)}{Suffix}";
-    }
+    public string Create(long ratingKey) =>
+        Create(new PlexLink(ratingKey, 0, _time.GetUtcNow().Add(Lifetime).ToUnixTimeSeconds()));
+
+    public string Create(PlexLink link) => Prefix + Signed(link) + Suffix;
 
     /// <summary>The title a "Video Url" value plays, or null when it isn't a
     /// link this server signed. Expired links still name their title when
     /// <paramref name="allowExpired"/> is set (for display only).</summary>
-    public long? Read(string? videoUrl, bool allowExpired = false)
+    public long? Read(string? videoUrl, bool allowExpired = false) => Open(videoUrl, allowExpired)?.Title;
+
+    /// <summary>Like <see cref="Read"/>, with everything the link says.</summary>
+    public PlexLink? Open(string? videoUrl, bool allowExpired = false)
     {
         if (videoUrl is null || !videoUrl.StartsWith(Prefix, StringComparison.Ordinal)
             || !videoUrl.EndsWith(Suffix, StringComparison.Ordinal)
             || videoUrl.Length <= Prefix.Length + Suffix.Length)
             return null;
-        var parts = videoUrl[Prefix.Length..^Suffix.Length].Split('-');
-        if (parts.Length != 3
+        var given = videoUrl[Prefix.Length..^Suffix.Length];
+        var parts = given.Split('-');
+        var kbps = 0;
+        if (parts.Length is not (3 or 4)
             || !long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var ratingKey)
-            || !long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var expires))
+            || parts.Length == 4 && !int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out kbps)
+            || !long.TryParse(parts[^2], NumberStyles.None, CultureInfo.InvariantCulture, out var expires))
             return null;
-        if (!CryptographicOperations.FixedTimeEquals(
-                Encoding.UTF8.GetBytes(parts[2]), Encoding.UTF8.GetBytes(Sign(ratingKey, expires))))
+        var link = new PlexLink(ratingKey, kbps, expires);
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(Signed(link))))
             return null;
         if (!allowExpired && expires <= _time.GetUtcNow().ToUnixTimeSeconds()) return null;
-        return ratingKey;
+        return link;
     }
 
-    private string Sign(long ratingKey, long expires) =>
-        Convert.ToHexStringLower(HMACSHA256.HashData(_key,
-            Encoding.UTF8.GetBytes(string.Create(CultureInfo.InvariantCulture, $"{ratingKey}:{expires}")))
-            .AsSpan(0, SignatureBytes));
+    private string Signed(PlexLink link)
+    {
+        var quality = link.Kbps == 0 ? "" : link.Kbps.ToString(CultureInfo.InvariantCulture);
+        var text = string.Create(CultureInfo.InvariantCulture, $"{link.Title}:{link.Expires}") + (quality.Length > 0 ? ":" + quality : "");
+        var signature = Convert.ToHexStringLower(HMACSHA256.HashData(_key, Encoding.UTF8.GetBytes(text)).AsSpan(0, SignatureBytes));
+        return string.Create(CultureInfo.InvariantCulture, $"{link.Title}-{(quality.Length > 0 ? quality + "-" : "")}{link.Expires}-{signature}");
+    }
 }

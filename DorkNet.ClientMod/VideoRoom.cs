@@ -53,6 +53,7 @@ internal static class VideoRoom
         public readonly object Gadget;
         public readonly string Url;
         public readonly float Since;
+        public int Frame;              // where to begin
         public float Changed, NextAsk; // when we last set the play state
         public bool Still, Asking, NoAnswer;
         public (int Players, int Watching, int Ready)? Room;
@@ -72,9 +73,9 @@ internal static class VideoRoom
     public static void AskSoon() => _nextReport = 0;
 
     /// <summary>Right after a new video was set to play for the room.</summary>
-    public static void StartTogether(PlexPanel.Bindings b, object gadget, string url)
+    public static void StartTogether(PlexPanel.Bindings b, object gadget, string url, int frame)
     {
-        _hold = _off ? null : new Hold(gadget, url, PlexPanel.Now(b));
+        _hold = _off ? null : new Hold(gadget, url, PlexPanel.Now(b)) { Frame = frame };
         AskSoon();
     }
 
@@ -117,7 +118,7 @@ internal static class VideoRoom
             (h.Still, h.Changed) = (true, now);
             PlexPanel.SetPlayback(b, h.Gadget, 1);
             // Back to the first picture, for anyone who was quick to start.
-            if (b.Controls.Invoke(h.Gadget, null) is { } controls) b.SetFrame.Invoke(controls, new object[] { 0 });
+            if (b.Controls.Invoke(h.Gadget, null) is { } controls) b.SetFrame.Invoke(controls, new object[] { h.Frame });
             AskSoon();
         }
         if (now >= h.NextAsk && !h.Asking)

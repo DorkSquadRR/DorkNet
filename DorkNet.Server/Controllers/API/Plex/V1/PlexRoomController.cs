@@ -9,8 +9,8 @@ using DorkNet.Server.Services.Plex;
 namespace DorkNet.Server.Controllers.API.Plex.V1;
 
 /// <summary>
-/// A room watching a Plex title together: which subtitles and sound it uses,
-/// and whether everyone is at the same place. Not part of the original game.
+/// A room watching a Plex title together: which subtitles, sound and quality
+/// it uses, and whether everyone is at the same place. Not part of the original game.
 /// Play, pause and position aren't here: the video player synchronizes those
 /// itself (see <see cref="PlexRooms"/>).
 ///
@@ -39,6 +39,9 @@ public sealed class PlexRoomController(PlexService plex, PlexLinks links, PlexRo
     /// <param name="Track">Its Id, or null for off (subtitles) or the usual one (sound).</param>
     public sealed record ChooseRequest(string? VideoUrl, string? Kind, long? Track);
 
+    /// <param name="Kbps">One of the title's qualities, or 0 for the original.</param>
+    public sealed record QualityRequest(string? VideoUrl, int Kbps);
+
     /// <summary>POST api/plex/v1/room/report: how the caller's video players
     /// are doing; answers with the tracks the room picked for them.</summary>
     [HttpPost("report")]
@@ -46,17 +49,17 @@ public sealed class PlexRoomController(PlexService plex, PlexLinks links, PlexRo
     {
         var me = this.RequireCurrentPlayerId();
         var screens = (body.Screens ?? []).Take(MaxScreens)
-            .Select(s => (Screen: s, Title: links.Read(s?.VideoUrl, allowExpired: true)))
-            .Where(s => s.Title is not null && States.Contains(s.Screen!.State ?? ""))
-            .Select(s => (Screen: s.Screen!, Title: s.Title!.Value)).ToList();
+            .Select(s => (Screen: s, Link: links.Open(s?.VideoUrl, allowExpired: true)))
+            .Where(s => s.Link is not null && States.Contains(s.Screen!.State ?? ""))
+            .Select(s => (Screen: s.Screen!, Link: s.Link!.Value)).ToList();
         if (rooms.Where(me) is not var (instance, _)) return Ok(new { Screens = Array.Empty<object>() });
-        rooms.Heard(me, instance, screens.Select(s => new PlexViewing(s.Title, s.Screen.State!,
+        rooms.Heard(me, instance, screens.Select(s => new PlexViewing(s.Link.Title, s.Screen.State!,
             Math.Clamp(s.Screen.Position, 0, MaxSeconds), Math.Clamp(s.Screen.Drift, -MaxSeconds, MaxSeconds), s.Screen.AnyFormat)).ToList());
         return Ok(new
         {
             Screens = screens.Select(s =>
             {
-                var choice = rooms.Choice(instance, s.Title);
+                var choice = rooms.Choice(instance, s.Link);
                 return new { s.Screen.VideoUrl, choice.Subtitles, choice.Sound };
             }),
         });
@@ -84,12 +87,12 @@ public sealed class PlexRoomController(PlexService plex, PlexLinks links, PlexRo
     [HttpPost("view")]
     public async Task<IActionResult> View([FromBody] ViewRequest body, CancellationToken ct)
     {
-        if (links.Read(body.VideoUrl, allowExpired: true) is not long title) return NotFound();
+        if (links.Open(body.VideoUrl, allowExpired: true) is not { } link) return NotFound();
         if (await OwnedInstanceAsync(ct) is not var (instance, roomId)) return Forbid();
-        if (await plex.GetItemAsync(title, ct) is not { } item) return NotFound();
-        var tracks = plex.Tracks(item);
-        var choice = rooms.Choice(instance, title);
-        var viewers = rooms.Viewers(instance, roomId, title);
+        if (await plex.GetItemAsync(link.Title, ct) is not { } item) return NotFound();
+        var tracks = plex.Tracks(item, converted: link.Kbps > 0);
+        var choice = rooms.Choice(instance, link);
+        var viewers = rooms.Viewers(instance, roomId, link.Title);
         var ids = viewers.Keys.ToList();
         var names = await db.Players.Where(p => ids.Contains(p.Id))
             .Select(p => new { p.Id, p.DisplayName, p.Username }).ToListAsync(ct);
@@ -99,6 +102,8 @@ public sealed class PlexRoomController(PlexService plex, PlexLinks links, PlexRo
             Sounds = tracks.Where(t => !t.IsSubtitles).Select(t => new { t.Id, t.Title }),
             Subtitle = choice.Subtitles?.Id,
             Sound = choice.Sound?.Id,
+            Qualities = plex.Qualities(item).Prepend(new PlexQuality(0, plex.OriginalQuality(item))),
+            Quality = link.Kbps,
             Players = names.Select(p => new { Name = p.DisplayName.Length > 0 ? p.DisplayName : p.Username, Viewing = viewers[p.Id] })
                 .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
                 .Select(p => new
@@ -116,20 +121,38 @@ public sealed class PlexRoomController(PlexService plex, PlexLinks links, PlexRo
     [HttpPost("choose")]
     public async Task<IActionResult> Choose([FromBody] ChooseRequest body, CancellationToken ct)
     {
-        if (links.Read(body.VideoUrl, allowExpired: true) is not long title) return NotFound();
+        if (links.Open(body.VideoUrl, allowExpired: true) is not { } link) return NotFound();
         if (body.Kind is not ("subtitles" or "sound")) return BadRequest();
         if (await OwnedInstanceAsync(ct) is not var (instance, _)) return Forbid();
         PlexTrack? track = null;
         if (body.Track is long id)
         {
-            if (await plex.GetItemAsync(title, ct) is not { } item
-                || plex.Tracks(item).FirstOrDefault(t => t.Id == id && t.IsSubtitles == (body.Kind == "subtitles")) is not { } found)
+            if (await plex.GetItemAsync(link.Title, ct) is not { } item
+                || plex.Tracks(item, converted: link.Kbps > 0).FirstOrDefault(t => t.Id == id && t.IsSubtitles == (body.Kind == "subtitles")) is not { } found)
                 return NotFound();
             track = new PlexTrack(found.Id, found.Index);
         }
-        var choice = rooms.Choice(instance, title);
-        rooms.Choose(instance, title, body.Kind == "subtitles" ? choice with { Subtitles = track } : choice with { Sound = track });
+        var choice = rooms.Choice(instance, link);
+        rooms.Choose(instance, link, body.Kind == "subtitles" ? choice with { Subtitles = track } : choice with { Sound = track });
         return Ok(new { Track = track?.Id });
+    }
+
+    /// <summary>POST api/plex/v1/room/quality: the same title in another
+    /// quality, as a new link for the room's player. It lasts no longer than
+    /// the one given, so this is no way to keep a title open.</summary>
+    [HttpPost("quality")]
+    public async Task<IActionResult> Quality([FromBody] QualityRequest body, CancellationToken ct)
+    {
+        if (links.Open(body.VideoUrl) is not { } link) return NotFound();
+        if (await OwnedInstanceAsync(ct) is not var (instance, _)) return Forbid();
+        if (await plex.GetItemAsync(link.Title, ct) is not { } item
+            || body.Kbps != 0 && plex.Qualities(item).All(q => q.Kbps != body.Kbps)) return NotFound();
+        var next = link with { Kbps = body.Kbps };
+        // The picked subtitles stay on where the other version has them too.
+        if (next != link && rooms.Choice(instance, link).Subtitles is { } subtitles
+            && plex.Tracks(item, converted: next.Kbps > 0).Any(t => t.IsSubtitles && t.Id == subtitles.Id))
+            rooms.Choose(instance, next, rooms.Choice(instance, next) with { Subtitles = subtitles });
+        return Ok(new { Url = links.Create(next) });
     }
 
     /// <summary>The instance the caller is in, if the room is theirs to

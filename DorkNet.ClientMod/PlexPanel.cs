@@ -480,6 +480,12 @@ internal static class PlexPanel
         return rate <= 0 || frames <= 0 ? null : (Convert.ToInt64(b.Frame.Invoke(video, null)) / rate, frames / rate, rate);
     }
 
+    /// <summary>The same place in the same title, from another address.</summary>
+    public static void Replace(Bindings b, object player, string url)
+    {
+        if (b.Controls.Invoke(player, null) is { } controls) Play(b, player, url, (int)b.GetFrame.Invoke(controls, null)!);
+    }
+
     public static void Seek(Bindings b, object player, int seconds)
     {
         if (Progress(b, player) is var (at, _, _)) SeekTo(b, player, at + seconds);
@@ -491,15 +497,15 @@ internal static class PlexPanel
         b.SetFrame.Invoke(controls, new object[] { (int)(Math.Clamp(seconds, 0, Math.Max(0, length - 2)) * rate) });
     }
 
-    public static void Play(Bindings b, object player, string url)
+    public static void Play(Bindings b, object player, string url, int frame = 0)
     {
         if (b.Controls.Invoke(player, null) is not { } controls) return;
-        // From the start, also when another video was part-way through.
+        // From there, also when another video was part-way through.
         SetPlayback(b, player, 0);
-        b.SetFrame.Invoke(controls, new object[] { 0 });
+        b.SetFrame.Invoke(controls, new object[] { frame });
         b.SetVideoUrl.Invoke(player, new object[] { url });
         SetPlayback(b, player, 2);
-        VideoRoom.StartTogether(b, player, url);
+        VideoRoom.StartTogether(b, player, url, frame);
     }
 
     // ── Server ────────────────────────────────────────────────────────────
