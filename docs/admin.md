@@ -82,6 +82,7 @@ name.
 | | Import a room | `/import-room`, `/import-room-legacy` | `.zip` export, or loose `.room` files |
 | In the game | Announcements | `/announcements` | Message to everyone online, maintenance countdown |
 | | Store | `/store` | Prices, what is on sale and where ([below](#store-store)) |
+| | Plex | `/plex` | Plex account, server, libraries and watch history ([below](#plex-on-video-players-plex)) |
 | | Community board | `/community` | The board in every dorm |
 | | Loading tips | `/loading-tips` | Loading screen tips |
 | | Charades words | `/charades` | 3D Charades word lists |
@@ -195,16 +196,54 @@ Three built-in lists (Default / April Fools / Icebreakers) are seeded on
 first boot and bound to their slots. Seeding is idempotent — admin edits
 survive restarts.
 
-## Plex on video players (`/players`)
+## Plex on video players (`/plex`)
 
-The **Plex on video players** checkbox in a player's detail card lets them
-browse the connected Plex server in the watch, in any room with a Remote Video
-Player. In a room they own they play titles for the room; elsewhere they can
-only suggest them to its owners. It is stored in `PlayerEntity.CanUsePlex`, off by default, and
-checked on every request, so taking it away works at once. Admins always have
-access. Changes are in the audit log. What is already playing keeps playing
-until its link expires. Without a configured Plex server the switch does
-nothing; see [`docs/deploy.md`](deploy.md#plex-on-remote-video-players).
+Connects one Plex server, so players can browse it on the watch and play
+titles on a Remote Video Player. What players see is in
+[`docs/deploy.md`](deploy.md#plex-on-remote-video-players).
+
+**Sign in with Plex** opens Plex's own page in a new tab, and this page asks
+the server every two seconds until Plex says it's done. The password never
+passes through DorkNet. After that:
+
+- **Server**: which of the account's servers to use. Finding the best
+  address for it can take 15 seconds. Another server starts with all its
+  libraries and nobody's watching recorded.
+- **Libraries**: all of them, including ones added later, or only the ones
+  picked here.
+- **Record watching as**: nobody (the default) or one Plex Home user.
+  Whatever any room plays then shows up in that user's Plex history and
+  Continue Watching. A user with a PIN needs it once, when they are picked. It
+  goes to Plex and is neither saved nor written to a log.
+- **Sign out** stops Plex for everyone in the game, unless the environment
+  still has Plex settings; the server then goes back to those.
+
+A server set up through `DorkNet__Plex__*` keeps working and shows as set up
+in the environment. Signing in replaces those settings. Signing in again with the same account
+keeps the choices; another account starts over.
+
+Everything is under `api/admin/v1/plex`; ids are strings.
+
+| Request | Does |
+|---|---|
+| `GET` | `{Source, Account, Server, Watcher}`. `Source` is `none`, `environment` or `account`; `Server` and `Watcher` carry an `Error` sentence when they stopped working |
+| `DELETE` | Signs out |
+| `POST sign-in`, `POST sign-in/check` `{Id}` | Starts a sign-in and gives its `Url`; then `waiting`, `done` or `expired` |
+| `GET servers`, `PUT server` `{Id}` | Servers of the account, and which one is used |
+| `GET libraries`, `PUT libraries` `{Ids}` | `{All, Items}`; `Ids: null` means all |
+| `GET users`, `PUT watcher` `{User, Pin}` | Plex Home users, and whose watching is recorded; `User: null` means nobody |
+
+A refusal is `422 {Error, Message}` and trouble at Plex `502`; the page shows
+`Message` as it is. Every change is in the admin activity.
+
+### Who can use it
+
+Admins always can. For anyone else, turn on **Plex on video players** under
+**Role and access** on the player's page (`PlayerEntity.CanUsePlex`, off by
+default). In a room they own they play titles for the room; elsewhere they can
+only suggest them to its owners. It is checked on every request, so taking it
+away works at once, but what is already playing keeps playing until its link
+expires.
 
 ## Profanity filter toggle (`/settings`)
 

@@ -540,7 +540,7 @@ DorkNet__Plex__OriginalBitrate=40000
 ```
 
 Nobody has access until you give it: tick **Plex on video players** on the
-player in the admin panel ([`docs/admin.md`](admin.md#plex-on-video-players-players)).
+player in the admin panel ([`docs/admin.md`](admin.md#plex-on-video-players-plex)).
 Admins always have it.
 
 **What plays how.** MP4 files with H.264 video and AAC audio, within the

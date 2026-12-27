@@ -30,6 +30,7 @@ export const NAV: Array<{ title: string | null; items: NavItem[] }> = [
   { title: 'In the game', items: [
     { label: 'Announcements', to: '/announcements', words: 'broadcast message maintenance' },
     { label: 'Store', to: '/store', words: 'shop items catalog price' },
+    { label: 'Plex', to: '/plex', words: 'video player movies shows library streaming account sign in watch history pin' },
     { label: 'Community board', to: '/community', words: 'featured videos pictures' },
     { label: 'Loading tips', to: '/loading-tips', words: 'loading screen' },
     { label: 'Charades words', to: '/charades', words: '3d charades' },

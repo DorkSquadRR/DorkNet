@@ -16,6 +16,7 @@ import { Login } from './pages/Login';
 import { Overview } from './pages/Overview';
 import { Player } from './pages/Player';
 import { Players } from './pages/Players';
+import { Plex } from './pages/Plex';
 import { Reports } from './pages/Reports';
 import { Requests } from './pages/Requests';
 import { Room } from './pages/Room';
@@ -67,6 +68,7 @@ export default function App() {
             <Route path="import-room-legacy" element={<LegacyImportRoom />} />
             <Route path="announcements" element={<Announcements />} />
             <Route path="store" element={<Store />} />
+            <Route path="plex" element={<Plex />} />
             <Route path="community" element={<CommunityBoard />} />
             <Route path="loading-tips" element={<LoadingTips />} />
             <Route path="charades" element={<Charades />} />

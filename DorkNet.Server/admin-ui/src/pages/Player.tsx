@@ -72,6 +72,7 @@ function PlayerPage({ id }: { id: number }) {
             {p.isCommunityTeam && <span className="badge-neutral">Community team</span>}
             {p.isVerified && <span className="badge-neutral">Verified</span>}
             {p.isJunior && <span className="badge-junior">Junior</span>}
+            {p.canUsePlex && <span className="badge-neutral">Can use Plex</span>}
           </div>
         </div>
         <div className="flex flex-wrap gap-2">

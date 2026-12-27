@@ -54,6 +54,7 @@ const PLAIN: Record<string, string> = {
   wipe_leaderboard_channel: 'cleared a leaderboard',
   leaderboard_meta_upsert: 'changed how a leaderboard is shown',
   leaderboard_meta_remove: 'removed a leaderboard',
+  plex_sign_out: 'signed out of Plex',
 };
 
 export function activitySentence(e: Entry, names: { players?: Names; rooms?: Names } = {}): React.ReactNode {
@@ -96,7 +97,7 @@ export function activitySentence(e: Entry, names: { players?: Names; rooms?: Nam
     case 'set_username': return change ? <>changed the username of {player} from {change[0]} to {change[1]}</> : <>changed the username of {player}</>;
     case 'set_display_name': return <>changed the display name of {player} to {why}</>;
     case 'set_password': return <>reset the password of {player}</>;
-    case 'set_flags': return <>changed the badges of {player}</>;
+    case 'set_flags': return <>changed the badges and access of {player}</>;
     case 'set_avatar': return <>changed the outfit of {player}</>;
     case 'reset_avatar': return <>reset the avatar of {player}</>;
     case 'unlock_all_items': return <>gave {player} every item</>;
@@ -148,6 +149,10 @@ export function activitySentence(e: Entry, names: { players?: Names; rooms?: Nam
     case 'delete_loading_tip': return <>deleted the loading tip “{why}”</>;
     case 'create_charades_list': return <>added the Charades list “{why}”</>;
     case 'update_charades_list': return <>changed the Charades list “{why}”</>;
+    case 'plex_sign_in': return why ? <>connected the Plex account {why}</> : 'connected Plex';
+    case 'plex_server': return <>chose the Plex server {why}</>;
+    case 'plex_libraries': return why === 'all' ? 'let players browse every Plex library' : <>let players browse these Plex libraries: {why}</>;
+    case 'plex_watcher': return why === 'nobody' ? 'stopped recording Plex watching' : <>recorded Plex watching as {why}</>;
     case 'import_charades_list': return <>imported words into the Charades list “{why}”</>;
     default: return `${e.action.replaceAll('_', ' ')}${e.targetName ? `: ${e.targetName}` : ''}`;
   }

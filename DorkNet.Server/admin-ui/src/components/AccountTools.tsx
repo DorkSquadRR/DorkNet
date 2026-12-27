@@ -26,7 +26,7 @@ export function AccountTools({ player, onDeleted }: { player: PlayerDetail; onDe
     <Panel title="Account tools">
       <div className="flex flex-wrap gap-2">
         <button type="button" className="btn-secondary btn-sm" onClick={() => act('password', [{ id: player.id, username: player.username, name: nameOf(player) }])}>Reset password…</button>
-        {button('role', 'Change role…')}
+        {button('role', 'Role and access…')}
         {button('name', 'Change name…')}
         {button('balance', 'Tokens, XP and level…')}
         {button('items', 'Unlock items…')}
@@ -119,15 +119,17 @@ const BADGES = [
   ['isJunior', 'Junior', "The game's limits for children apply."],
 ] as const;
 
+const PLEX = ['canUsePlex', 'Plex on video players', 'Can browse the server\'s Plex library on the watch, play it in rooms they own, and suggest titles in other rooms. Admins always can.'] as const;
+
 function RoleDialog({ player, onClose }: ToolProps) {
   const { busy, alert, run } = useRun(player);
   const self = getMe()?.id === player.id;
   const [admin, setAdmin] = useState(player.isAdmin);
   const [savedAdmin, setSavedAdmin] = useState(player.isAdmin);
-  const start = { isVerified: player.isVerified, isDeveloper: player.isDeveloper, isCommunityTeam: player.isCommunityTeam, isJunior: player.isJunior };
+  const start = { isVerified: player.isVerified, isDeveloper: player.isDeveloper, isCommunityTeam: player.isCommunityTeam, isJunior: player.isJunior, canUsePlex: player.canUsePlex };
   const [badges, setBadges] = useState(start);
   const [first] = useState(start);
-  const badgesChanged = BADGES.some(([k]) => badges[k] !== first[k]);
+  const badgesChanged = [...BADGES, PLEX].some(([k]) => badges[k] !== first[k]);
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (admin !== savedAdmin) {
@@ -136,13 +138,13 @@ function RoleDialog({ player, onClose }: ToolProps) {
     }
     if (badgesChanged) {
       if (!await run(() => post(`/players/${player.id}/flags`, {
-        IsVerified: badges.isVerified, IsDeveloper: badges.isDeveloper, IsCommunityTeam: badges.isCommunityTeam, IsJunior: badges.isJunior,
-      }), 'Badges saved.')) return;
+        IsVerified: badges.isVerified, IsDeveloper: badges.isDeveloper, IsCommunityTeam: badges.isCommunityTeam, IsJunior: badges.isJunior, CanUsePlex: badges.canUsePlex,
+      }), 'Role and access saved.')) return;
     }
     onClose();
   };
   return (
-    <Modal title={`Change the role of ${nameOf(player)}`} open size="sm" onClose={onClose} busy={busy} footer={<>
+    <Modal title={`Role and access of ${nameOf(player)}`} open size="sm" onClose={onClose} busy={busy} footer={<>
       <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button type="submit" form="change-role" className="btn-primary" disabled={busy || !(admin !== savedAdmin || badgesChanged)}>{busy ? 'Saving…' : 'Save'}</button>
     </>}>
@@ -153,7 +155,7 @@ function RoleDialog({ player, onClose }: ToolProps) {
           <span><b>Admin</b><span className="block text-[13px] text-ink-400">{self ? "You can't remove yourself. Ask another admin." : 'Can use this panel and do everything in it, and can’t be banned.'}</span></span>
         </label>
         <div className="space-y-3 border-t border-ink-800 pt-4">
-          {BADGES.map(([key, label, hint]) => (
+          {[...BADGES, PLEX].map(([key, label, hint]) => (
             <label key={key} className="flex items-start gap-2.5">
               <input type="checkbox" className="mt-0.5" checked={badges[key]} onChange={e => setBadges(b => ({ ...b, [key]: e.target.checked }))} />
               <span><b>{label}</b><span className="block text-[13px] text-ink-400">{hint}</span></span>

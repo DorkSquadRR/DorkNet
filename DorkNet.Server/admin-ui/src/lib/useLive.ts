@@ -7,7 +7,7 @@ interface State<T> { path: string | null; data: T | null; error: string | null }
 // Unlike useApi it keeps what it has when a read fails, and while the next
 // `path` loads (`stale` says so), so a table doesn't blink on every filter.
 // A null path reads nothing.
-export function useLive<T>(path: string | null, everyMs = 0) {
+export function useLive<T>(path: string | null, everyMs = 0, timeoutMs?: number) {
   const [state, setState] = useState<State<T>>({ path: null, data: null, error: null });
   const [loading, setLoading] = useState(path !== null);
   // Answers can arrive out of order: only one newer than what is shown, and
@@ -24,7 +24,7 @@ export function useLive<T>(path: string | null, everyMs = 0) {
     running.current++;
     setLoading(true);
     try {
-      const data = await api<T>(path);
+      const data = await api<T>(path, { timeoutMs });
       if (wanted.current === path && seq > applied.current) {
         applied.current = seq;
         setState({ path, data, error: null });
@@ -36,7 +36,7 @@ export function useLive<T>(path: string | null, everyMs = 0) {
       running.current--;
       if (running.current === 0) setLoading(false);
     }
-  }, [path]);
+  }, [path, timeoutMs]);
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
