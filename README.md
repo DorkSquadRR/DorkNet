@@ -279,7 +279,8 @@ least 10 seconds when someone doesn't have it, and never longer than 30.
 
 **Stats for nerds**, also in Now playing, writes over the picture how the video
 plays: formats, bitrates, decoder, dropped frames, how much is loaded and how
-far off the room it is. Only you see it, and only with mpv.
+far off the room it is, with the countdown to the next title below. Only you
+see it, and only with mpv.
 
 The mod side is on by default, and the library shows only once the server says
 the player may use it. `"WatchVideoPage": false` in `dorknet-clientmod.json`

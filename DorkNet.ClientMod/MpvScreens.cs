@@ -244,9 +244,9 @@ internal static class MpvScreens
             if (now >= s.NextText)
             {
                 s.NextText = now + 0.25f;
-                if (ShowStats) player.Overlay(Stats(s, (int)b.GetFrame.Invoke(controls, null)!));
-                else if (VideoRoom.NextUp(s.Gadget) is var (title, seconds)) player.Overlay(MpvPlayer.Plain($"Next in {seconds}: {title}"), low: true);
-                else player.Overlay(null);
+                var next = VideoRoom.NextUp(s.Gadget) is var (title, seconds) ? MpvPlayer.Plain($"Next in {seconds}: {title}") : null;
+                if (!ShowStats) player.Overlay(next, low: true);
+                else player.Overlay(Stats(s, (int)b.GetFrame.Invoke(controls, null)!) + (next is null ? "" : "\n" + next));
             }
         }
         s.Draw(b);

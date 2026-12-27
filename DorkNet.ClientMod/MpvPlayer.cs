@@ -224,7 +224,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
         _overlay = text;
     }
 
-    /// <summary>For <see cref="Overlay"/>, a text to show as it is.</summary>
+    /// <summary>For the end of an <see cref="Overlay"/>, a text to show as it is.</summary>
     public static string Plain(string text) => "$>" + text;
 
     public void SubtitlesOff() => Command(0, "set", "sid", "no");
