@@ -167,8 +167,7 @@ public class Mod : MelonMod
         public static bool   AutoCreateAccount = false;
 
         // A Plex button on Remote Video Players, for players the server
-        // allows (it stays hidden otherwise). Turning this off also skips the
-        // hook that reads the game's session. See PlexPanel.
+        // allows (it stays hidden otherwise). See PlexPanel.
         public static bool   PlexPanel = true;
 
         // "Video" on the room's page in the watch, for its owners:
@@ -258,8 +257,9 @@ public class Mod : MelonMod
                            prefix: nameof(TitleScreenLoginPatches.AutoLogin_Prefix));
         }
 
-        // Plex panel on Remote Video Players. The server decides who gets it.
-        if (Cfg.PlexPanel || Cfg.WatchVideoPage)
+        // Plex panel on Remote Video Players, and the connection to the server
+        // that the other parts share. The server decides who gets what.
+        if (Cfg.PlexPanel || Cfg.WatchVideoPage || Cfg.MpvPlayer)
         {
             _plexPanelArmed = TryPatchByName("BestHTTP.HTTPRequest", "Send",
                                              prefix: nameof(PlexPanel.HttpSend_Prefix));
@@ -484,6 +484,7 @@ public class Mod : MelonMod
         if (_plexPanelArmed) PlexPanel.Tick();
         if (_watchVideoPageArmed) VideoWatchPage.Tick();
         if (_mpvArmed) MpvScreens.Tick();
+        if (_plexPanelArmed) VideoRoom.Tick();
 
         if (!_antiTamperCallbackPatchesComplete && ++_antiTamperCallbackRetryFrame >= 300)
         {

@@ -149,14 +149,14 @@ public sealed class PlexLibraryController(PlexService plex, PlexLinks links) : C
     private static IEnumerable<string> Known(params string?[] parts) => parts.Where(p => !string.IsNullOrEmpty(p))!;
 }
 
-/// <summary>On an action that players without library access may call.</summary>
-[AttributeUsage(AttributeTargets.Method)]
-file sealed class PlexOpenAttribute : Attribute, IFilterMetadata;
+/// <summary>On what players without library access may call.</summary>
+[AttributeUsage(AttributeTargets.Method | AttributeTargets.Class)]
+internal sealed class PlexOpenAttribute : Attribute, IFilterMetadata;
 
 /// <summary>404 without a Plex server, 403 without access, 503 while Plex
 /// doesn't answer.</summary>
 [AttributeUsage(AttributeTargets.Class)]
-file sealed class PlexErrorsAttribute : Attribute, IAsyncActionFilter
+internal sealed class PlexErrorsAttribute : Attribute, IAsyncActionFilter
 {
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {

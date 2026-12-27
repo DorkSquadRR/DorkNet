@@ -557,15 +557,22 @@ Nothing is converted for them. They add `?original=1` to the same link.
 
 **Traffic.** All video goes from Plex through this server to every viewer:
 about 4-5 Mbps per viewer for a converted title, up to `MaxBitrate` for one
-that is passed through, and up to `OriginalBitrate` for each viewer with mpv. The Plex machine uploads to this server, so when
-it sits on a home connection that upload is the limit.
+that is passed through, and up to `OriginalBitrate` for each viewer with mpv.
+The Plex machine uploads to this server, so when it sits on a home connection
+that upload is the limit.
 
 **Links.** A pick is a link such as `https://cdn.<apex>/video/plex/<id>-<expiry>-<signature>.mp4`.
 The game fetches it without signing in, so the signature is the check: a link
 works for that one title, for 24 hours, and changing the server secret ends
 all of them. Replicas must share the server secret, as they already do.
 Conversions are kept in the memory of the replica that started them, so with
-several replicas route `/video/plex/` to one of them.
+several replicas route `/video/plex/` to one of them. A title's subtitle files
+are at `<link>/subtitles/<id>`, open to whoever has the link.
+
+**Watching together.** Viewers' mods report every few seconds how their player
+is doing. That and the room's subtitles and sound are kept in Redis when it is
+configured, otherwise in memory, and expire by themselves; nothing goes to the
+database.
 
 **Behind a CDN or proxy**, keep `/video/plex/*` out of the cache (on
 Cloudflare: a Cache Rule with *Bypass cache*). Responses say

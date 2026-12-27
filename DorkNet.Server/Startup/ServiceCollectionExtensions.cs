@@ -242,6 +242,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<PlexService>();
         services.AddSingleton<PlexLinks>();
+        services.AddSingleton<PlexRooms>();
         services.AddSingleton<PlexPanelService>();
         services.AddSingleton<PlexConversions>();
         services.AddHostedService(sp => sp.GetRequiredService<PlexConversions>());

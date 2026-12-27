@@ -17,7 +17,8 @@ namespace DorkNet.Server.Controllers.Cdn;
 ///
 /// <c>?original=1</c> is the PC mod asking for its mpv player, which opens any
 /// format: it gets the file as it is on the Plex server. Same link, same
-/// title, so it opens nothing the plain address doesn't.
+/// title, so it opens nothing the plain address doesn't. Subtitle files are
+/// below the link, at <c>/subtitles/{id}</c>.
 /// </summary>
 [ApiController]
 [AllowAnonymous]
@@ -30,11 +31,7 @@ public sealed class PlexVideoController(
     [HttpHead("/video/plex/{link}")]
     public async Task Get(string link, CancellationToken ct)
     {
-        var host = Request.Host.Host;
-        if (!plex.IsConfigured
-            || !(DomainConfig.MatchesSubdomain(host, "cdn") || DomainConfig.MatchesSubdomain(host, "storage")
-                 || DomainConfig.MatchesSubdomain(host, "data"))
-            || links.Read("plex/" + link) is not long ratingKey)
+        if (Title(link) is not long ratingKey)
         {
             Response.StatusCode = StatusCodes.Status404NotFound;
             return;
@@ -73,6 +70,33 @@ public sealed class PlexVideoController(
             if (!ct.IsCancellationRequested) log.LogInformation("[plex] stream of title {Title} ended early: {Reason}", ratingKey, ex.Message);
             HttpContext.Abort();
         }
+    }
+
+    /// <summary>GET /video/plex/{link}/subtitles/{id}: a subtitle file that
+    /// lies next to the linked title.</summary>
+    [HttpGet("/video/plex/{link}/subtitles/{id:long}")]
+    public async Task<IActionResult> Subtitles(string link, long id, CancellationToken ct)
+    {
+        if (Title(link) is not long ratingKey) return NotFound();
+        try
+        {
+            if (await plex.GetItemAsync(ratingKey, ct) is not { } item
+                || plex.Tracks(item).FirstOrDefault(t => t.Id == id) is not { } track
+                || await plex.GetSubtitlesAsync(track, ct) is not { } file) return NotFound();
+            Response.Headers.CacheControl = "private, no-store";
+            return File(file, "application/octet-stream");
+        }
+        catch (PlexUnavailableException) { return StatusCode(StatusCodes.Status503ServiceUnavailable); }
+    }
+
+    /// <summary>What a link opens on this host, or null.</summary>
+    private long? Title(string link)
+    {
+        var host = Request.Host.Host;
+        return plex.IsConfigured
+               && (DomainConfig.MatchesSubdomain(host, "cdn") || DomainConfig.MatchesSubdomain(host, "storage")
+                   || DomainConfig.MatchesSubdomain(host, "data"))
+            ? links.Read("plex/" + link) : null;
     }
 
     private async Task PassThroughAsync(PlexMedia media, CancellationToken ct)

@@ -20,6 +20,7 @@ using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Text;
+using Il2CppInterop.Runtime;
 using Il2CppInterop.Runtime.InteropTypes;
 using Il2CppInterop.Runtime.InteropTypes.Arrays;
 
@@ -44,7 +45,9 @@ internal sealed class WatchUi : PlexPanel.Bindings
     private readonly MethodInfo _anchorMin, _anchorMax, _pivot, _anchored, _getAnchored, _sizeDelta, _rect, _rectWidth, _rectHeight;
     private readonly MethodInfo _newFontAsset, _spareFonts, _rightToLeft;
     private readonly ConstructorInfo _newFont;
-    private readonly MethodInfo _setText, _getText, _wrap, _overflow, _labelSize, _buttonLook;
+    private readonly MethodInfo _setText, _getText, _wrap, _overflow, _labelSize;
+    private readonly MethodInfo _slideTo, _slidTo, _held, _wholeSteps;
+    private readonly MethodInfo[] _sliderLinks;
     private readonly MethodInfo _setClick, _addClick, _interactable, _toAction, _setToggle;
     private readonly MethodInfo _fieldText, _setFieldText, _fieldLimit, _fieldHint;
     private readonly MethodInfo _minWidth, _minHeight, _preferredWidth, _preferredHeight, _flexibleWidth, _flexibleHeight;
@@ -54,7 +57,7 @@ internal sealed class WatchUi : PlexPanel.Bindings
     private readonly MethodInfo _showPicture, _setTexture, _setGraphicColor, _newSprite, _setSprite, _toObject, _loadPixels, _upload;
     private readonly ConstructorInfo _newObject, _newVector2, _newRect, _newPadding, _newClick;
     private readonly FieldInfo _x2, _y2;
-    private readonly Type _rectType, _textType, _labelType, _buttonType, _buttonThemeType, _toggleType, _fieldType, _behaviourType;
+    private readonly Type _rectType, _textType, _labelType, _buttonType, _toggleType, _fieldType, _behaviourType, _sliderType, _gameSliderType;
     private readonly Type _elementType, _rowType, _columnType, _groupType, _fitterType, _scrollType, _pictureType, _imageType, _gameObjectType;
 
     // The watch's pages. A page's address (Uri) is a chain of Routes plus
@@ -121,9 +124,7 @@ internal sealed class WatchUi : PlexPanel.Bindings
         _wrap = M(_textType, "set_enableWordWrapping", "Boolean");
         _overflow = M(_textType, "set_overflowMode", "TextOverflowModes");
         _labelType = T("RRUI.Theme.LabelTheme");
-        _labelSize = M(_labelType, "set_textSize", "JGEIHLPPBJJ");
-        _buttonThemeType = T("RRUI.Theme.ButtonTheme");
-        _buttonLook = M(_buttonThemeType, "set_ButtonPalette", "MBLHLMMJHNG");
+        _labelSize = M(_labelType, "set_TextSizePalette", "JGEIHLPPBJJ");
         _toggleType = T("RRUI.Theme.ToggleTheme");
         _setToggle = M(_toggleType, "set_IsActive", "Boolean");
         _buttonType = T("UnityEngine.UI.Button");
@@ -137,6 +138,18 @@ internal sealed class WatchUi : PlexPanel.Bindings
         _setFieldText = M(_fieldType, "set_text", "String");
         _fieldLimit = M(_fieldType, "set_characterLimit", "Int32");
         _fieldHint = M(_fieldType, "get_placeholder");
+
+        _sliderType = T("UnityEngine.UI.Slider");
+        _slideTo = M(_sliderType, "SetValueWithoutNotify", "Single");
+        _slidTo = M(_sliderType, "get_value");
+        _wholeSteps = M(_sliderType, "set_wholeNumbers", "Boolean");
+        _held = M(T("UnityEngine.UI.Selectable"), "get_isPointerDown");
+        _gameSliderType = T("RRUI.InputFieldSlider");
+        _sliderLinks = new[]
+        {
+            M(_gameSliderType, "set_inputField", "TMP_InputField"), M(_gameSliderType, "set_minValueLabel", "TextMeshProUGUI"),
+            M(_gameSliderType, "set_maxValueLabel", "TextMeshProUGUI"), M(_gameSliderType, "set_currentValueLabel", "TextMeshProUGUI"),
+        };
 
         _elementType = T("UnityEngine.UI.LayoutElement");
         _minWidth = M(_elementType, "set_minWidth", "Single");
@@ -272,9 +285,10 @@ internal sealed class WatchUi : PlexPanel.Bindings
             || _isAt.Invoke(browser, new[] { route }) is not true
             || _address.Invoke(browser, null) is not { } address) return null;
         var data = _addressData.Invoke(address, null)!;
-        return Has(data, key)
-            ? data.GetType().GetMethod("get_Item")!.Invoke(data, new object[] { key })?.ToString()
-            : "";
+        if (!Has(data, key)) return "";
+        // As the plain object it's stored as, ToString would give its type.
+        return data.GetType().GetMethod("get_Item")!.Invoke(data, new object[] { key }) is { } value
+            ? IL2CPP.Il2CppStringToManaged(Pointer(value)) : "";
     }
 
     private object NewGuid(Guid id) => _parseGuid.Invoke(null, new object[] { id.ToString() })!;
@@ -519,11 +533,15 @@ internal sealed class WatchUi : PlexPanel.Bindings
 
     public void TextSize(object node, Size size) => _labelSize.Invoke(PartBelow(node, _labelType), new[] { Value(_labelSize, (int)size) });
 
-    /// <summary>Makes a button the filled, main one of its page.</summary>
-    public void Primary(object node) => _buttonLook.Invoke(PartBelow(node, _buttonThemeType), new[] { Value(_buttonLook, 0) });
-
     public void Selected(object node, bool selected) => _setToggle.Invoke(PartBelow(node, _toggleType), new object[] { selected });
     public void Usable(object node, bool usable) => _interactable.Invoke(PartBelow(node, _buttonType), new object[] { usable });
+
+    /// <summary>A button chip as wide as asked, not as its text.</summary>
+    public void WideChip(object chip, float width, float height)
+    {
+        Wants(chip, width, height, stretchX: 0, stretchY: 0);
+        Wants(Find(chip, "Background"), stretchX: 1, stretchY: 1);
+    }
 
     public void Click(object node, Action done)
     {
@@ -531,6 +549,21 @@ internal sealed class WatchUi : PlexPanel.Bindings
         _addClick.Invoke(click, new[] { _toAction.Invoke(null, new object[] { done }) });
         _setClick.Invoke(PartBelow(node, _buttonType), new[] { click });
     }
+
+    /// <summary>Prepares a copy of the game's slider, not shown yet: any
+    /// place from 0 to 1, and without the number field that goes with it.</summary>
+    public object Slider(object node)
+    {
+        var slider = PartBelow(node, _gameSliderType);
+        foreach (var link in _sliderLinks) link.Invoke(slider, new object?[] { null });
+        _wholeSteps.Invoke(slider, new object[] { false });
+        return slider;
+    }
+
+    public float SlidTo(object slider) => (float)_slidTo.Invoke(slider, null)!;
+    public void SlideTo(object slider, float value) => _slideTo.Invoke(slider, new object[] { value });
+    public bool Held(object slider) => _held.Invoke(slider, null) is true;
+    public void SliderUsable(object slider, bool usable) => _interactable.Invoke(slider, new object[] { usable });
 
     public object Field(object node, string hint)
     {

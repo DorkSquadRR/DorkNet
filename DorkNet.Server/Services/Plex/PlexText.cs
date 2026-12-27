@@ -19,11 +19,8 @@ public static class PlexText
     {
         "episode" when inside => item.Duration is TimeSpan d ? Length(d) : "",
         "episode" => string.Join(" ", new[] { item.EpisodeCode, item.Title }.Where(s => !string.IsNullOrEmpty(s))),
-        "season" => string.Join(" · ", new[]
-        {
-            inside ? null : item.Title,
-            item.LeafCount is int n ? n == 1 ? "1 episode" : $"{n} episodes" : null,
-        }.OfType<string>()),
+        "season" when !inside => item.Title,
+        "season" => item.LeafCount is int n ? n == 1 ? "1 episode" : $"{n} episodes" : "",
         _ => item.Year?.ToString() ?? "",
     };
 

@@ -242,6 +242,21 @@ the bottom with what's playing, play, pause, stop and ±30 seconds. With several
 players in the room, the bar switches between them. The bar works for any video
 and for every room owner; browsing needs the same permission as the Plex button.
 
+**Now playing**, the page's first tab, has all the controls: a seek bar, start
+over, ±30 seconds, play, pause and stop. For Plex titles it also has
+
+- **Subtitles** and **Sound**: the tracks of the title, picked for the whole
+  room. They need mpv (below); players without it hear the usual track and see
+  no subtitles.
+- **In this room**: whether each player is in sync, how far behind or ahead
+  they are, or still loading. Players without the PC mod show as unknown.
+  **Sync everyone** pauses until all of them are at the same picture.
+
+**A title starts for everyone at once.** After a pick, the room waits at the
+first picture until every player with the mod has loaded the beginning, at
+least 10 seconds when someone doesn't have it, and never longer than 30.
+**Start now** skips the wait.
+
 The mod side is on by default, and the library shows only once the server says
 the player may use it. In `dorknet-clientmod.json`, `"PlexPanel": false` turns
 off the button by the screen and `"WatchVideoPage": false` the page in the

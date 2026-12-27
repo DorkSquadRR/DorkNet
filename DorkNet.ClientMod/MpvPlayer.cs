@@ -10,6 +10,7 @@
 // thread, the game's main one, and never wait for mpv.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -23,12 +24,14 @@ internal sealed unsafe class MpvPlayer : IDisposable
     // Rows of this alignment are what mpv draws fastest into.
     private const int Alignment = 64;
     private const double SeekTimeoutSeconds = 20;
+    private const double EnoughSeconds = 8; // loaded ahead before a room starts
+    private const ulong SeekReply = 1;
 
     private static readonly object LibraryLock = new();
     private static IntPtr _library;
 
     private readonly Action<string> _log;
-    private readonly string _url;
+    private readonly string _url, _secret; // the secret is what mustn't be logged
     private readonly IntPtr _mpv;
     private readonly IntPtr _render;
     private readonly AutoResetEvent _wake = new(false);
@@ -37,10 +40,11 @@ internal sealed unsafe class MpvPlayer : IDisposable
     private volatile bool _stopping;
 
     // Written by the event thread.
-    private volatile bool _loaded, _ended, _buffering, _seeking;
+    private volatile bool _loaded, _ended, _buffering, _seeking, _allRead;
     private volatile string? _error;
-    private double _position, _duration, _containerRate, _measuredRate;
+    private double _position, _duration, _containerRate, _measuredRate, _ahead;
     private long _videoHeight;
+    private volatile (string Type, int Id, int Place)[] _tracks = Array.Empty<(string, int, int)>();
 
     // The finished picture, shared between drawing and TakeFrame.
     private readonly object _frameLock = new();
@@ -72,7 +76,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
     /// from any thread, and never gets to see the address.</summary>
     public MpvPlayer(string url, bool verifyTls, Action<string> log)
     {
-        (_url, _log) = (url, log);
+        (_url, _secret, _log) = (url, url.Split('?')[0], log);
         _mpv = Native.mpv_create();
         if (_mpv == IntPtr.Zero) throw new InvalidOperationException("mpv didn't start");
         try
@@ -89,6 +93,8 @@ internal sealed unsafe class MpvPlayer : IDisposable
                          // helpers or neighbouring files from this computer,
                          // and nothing the file itself points at.
                          ("config", "no"), ("load-scripts", "no"), ("ytdl", "no"), ("autoload-files", "no"),
+                         // The room picks the subtitles.
+                         ("sid", "no"),
                          ("access-references", "no"), ("load-unsafe-playlists", "no"), ("audio-display", "no"),
                          ("terminal", "no"), ("osc", "no"), ("osd-level", "0"),
                          ("input-default-bindings", "no"), ("input-media-keys", "no"),
@@ -121,6 +127,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
                      ("time-pos", Native.FormatDouble), ("duration", Native.FormatDouble),
                      ("container-fps", Native.FormatDouble), ("estimated-vf-fps", Native.FormatDouble),
                      ("dheight", Native.FormatInt64), ("eof-reached", Native.FormatFlag), ("paused-for-cache", Native.FormatFlag),
+                     ("demuxer-cache-duration", Native.FormatDouble), ("demuxer-cache-idle", Native.FormatFlag),
                  })
             Native.mpv_observe_property(_mpv, 0, name, format);
 
@@ -130,7 +137,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
         _events = new Thread(ReadEvents) { IsBackground = true, Name = "DorkNet mpv events" };
         _drawing.Start();
         _events.Start();
-        Command("loadfile", url);
+        Command(0, "loadfile", url);
     }
 
     /// <summary>The file is open, and its length and frame rate are known.</summary>
@@ -139,6 +146,10 @@ internal sealed unsafe class MpvPlayer : IDisposable
     public string? Error => _error;
     public bool Ended => _ended;
     public bool Buffering => _buffering;
+
+    /// <summary>Enough is loaded from here on to play without stopping
+    /// again soon. mpv keeps loading while paused.</summary>
+    public bool Ready => _loaded && !Seeking && !_buffering && (_ended || _allRead || Volatile.Read(ref _ahead) >= EnoughSeconds);
 
     /// <summary>A seek is on its way; <see cref="Position"/> already says where to.</summary>
     public bool Seeking => _seeking && Environment.TickCount64 - _seekStarted < SeekTimeoutSeconds * 1000;
@@ -155,7 +166,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
         set
         {
             if (value == _paused) return;
-            Command("set", "pause", (_paused = value) ? "yes" : "no");
+            Command(0, "set", "pause", (_paused = value) ? "yes" : "no");
         }
     }
 
@@ -165,7 +176,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
         set
         {
             if (value == _looping) return;
-            Command("set", "loop-file", (_looping = value) ? "inf" : "no");
+            Command(0, "set", "loop-file", (_looping = value) ? "inf" : "no");
         }
     }
 
@@ -179,7 +190,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
             if (Math.Abs(value - _volume) < 0.002) return;
             _volume = value;
             // mpv's scale is cubic, to feel even on a slider.
-            Command("set", "volume", FormattableString.Invariant($"{Math.Cbrt(value) * 100:0.00}"));
+            Command(0, "set", "volume", FormattableString.Invariant($"{Math.Cbrt(value) * 100:0.00}"));
         }
     }
 
@@ -188,7 +199,36 @@ internal sealed unsafe class MpvPlayer : IDisposable
         _seekTarget = Math.Max(0, seconds);
         _seekStarted = Environment.TickCount64;
         _seeking = true;
-        Command("seek", FormattableString.Invariant($"{_seekTarget:0.000}"), "absolute+exact");
+        Command(SeekReply, "seek", FormattableString.Invariant($"{_seekTarget:0.000}"), "absolute+exact");
+    }
+
+    public void SubtitlesOff() => Command(0, "set", "sid", "no");
+
+    /// <summary>Shows a subtitle track of the file, by its place among all of
+    /// the file's streams. Only once <see cref="Loaded"/>.</summary>
+    public void Subtitles(int place) => Select("sub", "sid", place);
+
+    /// <summary>Shows a subtitle file. Coming back to it doesn't load it again.</summary>
+    public void Subtitles(string url) => Command(0, "sub-add", url, "cached");
+
+    /// <summary>Plays a sound track, by its place like subtitles; null for
+    /// the usual one.</summary>
+    public void Sound(int? place)
+    {
+        if (place is int p) Select("audio", "aid", p);
+        else Command(0, "set", "aid", "auto");
+    }
+
+    private void Select(string type, string property, int place)
+    {
+        foreach (var track in _tracks)
+            if (track.Type == type && track.Place == place)
+            {
+                Command(0, "set", property, track.Id.ToString(CultureInfo.InvariantCulture));
+                return;
+            }
+        _log($"the file has no {type} track {place}");
+        if (type == "sub") SubtitlesOff();
     }
 
     public delegate void FrameReader(IntPtr pixels, int width, int height);
@@ -336,18 +376,22 @@ internal sealed unsafe class MpvPlayer : IDisposable
                 var message = (Native.LogMessage*)e->Data;
                 _log(Clean($"{Text(message->Prefix)}: {Text(message->Text).Trim()}"));
                 break;
-            case Native.EventFileLoaded:
-                _loaded = true;
-                break;
             case Native.EventEndFile:
                 var end = (Native.EndFile*)e->Data;
                 if (end->Reason == Native.EndFileError) _error ??= Clean(Native.Error(end->Error));
                 break;
             case Native.EventPlaybackRestart:
                 _seeking = false;
+                if (_loaded) break;
+                // The first picture is there. News of these two may still be
+                // on its way, but whoever sees Loaded counts on them.
+                Ask("duration", ref _duration);
+                Ask("container-fps", ref _containerRate);
+                _tracks = ReadTracks();
+                _loaded = true;
                 break;
             case Native.EventCommandReply when e->Error < 0:
-                _seeking = false;
+                if (e->Reply == SeekReply) _seeking = false;
                 _log("command: " + Native.Error(e->Error));
                 break;
             case Native.EventPropertyChange:
@@ -362,18 +406,43 @@ internal sealed unsafe class MpvPlayer : IDisposable
                     case "dheight": Volatile.Write(ref _videoHeight, *(long*)property->Data); break;
                     case "eof-reached": _ended = *(int*)property->Data != 0; break;
                     case "paused-for-cache": _buffering = *(int*)property->Data != 0; break;
+                    case "demuxer-cache-duration": Volatile.Write(ref _ahead, *(double*)property->Data); break;
+                    case "demuxer-cache-idle": _allRead = *(int*)property->Data != 0; break;
                 }
                 break;
         }
     }
 
+    private void Ask(string property, ref double into)
+    {
+        double value;
+        if (Native.mpv_get_property(_mpv, property, Native.FormatDouble, &value) >= 0) Volatile.Write(ref into, value);
+    }
+
+    private (string Type, int Id, int Place)[] ReadTracks()
+    {
+        double count = 0;
+        Ask("track-list/count", ref count);
+        var tracks = new (string, int, int)[(int)count];
+        for (var i = 0; i < tracks.Length; i++)
+        {
+            double id = 0, place = -1;
+            Ask($"track-list/{i}/id", ref id);
+            Ask($"track-list/{i}/ff-index", ref place);
+            var type = Native.mpv_get_property_string(_mpv, $"track-list/{i}/type");
+            tracks[i] = (Text(type), (int)id, (int)place);
+            Native.mpv_free(type); // null is fine
+        }
+        return tracks;
+    }
+
     /// <summary>The address opens the video for whoever has it, so it stays
     /// out of the log.</summary>
-    private string Clean(string text) => text.Replace(_url, "<video>", StringComparison.OrdinalIgnoreCase);
+    private string Clean(string text) => text.Replace(_secret, "<video>", StringComparison.OrdinalIgnoreCase);
 
     private static string Text(IntPtr utf8) => Marshal.PtrToStringUTF8(utf8) ?? "";
 
-    private void Command(params string[] words)
+    private void Command(ulong reply, params string[] words)
     {
         if (_stopping) return;
         var pointers = new IntPtr[words.Length + 1];
@@ -381,7 +450,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
         {
             for (var i = 0; i < words.Length; i++) pointers[i] = Marshal.StringToCoTaskMemUTF8(words[i]);
             fixed (IntPtr* list = pointers)
-                if (Native.mpv_command_async(_mpv, 0, list) is < 0 and var code) // copies its input
+                if (Native.mpv_command_async(_mpv, reply, list) is < 0 and var code) // copies its input
                     _log($"{words[0]}: {Native.Error(code)}");
         }
         finally
@@ -402,7 +471,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
         private const CallingConvention C = CallingConvention.Cdecl;
 
         public const int FormatFlag = 3, FormatInt64 = 4, FormatDouble = 5;
-        public const int EventLogMessage = 2, EventCommandReply = 5, EventEndFile = 7, EventFileLoaded = 8,
+        public const int EventLogMessage = 2, EventCommandReply = 5, EventEndFile = 7,
             EventPlaybackRestart = 21, EventPropertyChange = 22;
         public const int EndFileError = 4;
         public const int RenderApiType = 1, RenderSwSize = 17, RenderSwFormat = 18, RenderSwStride = 19, RenderSwPointer = 20;
@@ -442,6 +511,11 @@ internal sealed unsafe class MpvPlayer : IDisposable
             [MarshalAs(UnmanagedType.LPUTF8Str)] string level);
         [DllImport(Library, CallingConvention = C)] public static extern int mpv_observe_property(IntPtr mpv, ulong reply,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format);
+        [DllImport(Library, CallingConvention = C)] public static extern int mpv_get_property(IntPtr mpv,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string name, int format, double* value);
+        [DllImport(Library, CallingConvention = C)] public static extern IntPtr mpv_get_property_string(IntPtr mpv,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+        [DllImport(Library, CallingConvention = C)] public static extern void mpv_free(IntPtr memory);
         [DllImport(Library, CallingConvention = C)] public static extern int mpv_command_async(IntPtr mpv, ulong reply, IntPtr* words);
         [DllImport(Library, CallingConvention = C)] public static extern Event* mpv_wait_event(IntPtr mpv, double timeout);
         [DllImport(Library, CallingConvention = C)] public static extern void mpv_wakeup(IntPtr mpv);

@@ -37,6 +37,7 @@ public sealed class PlexService : IDisposable
     private static readonly TimeSpan ListLifetime = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ImageLifetime = TimeSpan.FromMinutes(30);
     private const int MaxImageBytes = 4 * 1024 * 1024;
+    private const int MaxSubtitleBytes = 8 * 1024 * 1024;
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<PlexService> _log;
@@ -98,6 +99,12 @@ public sealed class PlexService : IDisposable
         item.IsVideo && (DirectMedia(item) is not null
                          || MaxConversions > 0 && item.Media.Count > 0 && item.Duration is not null);
 
+    /// <summary>The tracks viewers can switch between. Those inside the file
+    /// only reach a viewer who gets the original.</summary>
+    public IReadOnlyList<PlexStream> Tracks(PlexItem item) =>
+        OriginalMedia(item) is { } original ? original.Streams
+            : item.Media.SelectMany(m => m.Streams).Where(s => s.Key is not null).DistinctBy(s => s.Id).ToList();
+
     /// <summary>The movie and TV libraries players may browse.</summary>
     public Task<IReadOnlyList<PlexSection>> GetSectionsAsync(CancellationToken ct) =>
         CachedAsync<IReadOnlyList<PlexSection>>("sections", async () =>
@@ -140,28 +147,34 @@ public sealed class PlexService : IDisposable
         });
 
     /// <summary>Artwork scaled to the given size, or null when unavailable.</summary>
-    public async Task<byte[]?> GetImageAsync(string path, int width, int height, CancellationToken ct)
+    public Task<byte[]?> GetImageAsync(string path, int width, int height, CancellationToken ct) => GetFileAsync(
+        $"img:{width}x{height}:{path}",
+        $"photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1&format=jpeg&url={Uri.EscapeDataString(path)}",
+        "image/jpeg", MaxImageBytes, ct);
+
+    /// <summary>A subtitle file as it is, or null when unavailable.</summary>
+    public Task<byte[]?> GetSubtitlesAsync(PlexStream track, CancellationToken ct) =>
+        track is { IsSubtitles: true, Key: { } path } ? GetFileAsync("sub:" + path, path.TrimStart('/'), "*/*", MaxSubtitleBytes, ct) : Task.FromResult<byte[]?>(null);
+
+    private async Task<byte[]?> GetFileAsync(string key, string pathAndQuery, string accept, int maxBytes, CancellationToken ct)
     {
-        var key = $"img:{width}x{height}:{path}";
         if (_cache.TryGetValue(key, out byte[]? hit)) return hit;
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(ApiTimeout);
-            using var res = await SendAsync(HttpMethod.Get,
-                $"photo/:/transcode?width={width}&height={height}&minSize=1&upscale=1&format=jpeg&url={Uri.EscapeDataString(path)}",
-                accept: "image/jpeg", range: null, timeout.Token);
-            if (!res.IsSuccessStatusCode || res.Content.Headers.ContentLength > MaxImageBytes) return null;
+            using var res = await SendAsync(HttpMethod.Get, pathAndQuery, accept, range: null, timeout.Token);
+            if (!res.IsSuccessStatusCode || res.Content.Headers.ContentLength > maxBytes) return null;
             var bytes = await res.Content.ReadAsByteArrayAsync(timeout.Token);
-            if (bytes.Length is 0 or > MaxImageBytes) return null;
+            if (bytes.Length == 0 || bytes.Length > maxBytes) return null;
             _cache.Set(key, bytes, new MemoryCacheEntryOptions { Size = bytes.Length, AbsoluteExpirationRelativeToNow = ImageLifetime });
             return bytes;
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException
                                    || ex is OperationCanceledException && !ct.IsCancellationRequested)
         {
-            // Missing artwork only costs the picture; the panel draws the title instead.
-            _log.LogDebug(ex, "[plex] artwork {Path} not available", path);
+            // Costs only the picture or the subtitles; the rest goes on without.
+            _log.LogDebug(ex, "[plex] {File} not available", key);
             return null;
         }
     }

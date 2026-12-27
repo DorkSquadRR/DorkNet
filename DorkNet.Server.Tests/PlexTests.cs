@@ -6,7 +6,10 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DorkNet.Server.Controllers.Cdn;
+using DorkNet.Server.Controllers.Match;
 using DorkNet.Server.Data;
+using DorkNet.Server.Data.Entities;
+using DorkNet.Server.Services;
 using DorkNet.Server.Services.Plex;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -425,7 +428,7 @@ public sealed class PlexTests
         Assert.True(show.GetProperty("Folder").GetBoolean());
         Assert.False(show.GetProperty("CanPlay").GetBoolean());
         // A season goes by its show, except on the show's own page.
-        Assert.Equal(("A Show", "Season 1 · 2 episodes"), (Texts(recent, "Title")[^1], Texts(recent, "Detail")[^1]));
+        Assert.Equal(("A Show", "Season 1"), (Texts(recent, "Title")[^1], Texts(recent, "Detail")[^1]));
         var seasons = await Get($"items/{FakePlex.Show}/children");
         Assert.Equal(("Season 1", "2 episodes"), (Assert.Single(Texts(seasons, "Title")), Assert.Single(Texts(seasons, "Detail"))));
         var episodes = await Get($"items/{FakePlex.Season}/children");
@@ -470,6 +473,142 @@ public sealed class PlexTests
             await Allow(app.Services, player.PlayerId, admin: true, plex: false);
             Assert.Equal(expected, (await client.GetAsync($"http://api.{factory.ApexDomain}/api/plex/v1/libraries")).StatusCode);
         }
+    }
+
+    // ── Watching together ────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Subtitle_files_open_with_the_link_and_only_for_its_title()
+    {
+        using var fake = new FakePlex();
+        using var factory = new DorkNetServerFactory();
+        using var app = Host(factory, fake);
+        using var client = app.CreateClient();
+        var links = app.Services.GetRequiredService<PlexLinks>();
+        string Url(long title, long track, string host = "cdn") =>
+            $"http://{host}.{factory.ApexDomain}/video/{links.Create(title)}/subtitles/{track}";
+
+        var file = await client.GetAsync(Url(DirectMovie, FakePlex.SubtitleFile));
+        Assert.Equal("1\n00:00:01,000 --> 00:00:02,000\nHello", await file.Content.ReadAsStringAsync());
+        Assert.True(file.Headers.CacheControl!.NoStore);
+        foreach (var refused in new[]
+                 {
+                     Url(DirectMovie, FakePlex.SubtitleTrack), // inside the film, so not a file
+                     Url(DirectMovie, FakePlex.SubtitleFile + 5), // a format of two files
+                     Url(PrivateMovie, FakePlex.SubtitleFile).Replace("/900-", "/100-"),
+                     Url(DirectMovie, FakePlex.SubtitleFile, "api"),
+                 })
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(refused)).StatusCode);
+    }
+
+    [Fact]
+    public async Task A_title_that_must_be_converted_has_only_its_subtitle_files()
+    {
+        using var fake = new FakePlex();
+        var (plex, _) = fake.Services(("DorkNet:Plex:OriginalBitrate", "500"));
+
+        var track = Assert.Single(plex.Tracks((await plex.GetItemAsync(ConvertedMovie, default))!));
+
+        Assert.Equal((FakePlex.SubtitleFile, null), (track.Id, track.Index));
+    }
+
+    [Fact]
+    public async Task The_owner_picks_tracks_and_sees_how_everyone_is_doing()
+    {
+        using var fake = new FakePlex();
+        using var factory = new DorkNetServerFactory();
+        using var app = Host(factory, fake);
+        var url = $"http://api.{factory.ApexDomain}/api/plex/v1/room/";
+        var link = app.Services.GetRequiredService<PlexLinks>().Create(DirectMovie);
+        async Task<(HttpClient Client, long Id)> Player()
+        {
+            var client = app.CreateClient();
+            var player = await GameClientSessionFactory.CreateAsync(client, factory.ApexDomain);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", player.AccessToken);
+            return (client, player.PlayerId);
+        }
+        var (owner, guest, quest, elsewhere) = (await Player(), await Player(), await Player(), await Player());
+        long roomId;
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+            var room = new RoomEntity { Name = "Cinema", CreatorPlayerId = owner.Id };
+            db.Rooms.Add(room);
+            await db.SaveChangesAsync();
+            roomId = room.Id;
+        }
+        void Enter(long player, string instance)
+        {
+            var presence = app.Services.GetRequiredService<PlayerPresenceService>();
+            presence.SetRoom(player, new RoomInstanceDto { RoomId = roomId, RoomInstanceId = 7, PhotonRoomId = instance, IsPrivate = true });
+            presence.MarkActive(player);
+        }
+        foreach (var id in new[] { owner.Id, guest.Id, quest.Id }) Enter(id, "here");
+        Enter(elsewhere.Id, "there");
+        async Task<JsonElement> Post(HttpClient client, string path, object body)
+        {
+            var response = await client.PostAsJsonAsync(url + path, body);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+        Task<JsonElement> Report(HttpClient client, string state, double at, double drift) => Post(client, "report", new
+        {
+            Screens = new[] { new { VideoUrl = link, State = state, Position = at, Drift = drift, AnyFormat = true }, new { VideoUrl = "other.mp4", State = state, Position = at, Drift = drift, AnyFormat = true } },
+        });
+
+        // Everyone may report; only the room's owner may look and choose.
+        var first = Assert.Single((await Report(guest.Client, "playing", 60, -4.5)).GetProperty("Screens").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, first.GetProperty("Subtitles").ValueKind);
+        foreach (var stranger in new[] { guest.Client, elsewhere.Client })
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, (await stranger.PostAsJsonAsync(url + "view", new { VideoUrl = link })).StatusCode);
+            Assert.Equal(HttpStatusCode.Forbidden, (await stranger.PostAsJsonAsync(url + "choose", new { VideoUrl = link, Kind = "subtitles", Track = FakePlex.SubtitleFile })).StatusCode);
+        }
+        Assert.Equal(HttpStatusCode.Unauthorized, (await app.CreateClient().PostAsJsonAsync(url + "report", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.Client.PostAsJsonAsync(url + "view", new { VideoUrl = "plex/100-1-00.mp4" })).StatusCode);
+
+        await Report(elsewhere.Client, "playing", 1, 0);
+        var view = await Post(owner.Client, "view", new { VideoUrl = link });
+        Assert.Equal(["English (SRT)", "Hebrew (SRT External)"], view.GetProperty("Subtitles").EnumerateArray().Select(t => t.GetProperty("Title").GetString()));
+        Assert.Equal("English (AAC Stereo)", Assert.Single(view.GetProperty("Sounds").EnumerateArray()).GetProperty("Title").GetString());
+        var people = view.GetProperty("Players").EnumerateArray().ToList();
+        Assert.Equal(3, people.Count); // not the other instance
+        var watching = Assert.Single(people, p => p.GetProperty("State").GetString() == "playing");
+        Assert.Equal((60, -4.5), (watching.GetProperty("Position").GetDouble(), watching.GetProperty("Drift").GetDouble()));
+        Assert.Equal(2, people.Count(p => p.GetProperty("State").GetString() == "unknown"));
+
+        // Whoever starts a title sees who has loaded it, without the names.
+        async Task Loaded(HttpClient client, int players, int watching, int ready)
+        {
+            var room = await Post(client, "ready", new { VideoUrl = link });
+            Assert.Equal((players, watching, ready),
+                (room.GetProperty("Players").GetInt32(), room.GetProperty("Watching").GetInt32(), room.GetProperty("Ready").GetInt32()));
+        }
+        await Report(owner.Client, "buffering", 0, 0);
+        await Loaded(guest.Client, players: 3, watching: 2, ready: 1);
+        await Report(owner.Client, "paused", 0, 0);
+        await Loaded(guest.Client, players: 3, watching: 2, ready: 2);
+        await Loaded(elsewhere.Client, players: 1, watching: 1, ready: 1);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.Client.PostAsJsonAsync(url + "ready", new { VideoUrl = "plex/100-1-00.mp4" })).StatusCode);
+
+        // A pick reaches this instance only, and stays until changed.
+        await Post(owner.Client, "choose", new { VideoUrl = link, Kind = "subtitles", Track = (long?)FakePlex.SubtitleFile });
+        await Post(owner.Client, "choose", new { VideoUrl = link, Kind = "sound", Track = (long?)FakePlex.SoundTrack });
+        var picked = Assert.Single((await Report(guest.Client, "paused", 60, 0)).GetProperty("Screens").EnumerateArray());
+        Assert.Equal(FakePlex.SubtitleFile, picked.GetProperty("Subtitles").GetProperty("Id").GetInt64());
+        Assert.Equal(JsonValueKind.Null, picked.GetProperty("Subtitles").GetProperty("Index").ValueKind);
+        Assert.Equal(1, picked.GetProperty("Sound").GetProperty("Index").GetInt32());
+        var there = Assert.Single((await Report(elsewhere.Client, "playing", 1, 0)).GetProperty("Screens").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, there.GetProperty("Subtitles").ValueKind);
+        await Post(owner.Client, "choose", new { VideoUrl = link, Kind = "subtitles", Track = (long?)null });
+        view = await Post(owner.Client, "view", new { VideoUrl = link });
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("Subtitle").ValueKind);
+        Assert.Equal(FakePlex.SoundTrack, view.GetProperty("Sound").GetInt64());
+
+        // Not a track of this kind, not a kind, not a state.
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.Client.PostAsJsonAsync(url + "choose", new { VideoUrl = link, Kind = "subtitles", Track = FakePlex.SoundTrack })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.Client.PostAsJsonAsync(url + "choose", new { VideoUrl = link, Kind = "x" })).StatusCode);
+        Assert.Empty((await Report(guest.Client, "dancing", 0, 0)).GetProperty("Screens").EnumerateArray());
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
@@ -547,6 +686,7 @@ public sealed class PlexTests
     {
         public const string Token = "plex-token-for-tests";
         public const long Show = 500, Season = 501, Episode = 502;
+        public const long SoundTrack = 71, SubtitleTrack = 72, SubtitleFile = 73;
         public static readonly (string, string)[] Settings =
         [
             ("Jwt:Secret", "plex-tests-secret-0000000000000000000000000000000000000000000000"),
@@ -614,6 +754,7 @@ public sealed class PlexTests
             if (Regex.Match(path, @"^/library/metadata/(\d+)$") is { Success: true } item)
                 return Json(new { Metadata = movies.Concat(tv).Where(m => m["ratingKey"].Equals(item.Groups[1].Value)) });
             if (path == "/photo/:/transcode") return Text("jpeg");
+            if (path == $"/library/streams/{SubtitleFile}") return Text("1\n00:00:01,000 --> 00:00:02,000\nHello");
             if (path.StartsWith("/library/parts/"))
             {
                 var range = req.Headers.Range!.Ranges.Single();
@@ -647,10 +788,19 @@ public sealed class PlexTests
             return output.ToArray();
         }
 
+        private static readonly object[] Streams =
+        [
+            new { id = 70, streamType = 1, index = 0, codec = "h264", displayTitle = "720p" },
+            new { id = SoundTrack, streamType = 2, index = 1, codec = "aac", displayTitle = "English (AAC Stereo)" },
+            new { id = SubtitleTrack, streamType = 3, index = 2, codec = "srt", displayTitle = "English (SRT)" },
+            new { id = SubtitleFile, streamType = 3, codec = "srt", key = $"/library/streams/{SubtitleFile}", displayTitle = "Hebrew", extendedDisplayTitle = "Hebrew (SRT External)" },
+            new { id = SubtitleFile + 5, streamType = 3, codec = "vobsub", key = $"/library/streams/{SubtitleFile + 5}", displayTitle = "French" },
+        ];
+
         private static Dictionary<string, object> Movie(long id, int section, string container, string title) => new()
         {
             ["ratingKey"] = id.ToString(), ["type"] = "movie", ["title"] = title, ["duration"] = 24000, ["librarySectionID"] = section,
-            ["Media"] = new[] { new { container, videoCodec = "h264", audioCodec = "aac", height = 720, bitrate = 1000, Part = new[] { new { key = "/library/parts/1/file" } } } },
+            ["Media"] = new[] { new { container, videoCodec = "h264", audioCodec = "aac", height = 720, bitrate = 1000, Part = new[] { new { key = "/library/parts/1/file", Stream = Streams } } } },
         };
 
         private static Dictionary<string, object> Tv(long id, string type, string title, string? parent, int index)

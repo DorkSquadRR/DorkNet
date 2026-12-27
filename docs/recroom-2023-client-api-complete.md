@@ -2723,7 +2723,8 @@ reads it with Media Foundation: ranged GETs, no auth header. MP4 (also
 fragmented) opens; HLS playlists fail with `0xC00D36C4`. A slash in the value
 is kept, which is what DorkNet's Plex links rely on
 (`video/plex/{id}-{expiry}-{signature}.mp4`, `PlexVideoController`; the PC mod's
-mpv player adds `?original=1` to get the unconverted file). What picks them is
+mpv player adds `?original=1` to get the unconverted file, and reads subtitle
+files from `{link}/subtitles/{stream id}`). What picks them is
 DorkNet's own and not part of the game's contract, called by the PC client mod:
 
 - the panel by the screen: `GET api/plex/v1/status`, `POST api/plex/v1/panel`
@@ -2733,7 +2734,21 @@ DorkNet's own and not part of the game's contract, called by the PC client mod:
   `items/{id}/image`, and `POST items/{id}/play`, `nowplaying`, all under
   `api/plex/v1/`. They answer 404 without a configured Plex server, 403 to a
   player who may not use it and 503 while Plex is down; `nowplaying` (the title
-  behind a signed link) is open to every signed-in player.
+  behind a signed link) is open to every signed-in player;
+- watching together (`PlexRoomController`), under `api/plex/v1/room/`, all
+  `POST` with the player's `VideoUrl`. The room is the live instance the caller
+  is in, never one the client names. Keys are PascalCase.
+  - `report` `{Screens:[{VideoUrl,State,Position,Drift,AnyFormat}]}`, every 3
+    seconds and when the state changes; `State` is `loading`, `buffering`,
+    `playing`, `paused` or `failed`. Answers
+    `{Screens:[{VideoUrl,Subtitles,Sound}]}` with the picked tracks, each
+    `{Id,Index}` or null (`Index` null: a subtitle file).
+  - `ready` `{VideoUrl}` → `{Players,Watching,Ready}`: how many are in the
+    room, report this title, and have loaded it. Any player in the room.
+  - `view` `{VideoUrl}` → `{Subtitles,Sounds,Subtitle,Sound,Players}`: tracks,
+    picks and everyone's state. Owner and co-owners only.
+  - `choose` `{VideoUrl,Kind,Track}`: `Kind` is `subtitles` or `sound`, `Track`
+    an id or null for off / the usual one. Owner and co-owners only.
 
 #### Not HTTP routes
 

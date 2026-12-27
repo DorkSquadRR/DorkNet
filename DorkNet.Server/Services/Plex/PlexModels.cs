@@ -9,10 +9,15 @@ public sealed record PlexSection(long Id, string Title, string Type);
 /// <summary>One page of titles.</summary>
 public sealed record PlexPage(IReadOnlyList<PlexItem> Items, int Total);
 
+/// <summary>A sound or subtitle track of a file, or a subtitle file next to it.</summary>
+/// <param name="Index">Its place among the file's streams; null for a file of its own.</param>
+/// <param name="Key">Where Plex serves it, when it's a file of its own.</param>
+public sealed record PlexStream(long Id, bool IsSubtitles, int? Index, string Title, string? Key);
+
 /// <summary>One version of a film or episode (Plex calls these "Media").</summary>
 public sealed record PlexMedia(
     string Container, string VideoCodec, string AudioCodec, string VideoProfile,
-    int Height, long Bitrate, IReadOnlyList<string> PartKeys)
+    int Height, long Bitrate, IReadOnlyList<string> PartKeys, IReadOnlyList<PlexStream> Streams)
 {
     /// <summary>Whether the game's video player can open the file as it is: an
     /// MP4 with 8-bit H.264 and AAC or MP3 sound, which Windows and the Quest
@@ -75,7 +80,8 @@ public sealed record PlexItem(
                 .Select(k => k!).ToList();
             media.Add(new PlexMedia(
                 Lower(m, "container"), Lower(m, "videoCodec"), Lower(m, "audioCodec"), Lower(m, "videoProfile"),
-                (int)(Long(m, "height") ?? 0), Long(m, "bitrate") ?? 0, parts));
+                (int)(Long(m, "height") ?? 0), Long(m, "bitrate") ?? 0, parts,
+                Array(m, "Part").Take(1).SelectMany(p => Array(p, "Stream")).Select(Track).OfType<PlexStream>().ToList()));
         }
         var thumb = Image(e, "thumb");
         return new PlexItem(
@@ -89,6 +95,19 @@ public sealed record PlexItem(
             SectionId: Long(e, "librarySectionID") ?? containerSectionId,
             LeafCount: (int?)Long(e, "leafCount"),
             Media: media);
+    }
+
+    /// <summary>Lists leave the tracks out; a single title has them.</summary>
+    private static PlexStream? Track(JsonElement s)
+    {
+        var subtitles = Long(s, "streamType") == 3;
+        if (!subtitles && Long(s, "streamType") != 2 || Long(s, "id") is not long id) return null;
+        var key = Str(s, "key") is { } k && k.StartsWith("/library/streams/", StringComparison.Ordinal) ? k : null;
+        var index = key is null ? (int?)Long(s, "index") : null;
+        // Text formats only: the picture ones come as two files.
+        if (key is null ? index is null : !subtitles || Lower(s, "codec") is not ("srt" or "subrip" or "ass" or "ssa" or "vtt" or "webvtt")) return null;
+        var title = Str(s, "extendedDisplayTitle") ?? Str(s, "displayTitle") ?? Str(s, "language") ?? "Unknown language";
+        return new PlexStream(id, subtitles, index, title, key);
     }
 
     internal static string? Str(JsonElement e, string name) =>

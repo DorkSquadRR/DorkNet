@@ -40,6 +40,7 @@ internal static class MpvScreens
     private const float ScanSeconds = 1f;
     private const int MaxPlaying = 2;          // each one streams and decodes the whole file
     private const double MaxDrift = 3;         // seconds from the room before jumping
+    private const double MaxPausedDrift = 0.25; // on a still picture everyone can match it
     private const double JoinTolerance = 1.5;
     private const float SeekPause = 5f;
     private const float OpenSeconds = 60f;     // then the game's own player gets a try
@@ -154,6 +155,12 @@ internal static class MpvScreens
             ? (s.Player.Position, s.Player.Duration, s.Player.FrameRate)
             : null;
 
+    /// <summary>What a gadget's mpv is doing, or null without one.</summary>
+    public static string? StateOf(object gadget) =>
+        !Screens.TryGetValue(Pointer(gadget), out var s) ? null
+            : !s.Player.Loaded ? "loading"
+            : s.Player.Buffering || s.Player.Seeking || s.Player.Paused && !s.Player.Ready ? "buffering" : "playing";
+
     // ── Frame ─────────────────────────────────────────────────────────────
 
     public static void Tick()
@@ -198,7 +205,7 @@ internal static class MpvScreens
             var link = LinkOf(gadget)!;
             if (Address(link, Addresses.GetValueOrDefault(key)) is not { } address) continue;
             Mod.Log.Msg("[mpv] opening a video");
-            Screens[key] = new Screen(gadget, link, new MpvPlayer(address, !Mod.Cfg.EnableTlsTrustBypass, s => Mod.Log.Msg("[mpv] " + s)));
+            Screens[key] = new Screen(gadget, link, address, new MpvPlayer(address, !Mod.Cfg.EnableTlsTrustBypass, s => Mod.Log.Msg("[mpv] " + s)));
         }
     }
 
@@ -234,7 +241,8 @@ internal static class MpvScreens
             }
             player.Looping = b.GetLooping.Invoke(controls, null) is true;
             Sync(b, s, controls, now);
-            player.Paused = playback != 2;
+            s.Switch(VideoRoom.PickedFor(s.Link));
+            player.Paused = playback != 2 || VideoRoom.Waiting(s.Gadget);
         }
         s.Draw(b);
         return true;
@@ -253,16 +261,27 @@ internal static class MpvScreens
             if (frame / s.Rate > JoinTolerance) player.Seek(frame / s.Rate);
             Mod.Log.Msg($"[mpv] starting at {TimeSpan.FromSeconds(frame / s.Rate):h\\:mm\\:ss}, {(mine ? "keeping the room's time" : "following the room")}");
         }
-        else if (changed && mine == s.Mine)
+        else if (mine == s.Mine)
         {
             var target = frame / s.Rate;
+            var drift = Math.Abs(player.Position - target);
             // For the owner, a value it didn't write is someone's jump.
-            if (mine) player.Seek(target);
-            else if (now >= s.NextSeek && Math.Abs(player.Position - target) > MaxDrift)
+            if (mine)
+            {
+                if (changed) player.Seek(target);
+            }
+            else if (player.Paused)
+            {
+                // Once for each picture held on.
+                if (frame != s.Held && !player.Seeking && drift > MaxPausedDrift) player.Seek(target);
+                s.Held = frame;
+            }
+            else if (changed && now >= s.NextSeek && drift > MaxDrift)
             {
                 s.NextSeek = now + SeekPause;
                 player.Seek(target);
             }
+            if (!player.Paused) s.Held = null;
         }
         (s.Frame, s.Mine) = (frame, mine);
 
@@ -318,10 +337,12 @@ internal static class MpvScreens
     {
         public readonly object Gadget;
         public readonly string Link;
+        private readonly string _address;
         public readonly MpvPlayer Player;
         public double Rate;       // pictures per second, once known
         public int? Frame;        // the synced position as we last saw or left it
         public bool Mine;
+        public int? Held;         // the picture we stopped at with the room
         public float NextSeek;
         public float Opened;      // when we started waiting for it
         public bool GameTakesOver;
@@ -329,7 +350,25 @@ internal static class MpvScreens
         private object? _texture, _renderer, _before;
         private int _width, _height;
 
-        public Screen(object gadget, string link, MpvPlayer player) => (Gadget, Link, Player) = (gadget, link, player);
+        private VideoRoom.Tracks _tracks; // off and the usual, as mpv starts
+
+        public Screen(object gadget, string link, string address, MpvPlayer player) =>
+            (Gadget, Link, _address, Player) = (gadget, link, address, player);
+
+        /// <summary>To the tracks the room picked. Subtitle files are below
+        /// the video's own address, so nothing else is ever opened.</summary>
+        public void Switch(VideoRoom.Tracks tracks)
+        {
+            if (tracks == _tracks) return;
+            if (tracks.Subtitles != _tracks.Subtitles)
+            {
+                if (tracks.Subtitles is not { } track) Player.SubtitlesOff();
+                else if (track.Index is int place) Player.Subtitles(place);
+                else Player.Subtitles($"{_address.Split('?')[0]}/subtitles/{track.Id}");
+            }
+            if (tracks.Sound != _tracks.Sound) Player.Sound(tracks.Sound?.Index);
+            _tracks = tracks;
+        }
 
         public void Draw(Bindings b) => Player.TakeFrame((pixels, width, height) =>
         {
@@ -383,7 +422,7 @@ internal static class MpvScreens
     internal sealed class Bindings : PlexPanel.Bindings
     {
         public readonly Type TextureType;
-        public readonly MethodInfo GetFrame, GetLooping, SetLoader, StartLoading, ScreenObject, AudioSource, PhotonView, IsMine;
+        public readonly MethodInfo GetLooping, SetLoader, StartLoading, ScreenObject, AudioSource;
         public readonly MethodInfo TargetRenderer, LoadPixels, Apply, GetBlock, SetBlock, SetBlockTexture;
         public readonly MethodInfo SourceVolume, SourceMute, SourceNear, SourceFar, SourceBlend, ListenerVolume, ListenerPause;
         public readonly ConstructorInfo NewBlock;
@@ -391,14 +430,11 @@ internal static class MpvScreens
         public Bindings(Func<string, Type?> resolve) : base(resolve)
         {
             var controls = T("LHNJINFGOLP");
-            GetFrame = M(controls, "CCPLFLAHGLD");
             GetLooping = M(controls, "ADAIIDDOKMD");
             SetLoader = M(PlayerType, "set_GOLLCHBGHKD", "Coroutine");
             StartLoading = M(PlayerType, "ADEGAOJDDCC");
             ScreenObject = M(PlayerType, "get_screen");
             AudioSource = M(PlayerType, "get_audioSource");
-            PhotonView = M(PlayerType, "get_photonView");
-            IsMine = M(ReturnType(PhotonView), "get_IsMine");
 
             TargetRenderer = M(T("UnityEngine.Video.VideoPlayer"), "get_targetMaterialRenderer");
             TextureType = T("UnityEngine.Texture");

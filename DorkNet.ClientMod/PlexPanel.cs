@@ -482,8 +482,13 @@ internal static class PlexPanel
 
     public static void Seek(Bindings b, object player, int seconds)
     {
-        if (b.Controls.Invoke(player, null) is not { } controls || Progress(b, player) is not var (at, length, rate)) return;
-        b.SetFrame.Invoke(controls, new object[] { (int)(Math.Clamp(at + seconds, 0, Math.Max(0, length - 2)) * rate) });
+        if (Progress(b, player) is var (at, _, _)) SeekTo(b, player, at + seconds);
+    }
+
+    public static void SeekTo(Bindings b, object player, double seconds)
+    {
+        if (b.Controls.Invoke(player, null) is not { } controls || Progress(b, player) is not var (_, length, rate)) return;
+        b.SetFrame.Invoke(controls, new object[] { (int)(Math.Clamp(seconds, 0, Math.Max(0, length - 2)) * rate) });
     }
 
     public static void Play(Bindings b, object player, string url)
@@ -494,6 +499,7 @@ internal static class PlexPanel
         b.SetFrame.Invoke(controls, new object[] { 0 });
         b.SetVideoUrl.Invoke(player, new object[] { url });
         SetPlayback(b, player, 2);
+        VideoRoom.StartTogether(b, player, url);
     }
 
     // ── Server ────────────────────────────────────────────────────────────
@@ -705,6 +711,9 @@ internal static class PlexPanel
         return uv.X is >= 0 and <= 1 && uv.Y is >= 0 and <= 1 ? uv : null;
     }
 
+    /// <summary>The lookups, once the game's server is known.</summary>
+    public static Bindings? Ready() => _off || _origin is null ? null : Bind();
+
     private static Bindings? Bind()
     {
         if (_b is not null) return _b;
@@ -822,7 +831,7 @@ internal static class PlexPanel
 
         // Game
         public readonly Type PlayerType, PlaybackType;
-        public readonly MethodInfo GetVideoUrl, SetVideoUrl, Controls, UnityPlayer, Gadget, GetPlayback, SetPlayback, SetFrame;
+        public readonly MethodInfo GetVideoUrl, SetVideoUrl, Controls, UnityPlayer, Gadget, GetPlayback, SetPlayback, GetFrame, SetFrame, PhotonView, IsMine;
         public readonly MethodInfo LocalPlayer, HeadPosition, LeftHand, RightHand, HandClosed, HandHolding, HandAim, Vibrate;
         public readonly MethodInfo RequestUri, UriHost, UriScheme, UriPort, TrustedHost;
         private readonly MethodInfo _readToken, _tokenBytes, _tokenLength, _clearToken;
@@ -850,6 +859,9 @@ internal static class PlexPanel
             Gadget = M(PlayerType, "get_tool");
             var controls = T("LHNJINFGOLP");
             GetPlayback = M(controls, "IEKHGOCCPML");
+            GetFrame = M(controls, "CCPLFLAHGLD");
+            PhotonView = M(PlayerType, "get_photonView");
+            IsMine = M(ReturnType(PhotonView), "get_IsMine");
             SetPlayback = M(controls, "EDEINENFBMK", "PKOLFMHDHOO");
             SetFrame = M(controls, "HMLNEHJKGKG", "Int32");
             PlaybackType = ParameterType(SetPlayback);
