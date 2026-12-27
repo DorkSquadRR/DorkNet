@@ -59,63 +59,118 @@ that outer check.
 
 ## Navigation
 
-The top menu opens each section. A second row links to its sub-pages
-and settings anchors. Below 1200 pixels, the main menu moves into a drawer.
-Section links remain below the header. The player search opens the directory filtered
-by name. Press `/` to focus the desktop search outside a field or dialog.
-Players and Reports show the number of open reports when there are any;
-Live always shows it.
+![Overview: server checks, players online, reports, live rooms and admin activity](images/admin/overview.png)
 
-| Section | Routes | Workflows |
-|---|---|---|
-| Live | `/`, `/?player=<id>` | Online players grouped by the room instance they're in, with the selected player's account, kick/ban/gift and full moderation tools beside the list. On a phone the list and the player are two screens. |
-| Players | `/players`, `?tab=bans`, `?tab=reports`, `?query=<name>`, `?focus=<id>` | Player directory, bans, reports, per-player ban/grant/gift/password/avatar/account actions |
-| Rooms | `/rooms`, `/rooms/:id`, `/rooms/:id?tab=roles`, `/import-room`, `/import-room-legacy` | Room list/detail, room import, instances, leaderboards |
-| Content | `/content`, `?tab=tips`, `?tab=charades` | Community board, loading tips, 3D Charades word lists |
-| Broadcast | `/broadcast` | Server-wide message to every connected player |
-| Activity | `/activity`, `?tab=logs`, `?tab=testcases` | Admin audit log, per-player request logs, QA test cases + GitHub issue linking |
-| Settings | `/settings`, `#game-config`, `#circuits`, `#weekly`, `?tab=signup` | Server switches (signups, everyone-is-friends, all avatar items, profanity filter, imported-room version clamp), game config values, CircuitsV2 limits, weekly challenges, Play menu tags, Rec Center doors, signup codes |
+A menu on the left lists every page, with counts for players online, bans,
+live rooms, open reports and server problems. On a phone it opens from the
+menu button. The search box at the top (`Ctrl K`, or `/` outside a field)
+finds players, rooms, pages and single settings, and acts on a player by
+name.
 
-Live polls `GET /api/admin/v1/stats` every ten seconds. The admin client
-normalizes the response keys to camel case. Each online player's
-`currentRoom` is null or includes `imageName` and a string
-`roomInstanceId`. Players are grouped by room, sub-room and instance,
-with a separate group for players outside rooms. At eight occupied
-groups, banners shrink from 58 to 38 pixels. Missing or broken room
-pictures fall back to illustrations. A room keeps the same colour while it
-moves up and down the list.
+![Typing "kick fern" in the search box offers to kick that player](images/admin/search.png)
+
+| Group | Page | Route | What it does |
+|---|---|---|---|
+| | Overview | `/` | Server checks, players online against last week, reports waiting, live rooms, latest admin activity |
+| | Reports | `/reports` | Report queue grouped per player; ban, close or dismiss, one or many at once |
+| People | Players | `/players` | Every account with search, filters, sorting and bulk actions |
+| | One player | `/players/:id` | History (reports, bans, rooms, purchases, requests), account facts, admin notes, account tools |
+| | Bans | `/bans` | Banned players and addresses |
+| | Sign-up codes | `/signup-codes` | Single-use account codes |
+| Rooms | Live rooms | `/live` | Open instances, who is in them, close one |
+| | All rooms | `/rooms`, `/rooms/:id?tab=roles` | Room list and room details |
+| | Import a room | `/import-room`, `/import-room-legacy` | `.zip` export, or loose `.room` files |
+| In the game | Announcements | `/announcements` | Message to everyone online, maintenance countdown |
+| | Store | `/store` | Prices, what is on sale and where ([below](#store-store)) |
+| | Community board | `/community` | The board in every dorm |
+| | Loading tips | `/loading-tips` | Loading screen tips |
+| | Charades words | `/charades` | 3D Charades word lists |
+| Server | Health | `/health` | Checks, slowest and failing requests, recent failures |
+| | Requests | `/requests` | One player's recent requests |
+| | Admin activity | `/activity` | Everything admins did |
+| | Settings | `/settings` | Server switches, sign-in provider, Play menu tags, Rec Center doors, base rooms, weekly challenges, game values, circuit limits |
+| | Client tests | `/tests` | QA test cases and their GitHub issues |
+
+Pages refresh themselves every 10 to 60 seconds while they are visible.
+Filters, tabs and sorting live in the address, so a view can be bookmarked.
+Addresses from earlier versions (`/content?tab=tips`, `/players?tab=bans`,
+`/logs`, …) redirect to the page that replaced them; the list is in
+`admin-ui/src/App.tsx`.
+
+More pictures: [Reports](images/admin/reports.png),
+[Players](images/admin/players.png), [one player](images/admin/player.png),
+[Store](images/admin/store.png), [Health](images/admin/health.png),
+[Settings](images/admin/settings.png), [dark theme](images/admin/overview-dark.png),
+[phone](images/admin/phone.png). They show made-up players.
+
+The build refers to its files relatively, so it also works under a path
+prefix. `StaticHostExtensions.IndexFor` rewrites those references for
+addresses more than one level deep, so `/players/12` can be opened directly.
 
 ### Theme
 
-The sun or moon button in the top menu or drawer switches themes.
-The initial theme follows the operating system. The pre-paint script in
-`index.html` applies the saved `dorknet.admin.theme` choice from
-`localStorage` on subsequent visits.
+The page follows the operating system's light or dark theme until someone
+picks one from the account menu. The script in `index.html` applies the saved
+`dorknet.admin.theme` before the first paint. Colours are RGB channels in
+`admin-ui/src/index.css`; the strongest text is `ink-50` and the page
+background `ink-950` in both themes. Text is Public Sans, with system fonts
+while it loads.
 
-Archivo Black headings and Inter text use system fallbacks while the
-web fonts load. The plum and violet palette uses RGB channels in
-`admin-ui/src/index.css` for light and dark themes. The strongest text
-is `ink-50` and the page background is `ink-950` in both. Room banners
-use peach, mint and lavender, dimmed in dark mode. A violet card marks
-the selected player on Live and in the directory dialog.
+## Operations data
 
-Several older admin URLs are kept as redirects:
+`Services/Operations` records what the dashboard shows. `OperationsWorker`
+saves every 15 seconds and prunes hourly:
 
-| Old route | Current route |
-|---|---|
-| `/bans` | `/players?tab=bans` |
-| `/reports` | `/players?tab=reports` |
-| `/gift`, `/passwords`, `/grants` | `/players` |
-| `/audit` | `/activity?tab=audit` |
-| `/logs` | `/activity?tab=logs` |
-| `/rr-originals`, `/instances`, `/leaderboards` | `/rooms` |
-| `/community` | `/content?tab=community` |
-| `/loading-tips` | `/content?tab=tips` |
-| `/signup-codes` | `/settings?tab=signup` |
+| Table | Holds | Kept |
+|---|---|---|
+| `ServerSamples` | Players online and rooms open | 62 days |
+| `RequestMetrics` | Requests, failures and response times per route, in five-minute slots | 8 days |
+| `RequestFailures` | Requests that ended in a 5xx or an exception, with secrets redacted | 8 days |
+| `PlayerActivity` | Online, offline, room joins and purchases per player | 90 days |
+| `PlayerNotes` | Notes admins leave about a player | Until deleted |
 
-`/import-room-legacy` still exists for the legacy room importer.
+Charts start empty on the first run and fill as the server runs. Endpoints,
+all under `/api/admin/v1`: `summary`, `overview`, `health`,
+`health/requests`, `players/table`, `players/{id}/summary`,
+`players/{id}/history`, `players/{id}/notes`, `notes/{id}`, `reports/queue`,
+`reports/close`, `bans`, `activity`, `search`. `reports/queue?about=player-12`
+(or `room-`, `invention-`, `event-`) keeps the reports about one thing.
 
-## 3D Charades word lists (`/content?tab=charades`)
+`players/{id}/gift` takes an optional `RequestId` (a UUID). Sending the same
+one to the same player again answers with the gift already sent, so trying
+again after a lost answer never gives something twice.
+
+## Sign-in provider (`/settings#sign-in`)
+
+Shows how [external sign-in](deploy.md#external-sign-in-openid-connect) is set
+up: whether the provider answers right now, its issuer, client ID and scopes,
+how many players linked an account, and the callback addresses to register.
+`GET /api/admin/v1/settings/sign-in` serves it. It is read only, because the
+values come from the server's environment, and it reports only whether a
+client secret is set, never the secret.
+
+## Store (`/store`)
+
+One row per item, with its colours folded into it. Click a price to change it
+in place, use the switch to put an item on sale or hide it, or open the item
+for one colour's price, the shop that sells it, an end date and its name.
+Tick several rows to change them together. **Bought** counts the last 30 days.
+
+- `GET /api/admin/v1/store` lists every item.
+- `POST /api/admin/v1/store/change` takes `{Ids, Price, CurrencyType,
+  IsActive, Storefront, AvailableUntil, NoEnd, Name}`. Fields left out stay as
+  they are; `NoEnd` removes the end date. It changes every listed item or, if
+  anything is refused, none, and writes one activity entry.
+
+Prices start at 1 token when an item is first added and are never touched
+again: a restart keeps what an admin set. Items the server ships with can be
+hidden but not deleted, because startup would add them back. **Never shown**
+lists rows the 2023 client can't display.
+
+A player who has the shop open while a price goes up is not charged the new
+price; the purchase is refused and the game says the price has changed.
+
+## 3D Charades word lists (`/charades`)
 
 The March 2023 client fetches a charades deck at card-box spawn from
 `GET api/activities/charades/v1/words/{source}`, where `{source}` is one
@@ -125,7 +180,7 @@ il2cpp dump). The response is a JSON array of
 `{ "EN_US": "<phrase>", "Difficulty": <int> }` (`Difficulty` is the client
 `CNMMMNJJDMM` enum: 0 easy, 1 hard, 10 very hard, 20 icebreaker).
 
-The admin tab exposes:
+The page has:
 
 - A **library** of unlimited named word lists (`CharadesWordListEntity`
   rows), each with a per-card difficulty. Paste-import accepts one phrase
@@ -389,7 +444,7 @@ QA test cases can file and track GitHub issues. Configure with:
 endpoints answer `503` with the reason, and the background reconciler logs once
 and idles. A server with no GitHub credentials is a normal deployment.
 
-UI: **Activity → Test cases** (`/activity?tab=testcases`). File or unlink an
+UI: **Client tests** (`/tests`). File or unlink an
 issue per case, or reconcile them all. The buttons disable themselves with an
 explanation when GitHub is unconfigured rather than failing on click.
 

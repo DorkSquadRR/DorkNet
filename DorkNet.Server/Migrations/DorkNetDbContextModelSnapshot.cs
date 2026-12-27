@@ -1187,6 +1187,9 @@ namespace DorkNet.Server.Migrations
                     b.Property<long>("RecipientPlayerId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("TEXT");
+
                     b.Property<long>("SourceStoreItemId")
                         .HasColumnType("INTEGER");
 
@@ -1199,6 +1202,9 @@ namespace DorkNet.Server.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("RecipientPlayerId", "Consumed");
+
+                    b.HasIndex("RecipientPlayerId", "RequestId")
+                        .IsUnique();
 
                     b.ToTable("GiftPackages");
                 });
@@ -1773,6 +1779,48 @@ namespace DorkNet.Server.Migrations
                     b.ToTable("PlatformIgnores");
                 });
 
+            modelBuilder.Entity("DorkNet.Server.Data.Entities.PlayerActivityEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("Amount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Detail")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("InstanceId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("PlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("RefId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("At");
+
+                    b.HasIndex("InstanceId");
+
+                    b.HasIndex("PlayerId", "At");
+
+                    b.ToTable("PlayerActivity");
+                });
+
             modelBuilder.Entity("DorkNet.Server.Data.Entities.PlayerDeviceEntity", b =>
                 {
                     b.Property<long>("Id")
@@ -2076,6 +2124,33 @@ namespace DorkNet.Server.Migrations
                         .IsUnique();
 
                     b.ToTable("PlayerInventory");
+                });
+
+            modelBuilder.Entity("DorkNet.Server.Data.Entities.PlayerNoteEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("AdminPlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("PlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PlayerId");
+
+                    b.ToTable("PlayerNotes");
                 });
 
             modelBuilder.Entity("DorkNet.Server.Data.Entities.PlayerSettingEntity", b =>
@@ -2464,6 +2539,103 @@ namespace DorkNet.Server.Migrations
                     b.HasIndex("TargetPlayerId");
 
                     b.ToTable("Reports");
+                });
+
+            modelBuilder.Entity("DorkNet.Server.Data.Entities.RequestFailureEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Error")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("PlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Route")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("At");
+
+                    b.HasIndex("Route", "At");
+
+                    b.ToTable("RequestFailures");
+                });
+
+            modelBuilder.Entity("DorkNet.Server.Data.Entities.RequestMetricEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Count")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Failed")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Ms10")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Ms100")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Ms1000")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Ms150")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Ms25")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Ms250")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Ms2500")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Ms50")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Ms500")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Ms75")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("MsOver")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Refused")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Route")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("At");
+
+                    b.ToTable("RequestMetrics");
                 });
 
             modelBuilder.Entity("DorkNet.Server.Data.Entities.RoomBanEntity", b =>
@@ -3313,6 +3485,29 @@ namespace DorkNet.Server.Migrations
                         .IsUnique();
 
                     b.ToTable("RoyalePlayerProgress");
+                });
+
+            modelBuilder.Entity("DorkNet.Server.Data.Entities.ServerSampleEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("At")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("PlayersOnline")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("RoomsOpen")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("At")
+                        .IsUnique();
+
+                    b.ToTable("ServerSamples");
                 });
 
             modelBuilder.Entity("DorkNet.Server.Data.Entities.ServerSettingsEntity", b =>

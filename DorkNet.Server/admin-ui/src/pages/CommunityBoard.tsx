@@ -1,25 +1,31 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, get } from '../lib/api';
-import { assetCdnUrl, imageCdnUrl, type CommunityBoardState, type Player, type Room } from '../lib/types';
-import { useApi } from '../lib/useApi';
+import { nameOf } from '../lib/ops';
+import { assetCdnUrl, imageCdnUrl, type CommunityBoardState, type PlayerDetail, type Room } from '../lib/types';
+import { useLive } from '../lib/useLive';
 import { PageHeader } from '../components/PageHeader';
+import { Loading, LoadError, Panel } from '../components/Panel';
+import { PlayerCell } from '../components/PlayerAvatar';
+import { PlayerPicker } from '../components/PlayerPicker';
 import { useToast } from '../components/Toast';
 import { Plus, Trash } from '../components/Icons';
 
-export function CommunityBoard({ embedded }: { embedded?: boolean } = {}) {
-  const { data: roomList } = useApi<Room[]>('/rooms');
-  const { data: players } = useApi<Player[]>('/players?take=500');
+export function CommunityBoard() {
+  const { data: roomList } = useLive<Room[]>('/rooms');
   const [state, setState] = useState<CommunityBoardState | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const toast = useToast();
 
-  useEffect(() => {
-    get<CommunityBoardState>('/communityboard').then(setState).catch(e => setErr((e as Error).message));
-  }, []);
+  const [saved, setSaved] = useState('');
+  const load = () => {
+    get<CommunityBoardState>('/communityboard').then(s => { setState(s); setSaved(JSON.stringify(s)); setErr(null); }).catch(e => setErr((e as Error).message));
+  };
+  useEffect(load, []);
+  const header = (actions?: React.ReactNode) => <PageHeader title="Community board" blurb="The board in every player's dorm. Changes show the next time they load it." actions={actions} />;
 
-  if (err) return <div className="card border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger">{err}</div>;
-  if (!state) return <div className="py-10 text-center text-xs text-ink-400">Loading…</div>;
+  if (!state) return <div>{header()}{err ? <LoadError what="the board" error={err} onRetry={load} /> : <Loading what="the board" />}</div>;
+  const changed = JSON.stringify(state) !== saved;
 
   const save = async () => {
     setBusy(true);
@@ -27,9 +33,11 @@ export function CommunityBoard({ embedded }: { embedded?: boolean } = {}) {
       // Server-side `CommunityBoardService.UpdateAsync` replaces every
       // field — null nested objects clear that section. We send the
       // whole state on every save, no PATCH semantics.
-      const saved = await api<CommunityBoardState>('/communityboard', { method: 'POST', body: state });
-      setState(saved);
-      toast.push('Community board saved', 'success');
+      const now = await api<CommunityBoardState>('/communityboard', { method: 'POST', body: state });
+      // Keep what was typed while it was saving.
+      setState(current => (current === state ? now : current));
+      setSaved(JSON.stringify(now));
+      toast.push('The board is saved.', 'success');
     } catch (e) {
       toast.push((e as Error).message, 'error');
     } finally {
@@ -37,23 +45,15 @@ export function CommunityBoard({ embedded }: { embedded?: boolean } = {}) {
     }
   };
 
-  const saveBtn = <button onClick={save} disabled={busy} className="btn-primary text-xs">{busy ? 'Saving…' : 'Save all'}</button>;
-
   return (
     <div>
-      {embedded ? (
-        <div className="flex justify-end mb-4 sm:-mt-14">{saveBtn}</div>
-      ) : (
-        <PageHeader
-          title="Community board"
-          blurb="The dorm community panel the watch fetches from /api/communityboard/v1/current. Edits go live instantly."
-          actions={saveBtn}
-        />
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {header(<>
+        {changed && <span className="text-[13px] text-ink-400">Not saved yet</span>}
+        <button type="button" onClick={save} disabled={busy || !changed} className="btn-primary">{busy ? 'Saving…' : 'Save the board'}</button>
+      </>)}
+      <div className="grid items-start gap-3.5 lg:grid-cols-2">
         <Announcement state={state} setState={setState} />
-        <FeaturedPlayer state={state} setState={setState} players={players ?? []} />
+        <FeaturedPlayer state={state} setState={setState} />
         <FeaturedRoomGroup state={state} setState={setState} rooms={roomList ?? []} />
         <InstagramImages state={state} setState={setState} />
         <Videos state={state} setState={setState} />
@@ -72,13 +72,12 @@ interface SectionProps {
 function Announcement({ state, setState }: SectionProps) {
   const a = state.currentAnnouncement;
   return (
-    <Panel title="Announcement" blurb="Top-of-board banner. Clear to hide.">
-      <label className="flex items-center gap-2 text-sm text-ink-200 mb-2">
+    <Section title="Announcement" blurb="At the top of the board.">
+      <label className="flex items-center gap-2 mb-3">
         <input
           type="checkbox"
           checked={!!a}
           onChange={e => setState({ ...state, currentAnnouncement: e.target.checked ? { message: '', moreInfoUrl: '' } : null })}
-          className="size-4 accent-brand-500"
         />
         Show announcement
       </label>
@@ -92,7 +91,7 @@ function Announcement({ state, setState }: SectionProps) {
               className="input"
             />
           </Field>
-          <Field label="More-info URL (optional)">
+          <Field label="Link for more (optional)">
             <input
               value={a.moreInfoUrl}
               onChange={e => setState({ ...state, currentAnnouncement: { ...a, moreInfoUrl: e.target.value } })}
@@ -102,43 +101,39 @@ function Announcement({ state, setState }: SectionProps) {
           </Field>
         </div>
       )}
-    </Panel>
+    </Section>
   );
 }
 
-function FeaturedPlayer({ state, setState, players }: SectionProps & { players: Player[] }) {
+function FeaturedPlayer({ state, setState }: SectionProps) {
   const fp = state.featuredPlayer;
+  const { data: player } = useLive<PlayerDetail>(fp?.id ? `/players/${fp.id}` : null);
   return (
-    <Panel title="Featured player" blurb="One spotlit account on the board.">
-      <label className="flex items-center gap-2 text-sm text-ink-200 mb-2">
+    <Section title="Featured player" blurb="One player in the spotlight.">
+      <label className="flex items-center gap-2 mb-3">
         <input
           type="checkbox"
           checked={!!fp}
           onChange={e => setState({ ...state, featuredPlayer: e.target.checked ? { id: 0, titleOverride: '', urlOverride: '' } : null })}
-          className="size-4 accent-brand-500"
         />
         Feature a player
       </label>
       {fp && (
         <div className="space-y-2">
-          <Field label="Player">
-            <select
-              value={fp.id || ''}
-              onChange={e => setState({ ...state, featuredPlayer: { ...fp, id: parseInt(e.target.value || '0') } })}
-              className="input"
-            >
-              <option value="">— pick a player —</option>
-              {players.map(p => <option key={p.id} value={p.id}>{p.displayName || p.username}, @{p.username}, #{p.id}</option>)}
-            </select>
-          </Field>
-          <Field label="Title override (optional)">
+          <div>
+            <span className="label mb-1 block">Player</span>
+            {fp.id
+              ? <div className="flex items-center justify-between gap-3"><PlayerCell id={fp.id} username={player?.username ?? `#${fp.id}`} name={player ? nameOf(player) : `#${fp.id}`} image={player?.profileImageName} /><button type="button" className="btn-secondary btn-sm" onClick={() => setState({ ...state, featuredPlayer: { ...fp, id: 0 } })}>Choose another</button></div>
+              : <PlayerPicker label="Player to feature" onPick={p => setState({ ...state, featuredPlayer: { ...fp, id: p.id } })} />}
+          </div>
+          <Field label="Title instead of their name (optional)">
             <input
               value={fp.titleOverride}
               onChange={e => setState({ ...state, featuredPlayer: { ...fp, titleOverride: e.target.value } })}
               className="input"
             />
           </Field>
-          <Field label="URL override (optional)">
+          <Field label="Link instead of their profile (optional)">
             <input
               value={fp.urlOverride}
               onChange={e => setState({ ...state, featuredPlayer: { ...fp, urlOverride: e.target.value } })}
@@ -148,20 +143,19 @@ function FeaturedPlayer({ state, setState, players }: SectionProps & { players: 
           </Field>
         </div>
       )}
-    </Panel>
+    </Section>
   );
 }
 
 function FeaturedRoomGroup({ state, setState, rooms }: SectionProps & { rooms: Room[] }) {
   const g = state.featuredRoomGroup;
   return (
-    <Panel title="Featured rooms" blurb="Card carousel labeled with the group name.">
-      <label className="flex items-center gap-2 text-sm text-ink-200 mb-2">
+    <Section title="Featured rooms" blurb="A row of rooms under one name.">
+      <label className="flex items-center gap-2 mb-3">
         <input
           type="checkbox"
           checked={!!g}
           onChange={e => setState({ ...state, featuredRoomGroup: e.target.checked ? { name: '', featuredRooms: [] } : null })}
-          className="size-4 accent-brand-500"
         />
         Feature a room group
       </label>
@@ -184,13 +178,13 @@ function FeaturedRoomGroup({ state, setState, rooms }: SectionProps & { rooms: R
                     }}
                     className="input flex-1"
                   >
-                    <option value="">— pick a room —</option>
+                    <option value="">Choose a room</option>
                     {rooms.map(r => <option key={r.id} value={r.id}>{r.name}, #{r.id}</option>)}
                   </select>
                   <button
                     type="button"
                     onClick={() => setState({ ...state, featuredRoomGroup: { ...g, featuredRooms: g.featuredRooms.filter((_, j) => j !== i) } })}
-                    className="btn-ghost text-xs text-danger"
+                    className="btn-ghost" aria-label="Remove this room"
                   >
                     <Trash />
                   </button>
@@ -199,21 +193,21 @@ function FeaturedRoomGroup({ state, setState, rooms }: SectionProps & { rooms: R
               <button
                 type="button"
                 onClick={() => setState({ ...state, featuredRoomGroup: { ...g, featuredRooms: [...g.featuredRooms, 0] } })}
-                className="btn-secondary text-xs self-start"
+                className="btn-secondary self-start"
               >
-                <Plus /> Add room
+                <Plus /> Add a room
               </button>
             </div>
           </div>
         </div>
       )}
-    </Panel>
+    </Section>
   );
 }
 
 function InstagramImages({ state, setState }: SectionProps) {
   return (
-    <Panel title="Instagram images" blurb="Pick an image to upload — the file gets stored as a RoomDataBlob and served via img.localhost. The optional URL field is the click-through target on the board.">
+    <Section title="Pictures" blurb="Shown on the board. The link opens when someone picks the picture.">
       <div className="flex flex-col gap-2">
         {state.instagramImages.map((img, i) => (
           <InstagramImageRow
@@ -230,12 +224,12 @@ function InstagramImages({ state, setState }: SectionProps) {
         <button
           type="button"
           onClick={() => setState({ ...state, instagramImages: [...state.instagramImages, { imageName: '', imageUrl: '' }] })}
-          className="btn-secondary text-xs self-start"
+          className="btn-secondary self-start"
         >
-          <Plus /> Add image
+          <Plus /> Add a picture
         </button>
       </div>
-    </Panel>
+    </Section>
   );
 }
 
@@ -255,7 +249,7 @@ function InstagramImageRow({
   const handleFile = async (file: File) => {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      toast.push('Please pick an image file', 'error');
+      toast.push('Choose a picture.', 'error');
       return;
     }
     setUploading(true);
@@ -267,7 +261,7 @@ function InstagramImageRow({
         { method: 'POST', formData: fd, timeoutMs: 60_000 },
       );
       onChange({ imageName: res.imageName, imageUrl: img.imageUrl });
-      toast.push(res.reused ? 'Image already on file — reused' : `Uploaded (${(res.bytes / 1024).toFixed(0)} KB)`, 'success');
+      toast.push('Picture added. Save the board to keep it.', 'success');
     } catch (e) {
       toast.push((e as Error).message, 'error');
     } finally {
@@ -279,18 +273,19 @@ function InstagramImageRow({
   const preview = imageCdnUrl(img.imageName, 'width=128&sig=p1');
 
   return (
-    <div className="rounded border border-ink-800 p-2 flex gap-2 items-start">
-      <div
-        className="shrink-0 size-16 rounded bg-ink-900 border border-ink-800 overflow-hidden flex items-center justify-center cursor-pointer hover:border-brand-500"
+    <div className="flex items-start gap-3 border-t border-ink-800 pt-3 first:border-0 first:pt-0">
+      <button
+        type="button"
+        className="shrink-0 size-16 rounded bg-ink-850 overflow-hidden flex items-center justify-center"
         onClick={() => fileInput.current?.click()}
-        title="Click to upload"
+        aria-label="Choose a picture"
       >
         {preview ? (
           <img src={preview} className="size-full object-cover" alt="" />
         ) : (
-          <span className="text-xs text-ink-500 px-1 text-center">{uploading ? 'Uploading…' : 'Pick image'}</span>
+          <span className="text-xs text-ink-400 px-1 text-center">{uploading ? 'Uploading…' : 'Add a picture'}</span>
         )}
-      </div>
+      </button>
       <input
         ref={fileInput}
         type="file"
@@ -304,25 +299,26 @@ function InstagramImageRow({
             type="button"
             onClick={() => fileInput.current?.click()}
             disabled={uploading}
-            className="btn-secondary text-xs"
+            className="btn-secondary"
           >
             {uploading ? 'Uploading…' : preview ? 'Replace' : 'Upload'}
           </button>
           <span className="font-mono text-xs text-ink-400 truncate flex-1" title={img.imageName}>
-            {img.imageName || <span className="italic text-ink-600">no image yet</span>}
+            {img.imageName || <span className="font-sans">No picture yet</span>}
           </span>
         </div>
         <input
           value={img.imageUrl}
           onChange={e => onChange({ ...img, imageUrl: e.target.value })}
-          placeholder="https://instagram.com/p/… (click-through URL)"
+          placeholder="https://… (optional link)"
+          aria-label="Link"
           className="input text-xs"
         />
       </div>
       <button
         type="button"
         onClick={onRemove}
-        className="btn-ghost text-xs text-danger self-start"
+        className="btn-ghost self-start" aria-label="Remove this picture"
       >
         <Trash />
       </button>
@@ -332,9 +328,9 @@ function InstagramImageRow({
 
 function Videos({ state, setState }: SectionProps) {
   return (
-    <Panel
+    <Section
       title="Videos"
-      blurb="Upload an .mp4/.webm/.mov (≤100 MB) plus a thumbnail image — the files land in RoomDataBlobs and are served from cdn / img. Or skip the upload and paste a SourceUrl pointing at YouTube / etc. for an externally-hosted video."
+      blurb="Upload an MP4, WebM or MOV of up to 100 MB, or paste a link to a video somewhere else."
     >
       <div className="flex flex-col gap-3">
         {state.videos.map((v, i) => (
@@ -352,12 +348,12 @@ function Videos({ state, setState }: SectionProps) {
         <button
           type="button"
           onClick={() => setState({ ...state, videos: [...state.videos, { blobName: '', title: '', description: '', thumbnailBlobName: '', sourceUrl: '' }] })}
-          className="btn-secondary text-xs self-start"
+          className="btn-secondary self-start"
         >
-          <Plus /> Add video
+          <Plus /> Add a video
         </button>
       </div>
-    </Panel>
+    </Section>
   );
 }
 
@@ -456,11 +452,11 @@ function VideoRow({
   const handleVideoFile = async (file: File) => {
     if (!file) return;
     if (!file.type.startsWith('video/') && !/\.(mp4|webm|mov|m4v)$/i.test(file.name)) {
-      toast.push('Pick a video file (.mp4 / .webm / .mov / .m4v)', 'error');
+      toast.push('Choose an MP4, WebM or MOV video.', 'error');
       return;
     }
     if (file.size > 100_000_000) {
-      toast.push('Max 100 MB — host larger files externally and use the SourceUrl field', 'error');
+      toast.push('That is over 100 MB. Put it on another site and paste the link instead.', 'error');
       return;
     }
     setUploadingVideo(true);
@@ -480,7 +476,7 @@ function VideoRow({
         { method: 'POST', formData: fd, timeoutMs: 300_000 },
       );
       let next = { ...video, blobName: res.blobName };
-      toast.push(res.reused ? 'Video already on file — reused' : `Uploaded video (${(res.bytes / 1024 / 1024).toFixed(1)} MB)`, 'success');
+      toast.push('Video added. Save the board to keep it.', 'success');
 
       // Upload the captured frame as the thumbnail. Skipped silently if
       // the canvas grab failed (e.g. CORS-tainted decode on some
@@ -498,14 +494,13 @@ function VideoRow({
               { method: 'POST', formData: tfd, timeoutMs: 60_000 },
             );
             next = { ...next, thumbnailBlobName: thumbRes.blobName };
-            toast.push(thumbRes.reused ? 'Frame thumbnail reused' : 'Captured first-frame thumbnail', 'success');
           } catch (e) {
-            toast.push(`Auto-thumbnail failed: ${(e as Error).message}`, 'error');
+            toast.push(`The video has no picture yet: ${(e as Error).message}`, 'error');
           } finally {
             setUploadingThumb(false);
           }
         } else {
-          toast.push('Could not decode a frame for the thumbnail — pick one manually', 'error');
+          toast.push("Couldn't read a frame from the video. Choose a picture yourself.", 'error');
         }
       }
       onChange(next);
@@ -523,7 +518,7 @@ function VideoRow({
   const handleThumbFile = async (file: File) => {
     if (!file) return;
     if (!file.type.startsWith('image/')) {
-      toast.push('Pick an image file for the thumbnail', 'error');
+      toast.push('Choose a picture.', 'error');
       return;
     }
     setUploadingThumb(true);
@@ -535,7 +530,7 @@ function VideoRow({
         { method: 'POST', formData: fd, timeoutMs: 60_000 },
       );
       onChange({ ...video, thumbnailBlobName: res.blobName });
-      toast.push(res.reused ? 'Thumbnail already on file — reused' : `Uploaded thumbnail (${(res.bytes / 1024).toFixed(0)} KB)`, 'success');
+      toast.push('Picture added. Save the board to keep it.', 'success');
     } catch (e) {
       toast.push((e as Error).message, 'error');
     } finally {
@@ -545,20 +540,21 @@ function VideoRow({
   };
 
   return (
-    <div className="rounded border border-ink-800 p-3 space-y-2">
+    <div className="space-y-3 border-t border-ink-800 pt-3 first:border-0 first:pt-0">
       <div className="flex gap-3 items-start">
         {/* Thumbnail tile — click-to-pick like InstagramImageRow */}
-        <div
-          className="shrink-0 size-20 rounded bg-ink-900 border border-ink-800 overflow-hidden flex items-center justify-center cursor-pointer hover:border-brand-500"
+        <button
+          type="button"
+          className="shrink-0 size-20 rounded bg-ink-850 overflow-hidden flex items-center justify-center"
           onClick={() => thumbInput.current?.click()}
-          title="Click to upload thumbnail"
+          aria-label="Choose a picture"
         >
           {thumbPreview ? (
             <img src={thumbPreview} className="size-full object-cover" alt="" />
           ) : (
-            <span className="text-xs text-ink-500 px-1 text-center">{uploadingThumb ? 'Uploading…' : 'Pick thumb'}</span>
+            <span className="text-xs text-ink-400 px-1 text-center">{uploadingThumb ? 'Uploading…' : 'Add a picture'}</span>
           )}
-        </div>
+        </button>
         <input
           ref={thumbInput}
           type="file"
@@ -572,12 +568,14 @@ function VideoRow({
             value={video.title}
             onChange={e => onChange({ ...video, title: e.target.value })}
             placeholder="Title"
+            aria-label="Video title"
             className="input text-xs"
           />
           <textarea
             value={video.description}
             onChange={e => onChange({ ...video, description: e.target.value })}
             placeholder="Description"
+            aria-label="Video description"
             rows={2}
             className="input text-xs"
           />
@@ -586,7 +584,7 @@ function VideoRow({
         <button
           type="button"
           onClick={onRemove}
-          className="btn-ghost text-xs text-danger self-start"
+          className="btn-ghost self-start"
           title="Remove video"
         >
           <Trash />
@@ -600,7 +598,7 @@ function VideoRow({
             type="button"
             onClick={() => videoInput.current?.click()}
             disabled={uploadingVideo}
-            className="btn-secondary text-xs"
+            className="btn-secondary"
           >
             {uploadingVideo ? 'Uploading…' : video.blobName ? 'Replace video' : 'Upload video'}
           </button>
@@ -614,23 +612,22 @@ function VideoRow({
           {/* Auto-thumbnail toggle. Lives next to the upload button so
               the admin sets it BEFORE clicking — checking it after the
               upload is too late, the File reference is gone. */}
-          <label className="flex items-center gap-1.5 text-xs text-ink-300 cursor-pointer" title="Capture the first decoded frame from the uploaded video and store it as the thumbnail.">
+          <label className="flex items-center gap-2 text-[13px]" title="Capture the first decoded frame from the uploaded video and store it as the thumbnail.">
             <input
               type="checkbox"
               checked={autoThumb}
               onChange={e => setAutoThumb(e.target.checked)}
-              className="size-3.5 accent-brand-500"
             />
-            Auto-thumb from first frame
+            Use its first frame as the picture
           </label>
           <span className="font-mono text-xs text-ink-400 truncate flex-1" title={video.blobName}>
-            {video.blobName || <span className="italic text-ink-600">no video uploaded (use SourceUrl for external hosts)</span>}
+            {video.blobName || <span className="font-sans">No video uploaded</span>}
           </span>
           {video.blobName && (
             <button
               type="button"
               onClick={() => onChange({ ...video, blobName: '' })}
-              className="btn-ghost text-xs py-0.5 px-1.5 text-danger"
+              className="btn-ghost py-0.5 px-1.5 text-danger"
               title="Clear uploaded video"
             >Clear</button>
           )}
@@ -648,21 +645,16 @@ function VideoRow({
       <input
         value={video.sourceUrl}
         onChange={e => onChange({ ...video, sourceUrl: e.target.value })}
-        placeholder="SourceUrl — external video URL (YouTube etc.). Leave blank if you uploaded above."
+        placeholder="https://… (only for a video somewhere else)"
+        aria-label="Link to the video"
         className="input text-xs"
       />
     </div>
   );
 }
 
-function Panel({ title, blurb, children }: { title: string; blurb?: string; children: React.ReactNode }) {
-  return (
-    <div className="card !p-4">
-      <h2 className="text-sm font-semibold text-ink-50">{title}</h2>
-      {blurb && <p className="text-xs text-ink-400 mb-3">{blurb}</p>}
-      <div>{children}</div>
-    </div>
-  );
+function Section({ title, blurb, children }: { title: string; blurb: string; children: React.ReactNode }) {
+  return <Panel title={title}><p className="-mt-2 mb-3 text-[13px] text-ink-400">{blurb}</p>{children}</Panel>;
 }
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {

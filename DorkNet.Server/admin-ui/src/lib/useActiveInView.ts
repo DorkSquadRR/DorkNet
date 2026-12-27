@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react';
 
 // Narrow screens scroll the tab strips sideways. This keeps the active item
-// of a strip visible, for example after opening a link to its last tab or narrowing the window. It
-// moves only the strip itself, never the page.
+// of a strip visible, for example after opening a link to its last tab or
+// narrowing the window. It moves only the strip itself, never the page.
 export function useActiveInView<E extends HTMLElement>(active: string) {
   const strip = useRef<E>(null);
   useEffect(() => {

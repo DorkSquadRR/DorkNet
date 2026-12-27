@@ -1,8 +1,18 @@
-import { useEffect, useState } from 'react';
-import { api, get } from '../lib/api';
+import { useState } from 'react';
+import { Link } from 'react-router';
+import { post } from '../lib/api';
+import { announceChange, useChanges } from '../lib/changes';
+import { absoluteTime, relativeTime, shortDate } from '../lib/format';
+import { plural } from '../lib/ops';
+import { useLive } from '../lib/useLive';
+import { Confirm } from '../components/Confirm';
+import { Empty } from '../components/Empty';
+import { Plus } from '../components/Icons';
+import { Modal } from '../components/Modal';
 import { PageHeader } from '../components/PageHeader';
+import { Loading, LoadError } from '../components/Panel';
+import { Status, type StatusKind } from '../components/Status';
 import { useToast } from '../components/Toast';
-import { Plus, RefreshCw } from '../components/Icons';
 
 interface SignupCode {
   id: number;
@@ -17,169 +27,128 @@ interface SignupCode {
   status: 'active' | 'redeemed' | 'revoked' | 'expired';
 }
 
-const STATUS_BADGE: Record<SignupCode['status'], string> = {
-  active: 'badge-online',
-  redeemed: 'badge-admin',
-  revoked: 'badge-banned',
-  expired: 'badge-neutral',
+const STATES: Record<SignupCode['status'], { kind: StatusKind; word: string }> = {
+  active: { kind: 'ok', word: 'Ready to use' },
+  redeemed: { kind: 'off', word: 'Used' },
+  revoked: { kind: 'bad', word: 'Revoked' },
+  expired: { kind: 'warn', word: 'Expired' },
 };
 
-export function SignupCodes({ embedded }: { embedded?: boolean } = {}) {
-  const [codes, setCodes] = useState<SignupCode[] | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+export function SignupCodes() {
+  const toast = useToast();
+  const { data, error, refresh } = useLive<SignupCode[]>('/signup-codes', 30_000);
+  useChanges(refresh);
+  const [creating, setCreating] = useState(false);
+  const [revoking, setRevoking] = useState<SignupCode | null>(null);
+  const ready = data?.filter(c => c.status === 'active').length ?? 0;
+  const copy = async (code: string) => {
+    try { await navigator.clipboard.writeText(code); toast.push('Code copied.', 'success'); }
+    catch { toast.push("The browser didn't allow copying. Select the code yourself.", 'error'); }
+  };
+  return (
+    <div>
+      <PageHeader
+        title="Sign-up codes"
+        note={data && `${plural(ready, 'code')} ready to use`}
+        blurb="Each code makes one account, also while new accounts are turned off. Players enter it on the website, at /join."
+        actions={<button type="button" className="btn-primary" onClick={() => setCreating(true)}><Plus /> New code…</button>}
+      />
+      {error && <LoadError what="the codes" error={error} onRetry={refresh} className="mb-3.5" />}
+      <div className="card">
+        {!data && !error && <Loading what="codes" />}
+        {data?.length === 0 && <Empty title="No codes yet" blurb="Make one for each person you want to let in." />}
+        {data && data.length > 0 && (
+          <div className="table-scroll">
+            <table className="data min-w-[760px]">
+              <thead><tr><th>Code</th><th>For</th><th>State</th><th>Used by</th><th>Ends</th><th><span className="sr-only">Actions</span></th></tr></thead>
+              <tbody>
+                {data.map(c => (
+                  <tr key={c.id} className="table-row-hover">
+                    <td className="font-mono">{c.code}</td>
+                    <td>{c.descriptor || '—'}<div className="text-[13px] text-ink-400" title={absoluteTime(c.createdAt)}>Made {shortDate(c.createdAt)}</div></td>
+                    <td><Status kind={STATES[c.status].kind}>{STATES[c.status].word}</Status></td>
+                    <td>{c.redeemedByPlayerId ? <><Link to={`/players/${c.redeemedByPlayerId}`} className="font-medium hover:underline">{c.redeemedByUsername ?? `#${c.redeemedByPlayerId}`}</Link><div className="text-[13px] text-ink-400" title={absoluteTime(c.redeemedAt)}>{relativeTime(c.redeemedAt)}</div></> : '—'}</td>
+                    <td title={c.expiresAt ? absoluteTime(c.expiresAt) : undefined}>{c.expiresAt ? relativeTime(c.expiresAt) : 'Never'}</td>
+                    <td className="num whitespace-nowrap">
+                      {c.status === 'active' && <>
+                        <button type="button" className="btn-secondary btn-sm" onClick={() => copy(c.code)} aria-label={`Copy ${c.code}`}>Copy</button>{' '}
+                        <button type="button" className="btn-warn btn-sm" onClick={() => setRevoking(c)} aria-label={`Revoke ${c.code}`}>Revoke…</button>
+                      </>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+      {creating && <NewCode onClose={() => setCreating(false)} onCopy={copy} />}
+      <Confirm
+        open={!!revoking}
+        onClose={() => setRevoking(null)}
+        title={`Revoke ${revoking?.code}`}
+        body={`${revoking?.descriptor ? `The code for ${revoking.descriptor}` : 'This code'} can't be used any more.`}
+        confirmLabel="Revoke code"
+        destructive
+        onConfirm={async () => {
+          try { await post(`/signup-codes/${revoking!.id}/revoke`); toast.push('Code revoked.', 'success'); }
+          catch (e) { toast.push(`The code wasn't revoked: ${(e as Error).message}`, 'error'); }
+          announceChange();
+        }}
+      />
+    </div>
+  );
+}
+
+function NewCode({ onClose, onCopy }: { onClose: () => void; onCopy: (code: string) => void }) {
   const [descriptor, setDescriptor] = useState('');
   const [expiresAt, setExpiresAt] = useState('');
   const [busy, setBusy] = useState(false);
-  const toast = useToast();
-
-  const load = async () => {
-    try {
-      setCodes(await get<SignupCode[]>('/signup-codes'));
-      setErr(null);
-    } catch (e) {
-      setErr((e as Error).message);
-    }
-  };
-
-  useEffect(() => { void load(); }, []);
-
-  const generate = async () => {
+  const [error, setError] = useState<string | null>(null);
+  const [made, setMade] = useState<{ code: string; who: string } | null>(null);
+  const create = async (e: React.FormEvent) => {
+    e.preventDefault();
     setBusy(true);
+    setError(null);
+    const who = descriptor.trim();
     try {
-      const created = await api<{ code: string }>('/signup-codes', {
-        method: 'POST',
-        body: {
-          Descriptor: descriptor.trim(),
-          ExpiresAt: expiresAt ? new Date(expiresAt).toISOString() : null,
-        },
-      });
-      setDescriptor('');
-      setExpiresAt('');
-      toast.push(`Code ${created.code} created.`, 'success');
-      await load();
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
+      const { code } = await post<{ code: string }>('/signup-codes', { Descriptor: who, ExpiresAt: expiresAt ? new Date(expiresAt).toISOString() : null });
+      setMade({ code, who });
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setBusy(false);
+      announceChange();
     }
   };
-
-  const revoke = async (id: number, code: string) => {
-    if (!confirm(`Revoke code ${code}? It can no longer be redeemed.`)) return;
-    try {
-      await api(`/signup-codes/${id}/revoke`, { method: 'POST' });
-      toast.push('Code revoked.', 'success');
-      await load();
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    }
-  };
-
-  const copy = async (code: string) => {
-    try {
-      await navigator.clipboard.writeText(code);
-      toast.push('Code copied.', 'success');
-    } catch {
-      toast.push('Copy failed — select it manually.', 'error');
-    }
-  };
-
-  const refreshBtn = (
-    <button onClick={load} className="btn-secondary text-xs">
-      <RefreshCw />
-      Refresh
-    </button>
-  );
-
+  if (made) {
+    return (
+      <Modal title="New sign-up code" open size="sm" onClose={onClose} footer={<>
+        <button type="button" className="btn-secondary" onClick={onClose}>Done</button>
+        <button type="button" className="btn-primary" onClick={() => onCopy(made.code)}>Copy</button>
+      </>}>
+        <p className="mb-2">Send this to {made.who || 'one person'}. It works once.</p>
+        <p className="select-all rounded-md bg-ink-850 px-3 py-3 text-center font-mono text-lg">{made.code}</p>
+      </Modal>
+    );
+  }
   return (
-    <div>
-      {embedded ? (
-        <div className="flex justify-end mb-4 sm:-mt-14">{refreshBtn}</div>
-      ) : (
-        <PageHeader
-          title="Signup codes"
-          blurb="Single-use invite codes. Hand one to a player; they redeem it on the site's /join page to create an account while signups are disabled."
-          actions={refreshBtn}
-        />
-      )}
-
-      {err && (
-        <div className="card border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger mb-4">{err}</div>
-      )}
-
-      <div className="card !p-5 max-w-2xl">
-        <h2 className="text-sm font-semibold text-ink-50">Generate a code</h2>
-        <div className="mt-3 grid gap-3 md:grid-cols-[1fr_auto]">
-          <label className="block">
-            <span className="label">Descriptor (who is this for?)</span>
-            <input
-              className="input mt-1"
-              value={descriptor}
-              onChange={(e) => setDescriptor(e.target.value)}
-              placeholder="e.g. Phil's friend Dana"
-            />
-          </label>
-          <label className="block">
-            <span className="label">Expires (optional)</span>
-            <input
-              type="datetime-local"
-              className="input mt-1"
-              value={expiresAt}
-              onChange={(e) => setExpiresAt(e.target.value)}
-            />
-          </label>
-        </div>
-        <div className="mt-3">
-          <button onClick={generate} disabled={busy} className="btn-primary text-xs">
-            <Plus />
-            {busy ? 'Generating…' : 'Generate code'}
-          </button>
-        </div>
-      </div>
-
-      <div className="card !p-0 mt-5 overflow-hidden">
-        {!codes && !err && <div className="p-6 text-center text-xs text-ink-400">Loading…</div>}
-        {codes && codes.length === 0 && (
-          <div className="p-6 text-center text-xs text-ink-400">No codes yet — generate one above.</div>
-        )}
-        {codes && codes.length > 0 && (
-          <table className="w-full text-sm">
-            <thead className="text-left text-xs text-ink-500 border-b border-ink-800">
-              <tr>
-                <th className="px-4 py-2">Code</th>
-                <th className="px-4 py-2">Descriptor</th>
-                <th className="px-4 py-2">Status</th>
-                <th className="px-4 py-2">Redeemed by</th>
-                <th className="px-4 py-2">Expires</th>
-                <th className="px-4 py-2"></th>
-              </tr>
-            </thead>
-            <tbody>
-              {codes.map((c) => (
-                <tr key={c.id} className="border-b border-ink-900/60">
-                  <td className="px-4 py-2 font-mono text-ink-100">{c.code}</td>
-                  <td className="px-4 py-2 text-ink-300">{c.descriptor || <span className="text-ink-600">—</span>}</td>
-                  <td className="px-4 py-2"><span className={STATUS_BADGE[c.status]}>{c.status}</span></td>
-                  <td className="px-4 py-2 text-ink-300">
-                    {c.redeemedByUsername
-                      ? <span>{c.redeemedByUsername} <span className="text-ink-600">({c.redeemedByPlayerId})</span></span>
-                      : <span className="text-ink-600">—</span>}
-                  </td>
-                  <td className="px-4 py-2 text-ink-400 text-xs">
-                    {c.expiresAt ? new Date(c.expiresAt).toLocaleString() : <span className="text-ink-600">never</span>}
-                  </td>
-                  <td className="px-4 py-2 text-right whitespace-nowrap">
-                    <button onClick={() => copy(c.code)} className="btn-ghost !px-2 !py-1 text-xs">Copy</button>
-                    {c.status === 'active' && (
-                      <button onClick={() => revoke(c.id, c.code)} className="btn-ghost !px-2 !py-1 text-xs text-danger">Revoke</button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-      </div>
-    </div>
+    <Modal title="New sign-up code" open size="sm" onClose={onClose} busy={busy} footer={<>
+      <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
+      <button type="submit" form="new-code" className="btn-primary" disabled={busy}>{busy ? 'Making…' : 'Make code'}</button>
+    </>}>
+      <form id="new-code" onSubmit={create} className="space-y-4">
+        {error && <p role="alert" className="rounded-md bg-[rgb(var(--danger-tint))] px-3 py-2 text-[13.5px] text-danger">{error}</p>}
+        <label className="block">
+          <span className="label mb-1 block">Who is it for?</span>
+          <input className="input" value={descriptor} onChange={e => setDescriptor(e.target.value)} data-autofocus />
+          <span className="mt-1.5 block text-[13px] text-ink-400">Only admins see this.</span>
+        </label>
+        <label className="block">
+          <span className="label mb-1 block">Works until (optional)</span>
+          <input type="datetime-local" className="input" value={expiresAt} onChange={e => setExpiresAt(e.target.value)} />
+        </label>
+      </form>
+    </Modal>
   );
 }

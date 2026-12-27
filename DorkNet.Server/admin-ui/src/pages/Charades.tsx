@@ -1,8 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, get } from '../lib/api';
+import { relativeTime } from '../lib/format';
+import { plural } from '../lib/ops';
+import { Confirm } from '../components/Confirm';
+import { Empty } from '../components/Empty';
 import { PageHeader } from '../components/PageHeader';
+import { Loading, LoadError, Panel } from '../components/Panel';
+import { Status } from '../components/Status';
 import { useToast } from '../components/Toast';
-import { Plus, Trash, RefreshCw } from '../components/Icons';
+import { Plus, Trash } from '../components/Icons';
 
 // Difficulty values mirror the client CNMMMNJJDMM enum (verified in the
 // 2023.03.21 il2cpp dump). The Charades slot uses easy/hard/very-hard; the
@@ -58,11 +64,12 @@ interface WordListsResponse {
   bindings: SlotBindings;
 }
 
-export function Charades({ embedded }: { embedded?: boolean } = {}) {
+export function Charades() {
   const [lists, setLists] = useState<WordList[] | null>(null);
   const [bindings, setBindings] = useState<SlotBindings | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [deleting, setDeleting] = useState<number | null>(null);
   const toast = useToast();
 
   const load = async () => {
@@ -112,7 +119,7 @@ export function Charades({ embedded }: { embedded?: boolean } = {}) {
         body: { Name: l.name, Words: l.words },
       });
       updateLocal(idx, saved);
-      toast.push('Saved.', 'success');
+      toast.push(`${saved.name} is saved.`, 'success');
     } catch (e) {
       toast.push((e as Error).message, 'error');
     }
@@ -121,14 +128,6 @@ export function Charades({ embedded }: { embedded?: boolean } = {}) {
   const removeList = async (idx: number) => {
     if (!lists) return;
     const l = lists[idx];
-    const boundSlot = bindings && (
-      bindings.charades === l.id ||
-      bindings.charadesAprilFoolsDay === l.id ||
-      bindings.icebreakers === l.id);
-    const warn = boundSlot
-      ? ` It's currently live on a slot — that slot will fall back to its built-in list.`
-      : '';
-    if (!confirm(`Delete list "${l.name || '(untitled)'}"?${warn}`)) return;
     try {
       await api(`/charades/wordlists/${l.id}`, { method: 'DELETE' });
       setLists(lists.filter((_, i) => i !== idx));
@@ -138,7 +137,7 @@ export function Charades({ embedded }: { embedded?: boolean } = {}) {
         charadesAprilFoolsDay: cur.charadesAprilFoolsDay === l.id ? 0 : cur.charadesAprilFoolsDay,
         icebreakers: cur.icebreakers === l.id ? 0 : cur.icebreakers,
       } : cur);
-      toast.push('Deleted.', 'success');
+      toast.push('List deleted.', 'success');
     } catch (e) {
       toast.push((e as Error).message, 'error');
     }
@@ -153,7 +152,7 @@ export function Charades({ embedded }: { embedded?: boolean } = {}) {
         body: { Text: text, DefaultDifficulty: defaultDifficulty, Replace: replace },
       });
       updateLocal(idx, saved);
-      toast.push(replace ? 'List replaced from paste.' : 'Cards imported.', 'success');
+      toast.push(replace ? 'The cards are replaced.' : 'The cards are added.', 'success');
     } catch (e) {
       toast.push((e as Error).message, 'error');
     }
@@ -172,7 +171,7 @@ export function Charades({ embedded }: { embedded?: boolean } = {}) {
         },
       });
       setBindings(saved);
-      toast.push('Live slots updated — effective on next card-box refresh.', 'success');
+      toast.push('Saved. Players get it the next time they join a room.', 'success');
     } catch (e) {
       toast.push((e as Error).message, 'error');
     } finally {
@@ -180,83 +179,38 @@ export function Charades({ embedded }: { embedded?: boolean } = {}) {
     }
   };
 
-  const headerActions = (
-    <div className="flex gap-2">
-      <button onClick={load} className="btn-secondary text-xs" disabled={busy}>
-        <RefreshCw className={busy ? 'animate-spin' : ''} /> Refresh
-      </button>
-      <button onClick={addNew} className="btn-primary text-xs" disabled={busy}>
-        <Plus /> New list
-      </button>
-    </div>
-  );
-
+  const doomed = deleting !== null ? lists?.[deleting] : null;
   return (
     <div>
-      {embedded ? (
-        <div className="flex justify-end mb-4 sm:-mt-14">{headerActions}</div>
-      ) : (
-        <PageHeader
-          title="3D Charades words"
-          blurb="Keep an unlimited library of word lists and pick which one is live for each in-game card box. The March 2023 client fetches the bound list at card-box spawn."
-          actions={headerActions}
-        />
-      )}
-
-      {err && (
-        <div className="card border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger mb-4">{err}</div>
-      )}
-
-      {lists === null && !err && (
-        <div className="card !p-6 text-center text-xs text-ink-400">Loading…</div>
-      )}
+      <PageHeader
+        title="Charades words"
+        blurb="Keep as many word lists as you like, and choose which one each card box in the game uses."
+        actions={<button type="button" onClick={addNew} className="btn-primary" disabled={busy || !lists}><Plus /> New list</button>}
+      />
+      {err && <LoadError what="the word lists" error={err} onRetry={load} className="mb-3.5" />}
+      {lists === null && !err && <Loading what="word lists" />}
 
       {lists && bindings && (
-        <div className="card !p-5 mb-5">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-ink-50">Live card slots</h2>
-              <p className="mt-1 text-xs text-ink-400">
-                The client only ever requests these three card sources. Point each at any list in
-                your library to switch decks — no redeploy. Changes apply the next time a card box
-                spawns (room rejoin).
-              </p>
-            </div>
-            <button onClick={saveBindings} disabled={busy} className="btn-primary text-xs shrink-0">
-              {busy ? 'Saving…' : 'Save slots'}
-            </button>
-          </div>
-          <div className="mt-4 grid gap-3 md:grid-cols-3">
+        <Panel title="Used in the game" className="mb-3.5" aside="Players get a change the next time they join a room">
+          <div className="grid gap-4 md:grid-cols-3">
             {SLOTS.map(slot => (
-              <label key={slot.key} className="block rounded-lg border border-ink-800 bg-ink-950/30 p-3">
-                <span className="text-sm font-semibold text-ink-100">{slot.title}</span>
-                <span className="mt-0.5 block text-xs text-ink-500">{slot.blurb}</span>
-                <select
-                  className="input mt-2 text-xs"
-                  value={bindings[slot.key]}
-                  onChange={e => setBindings({ ...bindings, [slot.key]: parseInt(e.target.value) || 0 })}
-                >
-                  <option value={0}>— built-in fallback —</option>
-                  {lists.map(l => (
-                    <option key={l.id} value={l.id}>
-                      {l.name} ({l.words.length})
-                    </option>
-                  ))}
+              <label key={slot.key} className="block">
+                <span className="label mb-1 block">{slot.title}</span>
+                <select className="input" value={bindings[slot.key]} onChange={e => setBindings({ ...bindings, [slot.key]: Number(e.target.value) })}>
+                  <option value={0}>The built-in words</option>
+                  {lists.map(l => <option key={l.id} value={l.id}>{l.name} ({l.words.length})</option>)}
                 </select>
+                <span className="mt-1 block text-[13px] text-ink-400">{slot.blurb}</span>
               </label>
             ))}
           </div>
-        </div>
+          <button type="button" onClick={saveBindings} disabled={busy} className="btn-primary mt-4">{busy ? 'Saving…' : 'Save'}</button>
+        </Panel>
       )}
-
-      {lists && lists.length === 0 && (
-        <div className="card !p-6 text-center text-xs text-ink-400">
-          No lists yet — add one with the button above.
-        </div>
-      )}
+      {lists?.length === 0 && <div className="card"><Empty title="No word lists yet" blurb="The game uses its built-in words." /></div>}
 
       {lists && (
-        <div className="space-y-3">
+        <div className="grid gap-3.5">
           {lists.map((l, i) => (
             <ListEditor
               key={l.id}
@@ -264,12 +218,23 @@ export function Charades({ embedded }: { embedded?: boolean } = {}) {
               liveSlots={liveSlotsFor(l.id, bindings)}
               onChange={next => updateLocal(i, next)}
               onSave={() => saveList(i)}
-              onRemove={() => removeList(i)}
+              onRemove={() => setDeleting(i)}
               onImport={(text, diff, replace) => importInto(i, text, diff, replace)}
             />
           ))}
         </div>
       )}
+      <Confirm
+        open={!!doomed}
+        onClose={() => setDeleting(null)}
+        title={`Delete ${doomed?.name || 'this list'}`}
+        body={doomed && liveSlotsFor(doomed.id, bindings).length > 0
+          ? `The game uses it for ${liveSlotsFor(doomed.id, bindings).join(' and ')}. That goes back to the built-in words.`
+          : "Its words are gone for good. The game doesn't use this list."}
+        confirmLabel="Delete list"
+        destructive
+        onConfirm={() => removeList(deleting!)}
+      />
     </div>
   );
 }
@@ -328,102 +293,56 @@ function ListEditor({
   };
 
   return (
-    <div className="card !p-4">
-      <div className="flex items-center gap-3">
-        <input
-          value={list.name}
-          onChange={e => onChange({ ...list, name: e.target.value })}
-          className="input text-sm font-semibold flex-1 min-w-0"
-          maxLength={128}
-        />
-        {list.isBuiltIn && <span className="badge-admin shrink-0">built-in</span>}
-        {liveSlots.map(s => <span key={s} className="badge-online shrink-0">live: {s}</span>)}
-        <span className="text-xs text-ink-500 shrink-0">{list.words.length} cards</span>
-        <button onClick={() => setOpen(o => !o)} className="btn-secondary text-xs shrink-0">
-          {open ? 'Collapse' : 'Edit'}
-        </button>
-      </div>
-
-      <div className="mt-2 flex flex-wrap gap-1.5 text-xs text-ink-400">
-        {DIFFICULTIES.map(d => counts.get(d.value)
-          ? <span key={d.value} className="badge-neutral">{d.label}: {counts.get(d.value)}</span>
-          : null)}
-      </div>
-
-      {open && (
-        <div className="mt-4 space-y-4">
-          <div className="space-y-2">
-            {list.words.map((w, i) => (
-              <div key={i} className="flex items-center gap-2">
-                <input
-                  value={w.text}
-                  onChange={e => setWord(i, { text: e.target.value })}
-                  placeholder="Card phrase"
-                  className="input text-xs flex-1"
-                  maxLength={256}
-                />
-                <select
-                  value={w.difficulty}
-                  onChange={e => setWord(i, { difficulty: parseInt(e.target.value) })}
-                  className="input text-xs w-32 shrink-0"
-                >
-                  {DIFFICULTIES.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
-                </select>
-                <button onClick={() => removeWord(i)} className="btn-ghost text-xs text-danger shrink-0" title="Remove card">
-                  <Trash />
-                </button>
-              </div>
-            ))}
-            <button onClick={addWord} className="btn-secondary text-xs"><Plus /> Add card</button>
+    <section className="card p-4 sm:px-[18px]" aria-label={list.name}>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="min-w-0 flex-1 basis-52">
+          <h2>{list.name || 'Untitled'}</h2>
+          <div className="text-[13px] text-ink-400">
+            {plural(list.words.length, 'card')}{list.words.length > 0 && `: ${DIFFICULTIES.filter(d => counts.get(d.value)).map(d => `${counts.get(d.value)} ${d.label.toLowerCase()}`).join(', ')}`}. Saved {relativeTime(list.updatedAt)}.
           </div>
-
-          <div className="rounded-lg border border-ink-800 bg-ink-950/30 p-3">
-            <h4 className="text-xs font-semibold text-ink-200">Import from paste</h4>
-            <p className="mt-0.5 text-xs text-ink-500">
-              One phrase per line. Add <span className="font-mono">| easy</span>,{' '}
-              <span className="font-mono">| hard</span>, <span className="font-mono">| veryhard</span> or{' '}
-              <span className="font-mono">| icebreaker</span> after a line to set its difficulty.
-            </p>
-            <textarea
-              value={pasteText}
-              onChange={e => setPasteText(e.target.value)}
-              placeholder={'Dancing\nRiding a bike | hard\nThe concept of time | veryhard'}
-              className="input text-xs w-full mt-2 font-mono"
-              rows={5}
-            />
-            <div className="mt-2 flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-1.5 text-xs text-ink-300">
-                Default difficulty
-                <select
-                  value={pasteDifficulty}
-                  onChange={e => setPasteDifficulty(parseInt(e.target.value))}
-                  className="input text-xs w-28"
-                >
-                  {DIFFICULTIES.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
+        </div>
+        {liveSlots.length > 0 && <Status kind="ok">Used for {liveSlots.join(' and ')}</Status>}
+        {list.isBuiltIn && <span className="badge-neutral">Built in</span>}
+        <button type="button" onClick={() => setOpen(o => !o)} aria-expanded={open} className="btn-secondary">{open ? 'Close' : 'Edit'}</button>
+      </div>
+      {open && (
+        <div className="mt-4 space-y-6 border-t border-ink-800 pt-4">
+          <label className="block max-w-md"><span className="label mb-1 block">Name of the list</span><input value={list.name} onChange={e => onChange({ ...list, name: e.target.value })} className="input" maxLength={128} /></label>
+          <div>
+            <h3 className="mb-2">Cards</h3>
+            <div className="space-y-1.5">
+              {list.words.map((w, i) => (
+                <div key={i} className="flex items-center gap-2">
+                  <input value={w.text} onChange={e => setWord(i, { text: e.target.value })} aria-label={`Card ${i + 1}`} className="input min-w-0 flex-1" maxLength={256} />
+                  <select value={w.difficulty} onChange={e => setWord(i, { difficulty: Number(e.target.value) })} aria-label={`Difficulty of card ${i + 1}`} className="input !w-32 shrink-0">
+                    {DIFFICULTIES.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
+                  </select>
+                  <button type="button" onClick={() => removeWord(i)} className="btn-ghost !px-2" aria-label={`Remove card ${i + 1}, ${w.text}`}><Trash /></button>
+                </div>
+              ))}
+            </div>
+            <button type="button" onClick={addWord} className="btn-secondary mt-2"><Plus /> Add a card</button>
+          </div>
+          <div>
+            <h3>Paste many at once</h3>
+            <p className="mb-2 text-[13px] text-ink-400">One card on each line. Put <code className="font-mono text-xs">| easy</code>, <code className="font-mono text-xs">| hard</code>, <code className="font-mono text-xs">| veryhard</code> or <code className="font-mono text-xs">| icebreaker</code> after it to set how hard it is.</p>
+            <textarea value={pasteText} onChange={e => setPasteText(e.target.value)} aria-label="Cards to add" placeholder={'Dancing\nRiding a bike | hard\nThe concept of time | veryhard'} className="input" rows={5} />
+            <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2">
+              <label className="flex items-center gap-2">Others are
+                <select value={pasteDifficulty} onChange={e => setPasteDifficulty(Number(e.target.value))} className="input !w-32">
+                  {DIFFICULTIES.map(d => <option key={d.value} value={d.value}>{d.label.toLowerCase()}</option>)}
                 </select>
               </label>
-              <label className="flex items-center gap-1.5 text-xs text-ink-300 cursor-pointer">
-                <input type="checkbox" checked={pasteReplace} onChange={e => setPasteReplace(e.target.checked)} />
-                Replace existing cards
-              </label>
-              <div className="flex-1" />
-              <button onClick={runImport} disabled={!pasteText.trim()} className="btn-primary text-xs">
-                {pasteReplace ? 'Replace from paste' : 'Import cards'}
-              </button>
+              <label className="flex items-center gap-2"><input type="checkbox" checked={pasteReplace} onChange={e => setPasteReplace(e.target.checked)} /> Replace the cards in the list</label>
+              <button type="button" onClick={runImport} disabled={!pasteText.trim()} className="btn-secondary sm:ml-auto">{pasteReplace ? 'Replace and save' : 'Add and save'}</button>
             </div>
+          </div>
+          <div className="flex justify-end gap-2 border-t border-ink-800 pt-3">
+            <button type="button" onClick={onRemove} className="btn-warn">Delete list…</button>
+            <button type="button" onClick={onSave} className="btn-primary">Save list</button>
           </div>
         </div>
       )}
-
-      <div className="mt-4 flex flex-wrap items-center gap-3">
-        <span className="text-xs text-ink-600 flex-1">
-          Last saved {new Date(list.updatedAt).toLocaleString()}
-        </span>
-        <button onClick={onSave} className="btn-primary text-xs">Save</button>
-        <button onClick={onRemove} className="btn-ghost text-xs text-danger" title="Delete list">
-          <Trash />
-        </button>
-      </div>
-    </div>
+    </section>
   );
 }

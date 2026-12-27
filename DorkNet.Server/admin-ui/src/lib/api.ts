@@ -52,7 +52,7 @@ export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Pro
       // A write that got no complete answer may still have been applied, so
       // say so: repeating a currency grant or a broadcast would double it.
       const write = (opts.method ?? 'GET').toUpperCase() !== 'GET';
-      const message = !write ? `request timed out (${timeoutMs}ms)`
+      const message = !write ? 'The server took too long to answer.'
         : res?.ok ? 'The server accepted this, but its reply was cut off. Check the result before trying again.'
         : 'The server took too long to answer. This may still have gone through, so check the result before trying again.';
       throw new ApiError(res?.status ?? 0, message);
@@ -63,6 +63,14 @@ export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Pro
   }
 }
 
+// Short codes the server answers with, in words.
+const CODES: Record<string, string> = {
+  player_not_found: "That account doesn't exist any more.",
+  room_not_found: "That room doesn't exist any more.",
+  instance_not_active: 'That room has just emptied.',
+  note_not_found: 'That note is already gone.',
+};
+
 async function readResponse<T>(res: Response): Promise<T> {
   if (res.status === 401) {
     clearSession();
@@ -70,14 +78,19 @@ async function readResponse<T>(res: Response): Promise<T> {
     throw new ApiError(401, 'Unauthorized — sign in again');
   }
   if (!res.ok) {
-    let message = `${res.status} ${res.statusText}`;
+    let message = `${res.status} ${res.statusText}`.trim();
     let bodyJson: unknown;
+    const text = await res.text();
     try {
-      bodyJson = await res.json();
-      const err = bodyJson as { error?: string; error_description?: string; message?: string };
-      if (err?.error) message = err.error + (err.error_description ? ` (${err.error_description})` : '');
-      else if (err?.message) message = err.message;
-    } catch { /* leave message as status */ }
+      bodyJson = JSON.parse(text);
+      const err = bodyJson as { error?: string; error_description?: string; message?: string; Message?: string } | string;
+      if (typeof err === 'string') message = err;
+      else if (err?.message ?? err?.Message) message = (err.message ?? err.Message)!;
+      else if (err?.error) message = CODES[err.error] ?? err.error + (err.error_description ? ` (${err.error_description})` : '');
+    } catch {
+      // Many refusals are one plain sentence; an error page isn't.
+      if (text.length > 0 && text.length < 200 && !text.includes('<')) message = text;
+    }
     throw new ApiError(res.status, message, bodyJson);
   }
 

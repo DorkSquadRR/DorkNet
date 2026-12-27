@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using DorkNet.Server.Services;
+using DorkNet.Server.Services.Operations;
 
 namespace DorkNet.Server.Startup;
 
@@ -29,6 +30,8 @@ public static class RequestTracingExtensions
         var reqLogger = app.Services.GetRequiredService<ILoggerFactory>()
             .CreateLogger("DorkNet.Server.HttpTrace");
         var playerLog = app.Services.GetRequiredService<PlayerLogService>();
+        var operations = app.Services.GetRequiredService<OperationsRecorder>();
+        var adminHost = app.Services.GetRequiredService<DomainConfig>().Sub("admin");
 
         app.Use(async (ctx, next) =>
         {
@@ -160,6 +163,10 @@ public static class RequestTracingExtensions
                     trimmedRequest ?? "", trimmedResponse);
 
                 var pid = Auth.ControllerBaseExtensions.CurrentPlayerId(ctx.User);
+                // A caller that hung up isn't a failed request.
+                if (!ctx.RequestAborted.IsCancellationRequested && IsGameRequest(ctx.Request, adminHost))
+                    operations.Request(RouteOf(ctx), status, sw.ElapsedMilliseconds, pid,
+                        status < 500 ? null : thrown is null ? trimmedResponse : DescribeError(thrown));
                 if (pid is long playerId)
                 {
                     playerLog.Record(new PlayerLogEntry
@@ -178,6 +185,28 @@ public static class RequestTracingExtensions
                 }
             }
         });
+    }
+
+    /// <summary>Requests the health charts are about: what players' games
+    /// ask for. The dashboard's own polling and the website would drown that
+    /// out, and a client download runs for minutes by design.</summary>
+    private static bool IsGameRequest(HttpRequest request, string adminHost) =>
+        !request.Host.Host.Equals(adminHost, StringComparison.OrdinalIgnoreCase)
+        && !request.Path.StartsWithSegments("/api/admin")
+        && !request.Path.StartsWithSegments("/api/site");
+
+    /// <summary>Verb and route template, so <c>/rooms/12</c> and
+    /// <c>/rooms/13</c> count as one thing. Addresses the server doesn't know
+    /// share one name: they can be anything a caller types.</summary>
+    private static string RouteOf(HttpContext ctx) =>
+        ctx.GetEndpoint() is RouteEndpoint { RoutePattern.RawText: { } template }
+            ? $"{ctx.Request.Method} /{template.TrimStart('/')}"
+            : $"{ctx.Request.Method} (unknown address)";
+
+    private static string DescribeError(Exception thrown)
+    {
+        var cause = thrown.GetBaseException();
+        return RedactSecrets($"{cause.GetType().Name}: {cause.Message}") ?? "";
     }
 
     // Property/field names whose values must never reach logs or the admin

@@ -73,6 +73,15 @@ public static class PlayerAccountPurge
             .Where(x => x.AuthorPlayerId == playerId)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.AuthorPlayerId, systemPlayerId));
 
+        deleted += await db.PlayerActivity.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        deleted += await db.PlayerNotes.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        reassigned += await db.PlayerNotes
+            .Where(x => x.AdminPlayerId == playerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.AdminPlayerId, systemPlayerId));
+        reassigned += await db.RequestFailures
+            .Where(x => x.PlayerId == playerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.PlayerId, (long?)null));
+
         deleted += await db.RoomBookmarks.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.RoomVisits.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.RoomRoles.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();

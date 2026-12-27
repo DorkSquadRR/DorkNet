@@ -100,4 +100,9 @@ public class GiftPackageEntity
     /// via <c>StoreService.GrantItemAsync</c>. 0 = legacy gift whose
     /// payload is derived from the wire fields above. Not on wire.</summary>
     public long SourceStoreItemId { get; set; }
+
+    /// <summary>Names one send from the admin panel, so trying again after an
+    /// answer got lost doesn't give the same thing twice. Null for every
+    /// other gift. Not on wire.</summary>
+    public Guid? RequestId { get; set; }
 }

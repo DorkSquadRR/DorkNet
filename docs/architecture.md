@@ -146,7 +146,7 @@ obscure the mirror relationship.
 |---|---|
 | `API/` | Main REST API split by subsystem (Avatar, Store, Rooms, Messages, Inventions, Leaderboard, BugReporting, Moderation, …) |
 | `Accounts/` | Account creation, login, profile updates |
-| `Admin/` | Admin SPA backend, gated by `AdminOnlyAttribute` |
+| `Admin/` | Admin SPA backend, gated by `AdminOnlyAttribute`. `AdminOperationsController` serves the dashboard from the data `Services/Operations` records ([details](admin.md#operations-data)); `AdminStoreController` serves the store page |
 | `Auth/` | Photon custom-auth (`/photon/customauth`), version-check `/api/versioncheck/v4` |
 | `Cdn/` | Image transforms, room blob serving |
 | `Clubs/` | `clubs.{apex}/*` — clubs surface |
@@ -161,8 +161,8 @@ obscure the mirror relationship.
 | `PlayerSettings/`, `Rooms/`, `Site/`, `Storage/`, `Strings/` | Smaller surfaces with self-explanatory scope |
 
 Destructive admin account removal lives in `AdminController` under
-`DELETE api/admin/v1/players/{id}` and is surfaced from the Players
-detail modal. It requires two exact confirmations: the current username
+`DELETE api/admin/v1/players/{id}` and is surfaced from the
+player's page. It requires two exact confirmations: the current username
 and `DELETE {id}`. The endpoint refuses system, self, and still-admin
 accounts; personal rows are deleted while durable authored content is
 reassigned to the system account.
