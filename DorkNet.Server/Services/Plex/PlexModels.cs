@@ -1,0 +1,109 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace DorkNet.Server.Services.Plex;
+
+/// <summary>A movie or TV library.</summary>
+public sealed record PlexSection(long Id, string Title, string Type);
+
+/// <summary>One page of titles.</summary>
+public sealed record PlexPage(IReadOnlyList<PlexItem> Items, int Total);
+
+/// <summary>One version of a film or episode (Plex calls these "Media").</summary>
+public sealed record PlexMedia(
+    string Container, string VideoCodec, string AudioCodec, string VideoProfile,
+    int Height, long Bitrate, IReadOnlyList<string> PartKeys)
+{
+    /// <summary>Whether the game's video player can open the file as it is: an
+    /// MP4 with 8-bit H.264 and AAC or MP3 sound, which Windows and the Quest
+    /// both decode. Everything else goes through <see cref="PlexConversion"/>.</summary>
+    public bool Playable =>
+        PartKeys.Count == 1
+        && (Container is "mp4" or "m4v")
+        && VideoCodec == "h264"
+        && !VideoProfile.Contains("10", StringComparison.Ordinal)
+        && !VideoProfile.Contains("4:", StringComparison.Ordinal)
+        && (AudioCodec is "aac" or "mp3" or "");
+}
+
+/// <summary>A film, show, season or episode.</summary>
+public sealed record PlexItem(
+    long Id, string Type, string Title, string? ParentTitle, string? GrandparentTitle,
+    int? Index, int? ParentIndex, int? Year, TimeSpan? Duration, string? Summary,
+    string? ContentRating, string? Poster, string? Still, long? SectionId, int? LeafCount,
+    IReadOnlyList<PlexMedia> Media)
+{
+    public bool IsVideo => Type is "movie" or "episode";
+
+    /// <summary>The best version that can be passed through as it is, or null
+    /// when the title has to be converted.</summary>
+    public PlexMedia? DirectMedia(int maxHeight, int maxBitrate) =>
+        Media.Where(m => m.Playable && m.Height <= maxHeight && m.Bitrate <= maxBitrate)
+            .OrderByDescending(m => m.Height).ThenByDescending(m => m.Bitrate).FirstOrDefault();
+
+    /// <summary>"Show · S1 E2 · Title" for an episode, else the title.</summary>
+    public string FullTitle => Type switch
+    {
+        "episode" => string.Join(" · ", new[] { GrandparentTitle, EpisodeCode, Title }.Where(s => !string.IsNullOrEmpty(s))),
+        "season" => string.Join(" · ", new[] { ParentTitle, Title }.Where(s => !string.IsNullOrEmpty(s))),
+        _ => Title,
+    };
+
+    public string? EpisodeCode => Index is int e
+        ? ParentIndex is int s ? $"S{s} E{e}" : $"E{e}"
+        : null;
+
+    /// <summary>Reads one Plex "Metadata" element; null for anything that
+    /// isn't a library title (e.g. online results have no numeric key).</summary>
+    public static PlexItem? Read(JsonElement e, long? containerSectionId)
+    {
+        var type = Str(e, "type") ?? "";
+        if (type is not ("movie" or "show" or "season" or "episode")) return null;
+        if (Long(e, "ratingKey") is not long id) return null;
+        var media = new List<PlexMedia>();
+        foreach (var m in Array(e, "Media"))
+        {
+            var parts = Array(m, "Part").Select(p => Str(p, "key"))
+                .Where(k => k is not null && k.StartsWith("/library/parts/", StringComparison.Ordinal))
+                .Select(k => k!).ToList();
+            media.Add(new PlexMedia(
+                Lower(m, "container"), Lower(m, "videoCodec"), Lower(m, "audioCodec"), Lower(m, "videoProfile"),
+                (int)(Long(m, "height") ?? 0), Long(m, "bitrate") ?? 0, parts));
+        }
+        var thumb = Image(e, "thumb");
+        return new PlexItem(
+            id, type, Str(e, "title") ?? "Untitled", Str(e, "parentTitle"), Str(e, "grandparentTitle"),
+            (int?)Long(e, "index"), (int?)Long(e, "parentIndex"), (int?)Long(e, "year"),
+            Long(e, "duration") is long ms and > 0 ? TimeSpan.FromMilliseconds(ms) : null,
+            Str(e, "summary"), Str(e, "contentRating"),
+            Poster: type == "episode" ? Image(e, "parentThumb") ?? Image(e, "grandparentThumb") ?? thumb
+                                      : thumb ?? Image(e, "parentThumb"),
+            Still: thumb,
+            SectionId: Long(e, "librarySectionID") ?? containerSectionId,
+            LeafCount: (int?)Long(e, "leafCount"),
+            Media: media);
+    }
+
+    internal static string? Str(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v)
+            ? v.ValueKind switch
+            {
+                JsonValueKind.String => v.GetString(),
+                JsonValueKind.Number => v.GetRawText(),
+                _ => null,
+            }
+            : null;
+
+    /// <summary>Plex sends ids as strings in some places and numbers in others.</summary>
+    internal static long? Long(JsonElement e, string name) =>
+        long.TryParse(Str(e, name), NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : null;
+
+    internal static IEnumerable<JsonElement> Array(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array ? v.EnumerateArray() : [];
+
+    private static string Lower(JsonElement e, string name) => Str(e, name)?.ToLowerInvariant() ?? "";
+
+    // Only artwork stored on the Plex server itself; never an outside URL.
+    private static string? Image(JsonElement e, string name) =>
+        Str(e, name) is { } s && s.StartsWith("/library/", StringComparison.Ordinal) ? s : null;
+}

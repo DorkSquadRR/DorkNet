@@ -86,6 +86,12 @@
     <None Update="appsettings*.json" CopyToPublishDirectory="Never" />
   </ItemGroup>
 
+  <!-- The in-game Plex panel is drawn on the server, and the runtime image has
+       no system fonts. Noto Sans, SIL Open Font License (Assets/Fonts/OFL.txt). -->
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\Fonts\*.ttf" LogicalName="DorkNet.Fonts.%(Filename)%(Extension)" />
+  </ItemGroup>
+
   <!-- Vite admin SPA build. Source at admin-ui/, output goes to
        wwwroot/admin/ which the per-host static file middleware
        already serves on admin.rec.net / admin.localhost.

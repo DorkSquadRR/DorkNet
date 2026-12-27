@@ -1871,6 +1871,9 @@ namespace DorkNet.Server.Migrations
                     b.Property<bool>("CanReceiveInvites")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("CanUsePlex")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 

@@ -86,6 +86,7 @@ public static class DorkNetRouteOwnership
             [
                 "/api/images",
                 "/api/photos",
+                "/api/plex",
                 "/config",
                 "/data",
                 "/img",

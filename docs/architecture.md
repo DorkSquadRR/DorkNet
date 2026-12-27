@@ -79,6 +79,7 @@ DorkNet.Server/
 ├── Data/          DbContext, Entities/, EF migrations, LegacyUpgrades, seed JSON
 ├── Hubs/          SignalR NotifyHub (real-time presence on notify.{apex}/hub/v1)
 ├── Protos/        Protobuf schemas — trimmed `dorknet_room_data.proto` + full decompiled `recroom_2020.proto`
+├── Assets/        Embedded files (fonts for the Plex panel)
 ├── Services/      ~27 business-logic services (PlayerService, RoomService, etc.)
 ├── Versions/      Per-version plugins; Late2020VersionPlugin marks the 2020.12.18 build
 ├── admin-ui/      Vite + React SPA source — builds to wwwroot/admin/
@@ -148,7 +149,7 @@ obscure the mirror relationship.
 | `Accounts/` | Account creation, login, profile updates |
 | `Admin/` | Admin SPA backend, gated by `AdminOnlyAttribute` |
 | `Auth/` | Photon custom-auth (`/photon/customauth`), version-check `/api/versioncheck/v4` |
-| `Cdn/` | Image transforms, room blob serving |
+| `Cdn/` | Image transforms, room blob serving, Plex video links |
 | `Clubs/` | `clubs.{apex}/*` — clubs surface |
 | `Commerce/` | `commerce.{apex}/*` — monetization catalog |
 | `Discovery/` | `discovery.{apex}/*` — room discovery + search |

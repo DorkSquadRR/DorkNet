@@ -2716,6 +2716,17 @@ Audited 40 real client routes against DorkNet. Hard breaks: POST api/inventions/
 | GET | `unity_assets/{0}/{1}/{2}` | path: {0}=URL-encoded unity asset name/id (String), {1}=target (Byte, platform), {2}=version (Int32); rooms-service client | PPBIFMDLDCB: {"UnityAssetId":String,"Target":Byte,"Version":Int32,"Filename":String,"Hash":String} |
 | GET | `video/` | URL = {media base from PAPLNIPKAMG config} + "video/" + {filename}; plain file fetch (mp4 bytes), no query/body | raw video bytes (no JSON) |
 
+**Remote Video Player URLs.** The gadget's synchronized "Video Url" is the
+`{filename}` above. `RemoteVideoPlayer.OnVideoUrlChanged` refuses absolute
+URLs and hands `{CDN}/video/{value}` to Unity's `VideoPlayer`, which on PC
+reads it with Media Foundation: ranged GETs, no auth header. MP4 (also
+fragmented) opens; HLS playlists fail with `0xC00D36C4`. A slash in the value
+is kept, which is what DorkNet's Plex links rely on
+(`video/plex/{id}-{expiry}-{signature}.mp4`, `PlexVideoController`). The panel
+that picks them is DorkNet's own and not part of the game's contract:
+`GET api/plex/v1/status` and `POST api/plex/v1/panel` (`PlexPanelController`),
+called by the PC client mod.
+
 #### Not HTTP routes
 
 These literals look like paths but are cache keys, deeplinks or MIME types:

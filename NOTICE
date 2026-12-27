@@ -52,6 +52,10 @@ Third-party components
   android-bin, stream-extra) by Simon Chan, under the MIT License
   (https://github.com/yume-chan/ya-webadb).
 
+  DorkNet.Server embeds Noto Sans (DorkNet.Server/Assets/Fonts/), copyright
+  the Noto Project Authors, under the SIL Open Font License 1.1. Its license
+  text is in DorkNet.Server/Assets/Fonts/OFL.txt.
+
 --------------------------------------------------------------------------
 
 Acknowledgements

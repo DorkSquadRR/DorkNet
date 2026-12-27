@@ -13,6 +13,7 @@ export interface Player {
   isCommunityTeam: boolean;
   isVerified: boolean;
   isJunior: boolean;
+  canUsePlex: boolean;
   bannedUntil: string | null;
   lastIp: string | null;
   lastSeenAt: string | null;

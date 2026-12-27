@@ -1,0 +1,905 @@
+// Plex panel for Remote Video Players.
+//
+// Point at a Remote Video Player (the Maker Pen gadget), press its Plex
+// button, and a browser opens beside the screen. A pick plays on that player
+// for the whole room. Watching needs nothing from this file, so players
+// without the mod (Quest) see the video too.
+//
+// How a pick reaches the room (2023-03-21, ISIL RemoteVideoPlayer.txt):
+//   • The gadget's "Video Url" is a synchronized string (RVP_VU).
+//     NHHEKBGEELF(string) is the setter its own settings page uses.
+//   • OnVideoUrlChanged (MCCABKMIFKH) refuses absolute URLs, and turns
+//     anything else into <CDN host>/video/<value> for Unity's VideoPlayer.
+//     The server's answer to a pick is such a value: a signed, expiring
+//     "plex/<...>.mp4".
+//   • PlaybackControls (LHNJINFGOLP) holds the synchronized state
+//     (IEKHGOCCPML/EDEINENFBMK: 0 stopped, 1 paused, 2 playing) and frame
+//     (HMLNEHJKGKG), the same members the circuit chips drive.
+//
+// The server draws the panel (POST api/plex/v1/panel) and says which parts of
+// the picture can be pressed; this file shows it on a quad, does the pointing
+// and sends presses back. It asks with the game's own session, read from the
+// game's API requests as they go out, kept in memory only, and sent only to
+// the server it came from. The server decides who may use the panel.
+//
+// All game and engine members go through reflection (this project never
+// references game assemblies) and are looked up in one place, Bindings.
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Numerics;
+using System.Reflection;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Il2CppInterop.Runtime.InteropTypes;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
+
+namespace DorkNet.ClientMod;
+
+internal static class PlexPanel
+{
+    private const float ScanSeconds = 2f;          // looking for video players
+    private const float StatusSeconds = 60f;       // asking whether we may
+    private const float MaxPlayerDistance = 12f;   // metres
+    private const float PanelDistance = 2.4f;
+    private const float PanelWidthPerMetre = 0.8f; // apparent size
+    private const float VerifySeconds = 2f;
+
+    private static Bindings? _b;
+    private static bool _off;
+    private static HttpClient? _http;
+
+    // The game's session, from its own requests.
+    private static volatile Session? _session;
+    private sealed record Session(string Origin, string Token);
+
+    private static readonly ConcurrentQueue<Action> Finished = new();
+    private static readonly Queue<string> Pending = new();
+    private static bool _busy;
+    private static bool _enabled;
+    private static byte[]? _buttonImage;
+    private static float _nextStatus, _nextScan, _nextWatch, _verifyAt;
+    private static string? _verifyUrl;
+
+    private static readonly List<object> Players = new();
+    private static object? _player; // the one the panel belongs to
+    private static string _state = "";
+    private static string _shownUrl = "";
+    private static int _shownPlayback;
+    private static float _width = 1280, _height = 720;
+    private static readonly List<Region> Regions = new();
+    private sealed record Region(float X, float Y, float W, float H, string Action);
+
+    private static Quad? _panel, _highlight, _dot, _button;
+    private static bool _placed;
+    private static readonly bool[] HandWasClosed = new bool[2];
+
+    // ── Session ───────────────────────────────────────────────────────────
+
+    /// <summary>Harmony prefix on BestHTTP.HTTPRequest.Send.</summary>
+    public static void HttpSend_Prefix(object __instance)
+    {
+        if (_off) return;
+        try
+        {
+            if (Bind() is not { } b) return;
+            var uri = b.RequestUri.Invoke(__instance, null);
+            if (uri is null || b.UriHost.Invoke(uri, null) is not string host) return;
+            // Only the API host ("api." or "api-dev."), where the panel lives.
+            if (!host.StartsWith("api.", StringComparison.OrdinalIgnoreCase)
+                && !host.StartsWith("api-", StringComparison.OrdinalIgnoreCase)) return;
+            const string bearer = "Bearer ";
+            if (b.RequestHeader.Invoke(__instance, new object[] { "Authorization" }) is not string header
+                || !header.StartsWith(bearer, StringComparison.OrdinalIgnoreCase)) return;
+            var origin = $"{b.UriScheme.Invoke(uri, null)}://{host}:{b.UriPort.Invoke(uri, null)}/";
+            var token = header.Substring(bearer.Length).Trim();
+            if (_session is { } s && s.Origin == origin && s.Token == token) return;
+            _session = new Session(origin, token);
+        }
+        catch (Exception ex) { TurnOff("reading the game's session", ex); }
+    }
+
+    // ── Frame ─────────────────────────────────────────────────────────────
+
+    public static void Tick()
+    {
+        if (_off || _session is null) return;
+        try
+        {
+            if (Bind() is not { } b) return;
+            while (Finished.TryDequeue(out var done)) done();
+            var now = Now(b);
+            if (now >= _nextStatus)
+            {
+                _nextStatus = now + StatusSeconds;
+                AskStatus();
+            }
+            if (!_enabled)
+            {
+                if (_player is not null) Close();
+                _button?.Hide(b);
+                return;
+            }
+            if (now >= _nextScan)
+            {
+                _nextScan = now + ScanSeconds;
+                Scan(b);
+            }
+            if (Players.Count == 0 && _player is null)
+            {
+                _button?.Hide(b);
+                return;
+            }
+
+            var camera = b.MainCamera.Invoke(null, null);
+            if (camera is null || b.IsNull(camera)) return;
+            var head = b.Position(b.ComponentTransform.Invoke(camera, null)!);
+            var pointers = Pointers(b, camera);
+            if (_player is null) ShowButton(b, head, pointers);
+            else ShowPanel(b, now, head, pointers);
+        }
+        catch (Exception ex) { TurnOff("updating the panel", ex); }
+    }
+
+    private static float Now(Bindings b) => (float)b.Time.Invoke(null, null)!;
+
+    private static void Scan(Bindings b)
+    {
+        Players.Clear();
+        var found = b.FindObjects.Invoke(null, new[] { b.PlayerIl2CppType });
+        var count = Bindings.Count(found);
+        for (var i = 0; i < count; i++)
+            if (Bindings.Item(found, i) is { } o) Players.Add(Bindings.As(o, b.PlayerType));
+    }
+
+    /// <summary>A ray, and whether it was just pressed.</summary>
+    private readonly record struct Pointer(Vector3 Origin, Vector3 Direction, bool Pressed, object? Hand);
+
+    private static List<Pointer> Pointers(Bindings b, object camera)
+    {
+        var result = new List<Pointer>(2);
+        if (b.VrActive.Invoke(null, null) is not true)
+        {
+            // Also right with a locked cursor: it then sits mid-screen.
+            var ray = b.ScreenRay.Invoke(camera, new[] { b.MousePosition.Invoke(null, null) })!;
+            result.Add(new(b.Read(b.RayOrigin.Invoke(ray, null)!), b.Read(b.RayDirection.Invoke(ray, null)!),
+                b.MouseDown.Invoke(null, new object[] { 0 }) is true, null));
+            return result;
+        }
+        var me = b.LocalPlayer.Invoke(null, null);
+        if (me is null || b.IsNull(me)) return result;
+        for (var i = 0; i < 2; i++)
+        {
+            var hand = (i == 0 ? b.RightHand : b.LeftHand).Invoke(me, null);
+            if (hand is null || b.IsNull(hand)) continue;
+            // The trigger closes the hand; there is no button to read directly.
+            var closed = b.HandClosed.Invoke(hand, null) is true;
+            var pressed = closed && !HandWasClosed[i] && b.HandHolding.Invoke(hand, null) is not true;
+            HandWasClosed[i] = closed;
+            var aim = b.HandAim.Invoke(hand, null);
+            if (aim is null || b.IsNull(aim)) continue;
+            result.Add(new(b.Position(aim), Vector3.Transform(Vector3.UnitZ, b.Rotation(aim)), pressed, hand));
+        }
+        return result;
+    }
+
+    // ── The button by a video player ──────────────────────────────────────
+
+    private static void ShowButton(Bindings b, Vector3 head, List<Pointer> pointers)
+    {
+        // The player being pointed at, else the nearest.
+        object? best = null;
+        (Vector3 Center, Vector3 Extents) box = default;
+        var bestScore = float.MaxValue;
+        foreach (var player in Players)
+        {
+            if (b.IsNull(player) || Box(b, player) is not { } candidate) continue;
+            var distance = Vector3.Distance(head, candidate.Center);
+            if (distance > MaxPlayerDistance) continue;
+            var aimed = pointers.Any(p => HitsBox(p.Origin, p.Direction, candidate.Center, candidate.Extents * 1.15f + new Vector3(0.1f)));
+            // Out of the way while something plays, unless pointed at.
+            if (!aimed && Playback(b, player) == 2) continue;
+            var score = aimed ? distance : distance + 1000;
+            if (score < bestScore) (best, box, bestScore) = (player, candidate, score);
+        }
+        if (best is null || _buttonImage is null)
+        {
+            _button?.Hide(b);
+            return;
+        }
+
+        var away = Flat(box.Center - head);
+        var width = 0.11f * Math.Clamp(Vector3.Distance(head, box.Center), 1.5f, 8f);
+        var height = width * 0.4f;
+        var position = box.Center - away * (Along(box.Extents, away) + 0.06f) + new Vector3(0, height * 0.7f - box.Extents.Y, 0);
+        if (_button is null || !_button.Alive(b)) _button = Quad.Create(b, "DorkNet Plex button", _buttonImage, 3100);
+        _button.Place(b, position, Facing(away), width, height);
+
+        foreach (var p in pointers)
+        {
+            if (_button.Hit(p.Origin, p.Direction) is null) continue;
+            _button.Tint(b, new Vector4(1f, 0.86f, 0.55f, 1f));
+            if (!p.Pressed) return;
+            Buzz(b, p);
+            Open(b, best);
+            return;
+        }
+        _button.Tint(b, Vector4.One);
+    }
+
+    private static void Open(Bindings b, object player)
+    {
+        _player = player;
+        _placed = false;
+        _verifyUrl = null;
+        Regions.Clear();
+        Pending.Clear();
+        _button?.Hide(b);
+        // Carries on where the panel was last left.
+        Pending.Enqueue("refresh");
+        SendNext(b);
+    }
+
+    private static void Close()
+    {
+        _player = null;
+        Regions.Clear();
+        Pending.Clear();
+        if (_b is not { } b) return;
+        _panel?.Hide(b);
+        _highlight?.Hide(b);
+        _dot?.Hide(b);
+    }
+
+    // ── The panel ─────────────────────────────────────────────────────────
+
+    private static void ShowPanel(Bindings b, float now, Vector3 head, List<Pointer> pointers)
+    {
+        if (b.IsNull(_player!) || Box(b, _player!) is not { } box
+            || Vector3.Distance(head, box.Center) > MaxPlayerDistance * 1.5f)
+        {
+            Close();
+            return;
+        }
+        Watch(b, now);
+        if (_panel is null || !_panel.Alive(b) || Regions.Count == 0) return; // first picture still on its way
+
+        if (!_placed)
+        {
+            _placed = true;
+            PlacePanel(b, head, box);
+        }
+
+        Region? hovered = null;
+        Vector2? at = null;
+        Pointer pointer = default;
+        foreach (var p in pointers)
+        {
+            if (_panel.Hit(p.Origin, p.Direction) is not { } uv) continue;
+            // The hand that presses wins; otherwise the first one on the panel.
+            if (at is not null && !p.Pressed) continue;
+            var point = new Vector2(uv.X * _width, (1 - uv.Y) * _height);
+            (at, pointer) = (point, p);
+            hovered = Regions.FirstOrDefault(r => point.X >= r.X && point.X <= r.X + r.W && point.Y >= r.Y && point.Y <= r.Y + r.H);
+        }
+        if (at is not { } spot)
+        {
+            _highlight?.Hide(b);
+            _dot?.Hide(b);
+            return;
+        }
+
+        if (_dot is null || !_dot.Alive(b)) _dot = Quad.Create(b, "DorkNet Plex pointer", null, 3103);
+        PlaceOnPanel(b, _dot, spot.X - 5, spot.Y - 5, 10, 10, 0.006f);
+        if (hovered is null)
+        {
+            _highlight?.Hide(b);
+            return;
+        }
+        if (_highlight is null || !_highlight.Alive(b)) _highlight = Quad.Create(b, "DorkNet Plex highlight", null, 3102);
+        _highlight.Tint(b, new Vector4(1, 1, 1, _busy ? 0.08f : 0.18f));
+        PlaceOnPanel(b, _highlight, hovered.X, hovered.Y, hovered.W, hovered.H, 0.003f);
+
+        if (!pointer.Pressed) return;
+        Buzz(b, pointer);
+        Press(b, now, hovered.Action);
+    }
+
+    private static void PlacePanel(Bindings b, Vector3 head, (Vector3 Center, Vector3 Extents) box)
+    {
+        var (position, away, width) = Placement(head, box.Center, box.Extents);
+        _panel!.Place(b, position, Facing(away), width, width * _height / _width);
+    }
+
+    /// <summary>Beside the screen as seen from here, but never further than
+    /// reading distance: a player on a far wall gets its panel next to it in
+    /// view, not on (or inside) the wall.</summary>
+    internal static (Vector3 Position, Vector3 Away, float Width) Placement(Vector3 head, Vector3 center, Vector3 extents)
+    {
+        var away = Flat(center - head);
+        var side = Vector3.Cross(Vector3.UnitY, away); // the viewer's right, in Unity's left-handed axes
+        var distance = Math.Max(0.8f, new Vector2(center.X - head.X, center.Z - head.Z).Length());
+        var near = Math.Min(distance, PanelDistance);
+        var width = near * PanelWidthPerMetre;
+        var offset = Along(extents, side) + (width / 2 + 0.08f * near) * distance / near;
+        var direction = Flat(center + side * offset - head);
+        var position = head + direction * near;
+        position.Y = head.Y - 0.08f;
+        return (position, direction, width);
+    }
+
+    private static void PlaceOnPanel(Bindings b, Quad quad, float x, float y, float w, float h, float lift)
+    {
+        var p = _panel!;
+        var perUnit = p.Width / _width;
+        var center = p.Position
+                     + Vector3.Transform(Vector3.UnitX, p.Rotation) * ((x + w / 2 - _width / 2) * perUnit)
+                     - Vector3.Transform(Vector3.UnitY, p.Rotation) * ((y + h / 2 - _height / 2) * perUnit)
+                     - Vector3.Transform(Vector3.UnitZ, p.Rotation) * lift;
+        quad.Place(b, center, p.Rotation, w * perUnit, h * perUnit);
+    }
+
+    private static void Press(Bindings b, float now, string action)
+    {
+        if (action == "close")
+        {
+            Close();
+            return;
+        }
+        var controls = b.Controls.Invoke(_player, null);
+        if (action.StartsWith("seek:", StringComparison.Ordinal))
+        {
+            if (int.TryParse(action.AsSpan(5), out var seconds)) Seek(b, controls, seconds);
+            return;
+        }
+        if (action is "pause" or "resume" or "stop")
+        {
+            SetPlayback(b, controls, action == "pause" ? 1 : action == "resume" ? 2 : 0);
+            _nextWatch = now; // redraws the bar if the player took it
+            return;
+        }
+        // Typing may run ahead of the pictures; other presses belong to the
+        // picture they were made on.
+        if (action.StartsWith("key:", StringComparison.Ordinal) ? Pending.Count < 24 : !_busy) Pending.Enqueue(action);
+        SendNext(b);
+    }
+
+    /// <summary>Keeps the panel in step with the player, whoever changed it,
+    /// and notices when the room refused our pick.</summary>
+    private static void Watch(Bindings b, float now)
+    {
+        if (_verifyUrl is { } expected && now >= _verifyAt)
+        {
+            _verifyUrl = null;
+            if (VideoUrl(b, _player!) != expected)
+            {
+                Mod.Log.Warning("[plex] the video player didn't take the pick (no permission to change it in this room?)");
+                Pending.Enqueue("blocked");
+            }
+        }
+        if (now >= _nextWatch)
+        {
+            _nextWatch = now + 0.5f;
+            if (!_busy && Pending.Count == 0 && _verifyUrl is null
+                && (VideoUrl(b, _player!) != _shownUrl || Playback(b, _player!) != _shownPlayback))
+                Pending.Enqueue("refresh");
+        }
+        SendNext(b);
+    }
+
+    private static void SetPlayback(Bindings b, object? controls, int state)
+    {
+        if (controls is not null) b.SetPlayback.Invoke(controls, new[] { Enum.ToObject(b.PlaybackType, state) });
+    }
+
+    private static void Seek(Bindings b, object? controls, int seconds)
+    {
+        var video = b.UnityPlayer.Invoke(_player, null);
+        if (controls is null || video is null || b.IsNull(video)) return;
+        var rate = Convert.ToDouble(b.FrameRate.Invoke(video, null));
+        var frames = Convert.ToInt64(b.FrameCount.Invoke(video, null));
+        if (rate <= 0 || frames <= 0) return; // not loaded yet
+        var frame = Convert.ToInt64(b.Frame.Invoke(video, null)) + (long)(seconds * rate);
+        var last = Math.Max(0, frames - (long)(rate * 2));
+        b.SetFrame.Invoke(controls, new object[] { (int)Math.Clamp(frame, 0, last) });
+    }
+
+    private static void Play(Bindings b, string url)
+    {
+        var controls = b.Controls.Invoke(_player, null);
+        if (controls is null) return;
+        // From the start, also when another video was part-way through.
+        SetPlayback(b, controls, 0);
+        b.SetFrame.Invoke(controls, new object[] { 0 });
+        b.SetVideoUrl.Invoke(_player, new object[] { url });
+        SetPlayback(b, controls, 2);
+        _verifyUrl = url;
+        _verifyAt = Now(b) + VerifySeconds;
+    }
+
+    // ── Server ────────────────────────────────────────────────────────────
+
+    private static void SendNext(Bindings b)
+    {
+        if (_busy || _player is null || Pending.Count == 0) return;
+        _busy = true;
+        var player = _player;
+        _shownUrl = VideoUrl(b, player);
+        _shownPlayback = Playback(b, player);
+        var body = JsonSerializer.Serialize(new { State = _state, Action = Pending.Dequeue(), Playback = _shownPlayback, VideoUrl = _shownUrl });
+        Run("panel", body, answer =>
+        {
+            _busy = false;
+            // Closed or moved to another video player meanwhile: a pick must
+            // not land there. What that panel asked for is still pending.
+            if (!ReferenceEquals(_player, player) || b.IsNull(player)) return;
+            if (answer is not { } json)
+            {
+                // Refused or unreachable. With a picture up, the next press
+                // tries again; without one there is nothing to press.
+                if (Regions.Count == 0) Close();
+                return;
+            }
+            _state = json.GetProperty("State").GetString() ?? "";
+            _width = json.GetProperty("Width").GetInt32();
+            _height = json.GetProperty("Height").GetInt32();
+            Regions.Clear();
+            foreach (var r in json.GetProperty("Regions").EnumerateArray())
+                Regions.Add(new(r.GetProperty("X").GetSingle(), r.GetProperty("Y").GetSingle(),
+                    r.GetProperty("W").GetSingle(), r.GetProperty("H").GetSingle(), r.GetProperty("Action").GetString() ?? ""));
+            var image = Convert.FromBase64String(json.GetProperty("Image").GetString() ?? "");
+            if (_panel is null || !_panel.Alive(b))
+            {
+                _panel = Quad.Create(b, "DorkNet Plex panel", image, 3101);
+                _placed = false;
+            }
+            else _panel.Show(b, image);
+
+            if (json.GetProperty("Play") is not { ValueKind: JsonValueKind.Object } play
+                || play.GetProperty("Url").GetString() is not { Length: > 0 } url) return;
+            Mod.Log.Msg($"[plex] playing \"{play.GetProperty("Title").GetString()}\"");
+            Play(b, url);
+            (_shownUrl, _shownPlayback) = (url, 2); // what this picture already shows
+        });
+    }
+
+    private static void AskStatus() => Run("status", null, answer =>
+    {
+        // No answer (server restarting) keeps what we had.
+        if (answer is not { } json) return;
+        var enabled = json.TryGetProperty("Enabled", out var e) && e.ValueKind == JsonValueKind.True;
+        if (enabled && _buttonImage is null && json.TryGetProperty("Button", out var image) && image.GetString() is { } data)
+            _buttonImage = Convert.FromBase64String(data);
+        if (enabled != _enabled) Mod.Log.Msg(enabled ? "[plex] available on Remote Video Players" : "[plex] not available");
+        _enabled = enabled;
+    });
+
+    /// <summary>Calls the server off the main thread; <paramref name="done"/>
+    /// runs back on it, with null when there was no usable answer.</summary>
+    private static void Run(string path, string? body, Action<JsonElement?> done)
+    {
+        var session = _session!;
+        var http = _http ??= CreateHttp();
+        Task.Run(async () =>
+        {
+            JsonElement? answer = null;
+            try
+            {
+                using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, session.Origin + "api/plex/v1/" + path);
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", session.Token);
+                if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
+                using var response = await http.SendAsync(request).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode)
+                    answer = JsonDocument.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false)).RootElement;
+                else if (path == "status" && response.StatusCode == HttpStatusCode.NotFound)
+                    answer = JsonDocument.Parse("{}").RootElement; // a server without this feature
+                else
+                    Mod.Log.Warning($"[plex] {path}: the server answered {(int)response.StatusCode}");
+            }
+            catch (Exception ex)
+            {
+                Mod.Log.Warning($"[plex] {path}: {ex.Message}");
+            }
+            Finished.Enqueue(() => done(answer));
+        });
+    }
+
+    private static HttpClient CreateHttp()
+    {
+        var handler = new HttpClientHandler { AllowAutoRedirect = false }; // the session goes to its own server only
+        if (Mod.Cfg.EnableTlsTrustBypass) handler.ServerCertificateCustomValidationCallback = (_, _, _, _) => true;
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
+    }
+
+    // ── Helpers ───────────────────────────────────────────────────────────
+
+    private static string VideoUrl(Bindings b, object player) => b.GetVideoUrl.Invoke(player, null) as string ?? "";
+
+    private static int Playback(Bindings b, object player) =>
+        b.Controls.Invoke(player, null) is { } controls ? Convert.ToInt32(b.GetPlayback.Invoke(controls, null)) : 0;
+
+    private static void Buzz(Bindings b, Pointer p)
+    {
+        if (p.Hand is not null) b.Vibrate.Invoke(p.Hand, new object[] { 1, 0.3f });
+    }
+
+    /// <summary>World box around everything visible of a video player. Its
+    /// screen is switched off while stopped, so the frame counts too.</summary>
+    private static (Vector3 Center, Vector3 Extents)? Box(Bindings b, object player)
+    {
+        var renderers = b.ChildComponents.Invoke(b.ComponentGameObject.Invoke(player, null), new[] { b.RendererIl2CppType });
+        Vector3 min = new(float.MaxValue), max = new(float.MinValue);
+        var count = Bindings.Count(renderers);
+        for (var i = 0; i < count; i++)
+        {
+            if (Bindings.Item(renderers, i) is not { } item) continue;
+            var bounds = b.RendererBounds.Invoke(Bindings.As(item, b.RendererType), null)!;
+            var (center, extents) = (b.Read(b.BoundsCenter.Invoke(bounds, null)!), b.Read(b.BoundsExtents.Invoke(bounds, null)!));
+            min = Vector3.Min(min, center - extents);
+            max = Vector3.Max(max, center + extents);
+        }
+        return min.X > max.X ? null : ((min + max) / 2, (max - min) / 2);
+    }
+
+    internal static Vector3 Flat(Vector3 v)
+    {
+        v.Y = 0;
+        return v.LengthSquared() < 1e-6f ? Vector3.UnitZ : Vector3.Normalize(v);
+    }
+
+    /// <summary>How far a box reaches in a direction.</summary>
+    private static float Along(Vector3 extents, Vector3 direction) => Vector3.Dot(extents, Vector3.Abs(direction));
+
+    /// <summary>Upright, with +Z along <paramref name="away"/>: a Unity quad
+    /// is seen from its -Z side, so it faces whoever looks that way.</summary>
+    internal static Quaternion Facing(Vector3 away) =>
+        Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.Atan2(away.X, away.Z));
+
+    internal static bool HitsBox(Vector3 origin, Vector3 direction, Vector3 center, Vector3 extents)
+    {
+        float near = 0, far = float.MaxValue;
+        var (o, d, e) = (origin - center, direction, extents);
+        return Slab(o.X, d.X, e.X) && Slab(o.Y, d.Y, e.Y) && Slab(o.Z, d.Z, e.Z);
+
+        bool Slab(float from, float step, float half)
+        {
+            if (Math.Abs(step) < 1e-6f) return Math.Abs(from) <= half;
+            var (a, z) = ((-half - from) / step, (half - from) / step);
+            near = Math.Max(near, Math.Min(a, z));
+            far = Math.Min(far, Math.Max(a, z));
+            return near <= far;
+        }
+    }
+
+    /// <summary>Where a ray meets the front of a width × height quad, from
+    /// its bottom left corner (0 to 1), or null when it misses.</summary>
+    internal static Vector2? HitQuad(Vector3 origin, Vector3 direction, Vector3 position, Quaternion rotation, float width, float height)
+    {
+        var inverse = Quaternion.Inverse(rotation);
+        var (o, d) = (Vector3.Transform(origin - position, inverse), Vector3.Transform(direction, inverse));
+        if (d.Z <= 1e-5f || o.Z >= 0) return null;
+        var p = o + d * (-o.Z / d.Z);
+        var uv = new Vector2(p.X / width + 0.5f, p.Y / height + 0.5f);
+        return uv.X is >= 0 and <= 1 && uv.Y is >= 0 and <= 1 ? uv : null;
+    }
+
+    private static Bindings? Bind()
+    {
+        if (_b is not null) return _b;
+        var b = new Bindings(Mod.ResolveType);
+        if (b.Missing.Count == 0) return _b = b;
+        _off = true;
+        Mod.Log.Warning($"[plex] off: this game version lacks {string.Join(", ", b.Missing)}");
+        return null;
+    }
+
+    private static void TurnOff(string doing, Exception ex)
+    {
+        _off = true;
+        var cause = ex is TargetInvocationException { InnerException: not null } tie ? tie.InnerException! : ex;
+        Mod.Log.Warning($"[plex] off after an error {doing}: {cause.GetType().Name}: {cause.Message}");
+        try
+        {
+            Close();
+            if (_b is not null) _button?.Hide(_b);
+        }
+        catch { /* the scene is gone, and the quads with it */ }
+    }
+
+    /// <summary>A flat picture or colour in the world.</summary>
+    private sealed class Quad
+    {
+        private object _object = null!, _transform = null!, _material = null!;
+        private object? _texture;
+        private bool _visible = true;
+        private Vector4 _tint = Vector4.One;
+
+        public Vector3 Position { get; private set; }
+        public Quaternion Rotation { get; private set; } = Quaternion.Identity;
+        public float Width { get; private set; }
+        public float Height { get; private set; }
+
+        /// <summary>Starts hidden. Later queues draw over earlier ones.</summary>
+        public static Quad Create(Bindings b, string name, byte[]? image, int queue)
+        {
+            const int primitiveQuad = 5;
+            var q = new Quad { _object = b.CreatePrimitive.Invoke(null, new[] { Enum.ToObject(b.PrimitiveType, primitiveQuad) })! };
+            b.SetName.Invoke(q._object, new object[] { name });
+            q._transform = b.GameObjectTransform.Invoke(q._object, null)!;
+            // Nothing in the game should bump into it or grab it.
+            if (b.GetComponent.Invoke(q._object, new[] { b.ColliderIl2CppType }) is { } collider)
+                b.Destroy.Invoke(null, new[] { collider });
+            var renderer = Bindings.As(b.GetComponent.Invoke(q._object, new[] { b.RendererIl2CppType })!, b.RendererType);
+            q._material = b.NewMaterial.Invoke(new[] { b.FindShader() });
+            b.SetRenderQueue.Invoke(q._material, new object[] { queue });
+            b.SetMaterial.Invoke(renderer, new[] { q._material });
+            if (image is not null) q.Show(b, image);
+            q.Hide(b);
+            return q;
+        }
+
+        public bool Alive(Bindings b) => !b.IsNull(_object);
+
+        public void Show(Bindings b, byte[] image)
+        {
+            if (_texture is null)
+            {
+                const int rgba32 = 4;
+                _texture = b.NewTexture.Invoke(new[] { 2, 2, Enum.ToObject(b.TextureFormat, rgba32), true });
+                b.SetMainTexture.Invoke(_material, new[] { _texture });
+            }
+            b.LoadImage.Invoke(null, new[] { _texture, new Il2CppStructArray<byte>(image) });
+        }
+
+        public void Tint(Bindings b, Vector4 c)
+        {
+            if (c == _tint) return;
+            _tint = c;
+            b.SetColor.Invoke(_material, new[] { b.NewColor.Invoke(new object[] { c.X, c.Y, c.Z, c.W }) });
+        }
+
+        public void Place(Bindings b, Vector3 position, Quaternion rotation, float width, float height)
+        {
+            if (!_visible) b.SetActive.Invoke(_object, new object[] { _visible = true });
+            if (position == Position && rotation == Rotation && width == Width && height == Height) return;
+            (Position, Rotation, Width, Height) = (position, rotation, width, height);
+            b.SetPosition.Invoke(_transform, new[] { b.Vector(position) });
+            b.SetRotation.Invoke(_transform, new[] { b.NewQuaternion.Invoke(new object[] { rotation.X, rotation.Y, rotation.Z, rotation.W }) });
+            b.SetScale.Invoke(_transform, new[] { b.Vector(new(width, height, 1)) });
+        }
+
+        public void Hide(Bindings b)
+        {
+            if (!_visible || !Alive(b)) return;
+            b.SetActive.Invoke(_object, new object[] { _visible = false });
+        }
+
+        public Vector2? Hit(Vector3 origin, Vector3 direction) => HitQuad(origin, direction, Position, Rotation, Width, Height);
+    }
+
+    /// <summary>
+    /// Every game and engine member the panel uses, looked up once. A missing
+    /// one is listed in <see cref="Missing"/> and turns the feature off, so a
+    /// different game version can't half-work.
+    /// </summary>
+    internal sealed class Bindings
+    {
+        private const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+
+        private readonly Func<string, Type?> _resolve;
+        private object? _playerIl2Cpp, _rendererIl2Cpp, _colliderIl2Cpp, _shader;
+
+        public List<string> Missing { get; } = new();
+
+        // Game
+        public readonly Type PlayerType, PlaybackType;
+        public readonly MethodInfo GetVideoUrl, SetVideoUrl, Controls, UnityPlayer, GetPlayback, SetPlayback, SetFrame;
+        public readonly MethodInfo LocalPlayer, LeftHand, RightHand, HandClosed, HandHolding, HandAim, Vibrate;
+        public readonly MethodInfo RequestUri, RequestHeader, UriHost, UriScheme, UriPort;
+        // Engine
+        public readonly Type RendererType, ColliderType, PrimitiveType, TextureFormat;
+        public readonly MethodInfo Time, MainCamera, ScreenRay, MousePosition, MouseDown, VrActive, RayOrigin, RayDirection;
+        public readonly MethodInfo FindObjects, Destroy, SetName, ComponentGameObject, ComponentTransform, GameObjectTransform;
+        public readonly MethodInfo CreatePrimitive, GetComponent, ChildComponents, SetActive;
+        public readonly MethodInfo GetPosition, SetPosition, GetRotation, SetRotation, SetScale;
+        public readonly MethodInfo RendererBounds, SetMaterial, BoundsCenter, BoundsExtents;
+        public readonly MethodInfo SetMainTexture, SetColor, SetRenderQueue, ShaderFind, LoadImage;
+        public readonly MethodInfo FrameRate, FrameCount, Frame;
+        public readonly ConstructorInfo NewVector, NewQuaternion, NewColor, NewMaterial, NewTexture;
+        private readonly MethodInfo _objectEquals;
+        private readonly FieldInfo _x, _y, _z, _qx, _qy, _qz, _qw;
+
+        public Bindings(Func<string, Type?> resolve)
+        {
+            _resolve = resolve;
+            PlayerType = T("RecRoom.Core.Creation.Videos.RemoteVideoPlayer");
+            GetVideoUrl = M(PlayerType, "get_VideoUrl");
+            SetVideoUrl = M(PlayerType, "NHHEKBGEELF", "String");
+            Controls = M(PlayerType, "get_PlaybackControls");
+            UnityPlayer = M(PlayerType, "get_videoPlayer");
+            var controls = T("LHNJINFGOLP");
+            GetPlayback = M(controls, "IEKHGOCCPML");
+            SetPlayback = M(controls, "EDEINENFBMK", "PKOLFMHDHOO");
+            SetFrame = M(controls, "HMLNEHJKGKG", "Int32");
+            PlaybackType = ParameterType(SetPlayback);
+
+            var player = T("Player");
+            LocalPlayer = M(player, "get_LocalPlayer");
+            LeftHand = M(player, "get_LeftHand");
+            RightHand = M(player, "get_RightHand");
+            var hand = T("PlayerHand");
+            HandClosed = M(hand, "get_IsClosed");
+            HandHolding = M(hand, "get_IsHoldingTool");
+            HandAim = M(hand, "get_menuRaycastOrigin");
+            Vibrate = M(hand, "Vibrate", "Int32", "Single");
+
+            var request = T("BestHTTP.HTTPRequest");
+            RequestUri = M(request, "get_Uri");
+            RequestHeader = M(request, "GetFirstHeaderValue", "String");
+            var uri = ReturnType(RequestUri);
+            UriHost = M(uri, "get_Host");
+            UriScheme = M(uri, "get_Scheme");
+            UriPort = M(uri, "get_Port");
+
+            Time = M(T("UnityEngine.Time"), "get_unscaledTime");
+            var camera = T("UnityEngine.Camera");
+            MainCamera = M(camera, "get_main");
+            ScreenRay = M(camera, "ScreenPointToRay", "Vector3");
+            var input = T("UnityEngine.Input");
+            MousePosition = M(input, "get_mousePosition");
+            MouseDown = M(input, "GetMouseButtonDown", "Int32");
+            VrActive = M(T("UnityEngine.XR.XRSettings"), "get_isDeviceActive");
+            var ray = T("UnityEngine.Ray");
+            RayOrigin = M(ray, "get_origin");
+            RayDirection = M(ray, "get_direction");
+
+            var unityObject = T("UnityEngine.Object");
+            FindObjects = M(unityObject, "FindObjectsOfType", "Type");
+            Destroy = M(unityObject, "Destroy", "Object");
+            SetName = M(unityObject, "set_name", "String");
+            _objectEquals = M(unityObject, "op_Equality", "Object", "Object");
+            var component = T("UnityEngine.Component");
+            ComponentGameObject = M(component, "get_gameObject");
+            ComponentTransform = M(component, "get_transform");
+            var gameObject = T("UnityEngine.GameObject");
+            PrimitiveType = T("UnityEngine.PrimitiveType");
+            CreatePrimitive = M(gameObject, "CreatePrimitive", "PrimitiveType");
+            GetComponent = M(gameObject, "GetComponent", "Type");
+            ChildComponents = M(gameObject, "GetComponentsInChildren", "Type");
+            GameObjectTransform = M(gameObject, "get_transform");
+            SetActive = M(gameObject, "SetActive", "Boolean");
+            var transform = T("UnityEngine.Transform");
+            GetPosition = M(transform, "get_position");
+            SetPosition = M(transform, "set_position", "Vector3");
+            GetRotation = M(transform, "get_rotation");
+            SetRotation = M(transform, "set_rotation", "Quaternion");
+            SetScale = M(transform, "set_localScale", "Vector3");
+            RendererType = T("UnityEngine.Renderer");
+            ColliderType = T("UnityEngine.Collider");
+            RendererBounds = M(RendererType, "get_bounds");
+            SetMaterial = M(RendererType, "set_material", "Material");
+            var bounds = T("UnityEngine.Bounds");
+            BoundsCenter = M(bounds, "get_center");
+            BoundsExtents = M(bounds, "get_extents");
+
+            var material = T("UnityEngine.Material");
+            NewMaterial = C(material, "Shader");
+            SetMainTexture = M(material, "set_mainTexture", "Texture");
+            SetColor = M(material, "set_color", "Color");
+            SetRenderQueue = M(material, "set_renderQueue", "Int32");
+            ShaderFind = M(T("UnityEngine.Shader"), "Find", "String");
+            TextureFormat = T("UnityEngine.TextureFormat");
+            NewTexture = C(T("UnityEngine.Texture2D"), "Int32", "Int32", "TextureFormat", "Boolean");
+            LoadImage = M(T("UnityEngine.ImageConversion"), "LoadImage", "Texture2D", "Il2CppStructArray`1");
+            var video = T("UnityEngine.Video.VideoPlayer");
+            FrameRate = M(video, "get_frameRate");
+            FrameCount = M(video, "get_frameCount");
+            Frame = M(video, "get_frame");
+
+            var vector = T("UnityEngine.Vector3");
+            NewVector = C(vector, "Single", "Single", "Single");
+            (_x, _y, _z) = (F(vector, "x"), F(vector, "y"), F(vector, "z"));
+            var quaternion = T("UnityEngine.Quaternion");
+            NewQuaternion = C(quaternion, "Single", "Single", "Single", "Single");
+            (_qx, _qy, _qz, _qw) = (F(quaternion, "x"), F(quaternion, "y"), F(quaternion, "z"), F(quaternion, "w"));
+            NewColor = C(T("UnityEngine.Color"), "Single", "Single", "Single", "Single");
+        }
+
+        public object PlayerIl2CppType => _playerIl2Cpp ??= Il2CppTypeOf(PlayerType);
+        public object RendererIl2CppType => _rendererIl2Cpp ??= Il2CppTypeOf(RendererType);
+        public object ColliderIl2CppType => _colliderIl2Cpp ??= Il2CppTypeOf(ColliderType);
+
+        public object Vector(Vector3 v) => NewVector.Invoke(new object[] { v.X, v.Y, v.Z });
+        public Vector3 Read(object v) => new((float)_x.GetValue(v)!, (float)_y.GetValue(v)!, (float)_z.GetValue(v)!);
+        public Vector3 Position(object transform) => Read(GetPosition.Invoke(transform, null)!);
+
+        public Quaternion Rotation(object transform)
+        {
+            var q = GetRotation.Invoke(transform, null)!;
+            return new((float)_qx.GetValue(q)!, (float)_qy.GetValue(q)!, (float)_qz.GetValue(q)!, (float)_qw.GetValue(q)!);
+        }
+
+        /// <summary>Unity's own idea of null: also true once it's destroyed.</summary>
+        public bool IsNull(object o) => _objectEquals.Invoke(null, new[] { o, null }) is true;
+
+        /// <summary>The same object seen as a more specific wrapper type.</summary>
+        public static object As(object o, Type type) =>
+            type.IsInstanceOfType(o) ? o : Activator.CreateInstance(type, ((Il2CppObjectBase)o).Pointer)!;
+
+        /// <summary>Unlit, see-through and drawn for both eyes; the first is
+        /// in any build that uses sprites.</summary>
+        public object FindShader()
+        {
+            if (_shader is not null && !IsNull(_shader)) return _shader;
+            foreach (var name in new[] { "Sprites/Default", "UI/Default", "Unlit/Texture" })
+                if (ShaderFind.Invoke(null, new object[] { name }) is { } shader && !IsNull(shader)) return _shader = shader;
+            throw new InvalidOperationException("no usable shader in this build");
+        }
+
+        public static int Count(object? array) => array?.GetType().GetProperty("Length")?.GetValue(array) as int? ?? 0;
+
+        public static object? Item(object? array, int i) =>
+            array?.GetType().GetMethod("get_Item", new[] { typeof(int) })?.Invoke(array, new object[] { i });
+
+        private static object Il2CppTypeOf(Type type)
+        {
+            foreach (var m in typeof(Il2CppInterop.Runtime.Il2CppType).GetMethods(BindingFlags.Public | BindingFlags.Static))
+            {
+                var ps = m.GetParameters();
+                if (m.Name != "From" || m.IsGenericMethodDefinition || ps.Length != 1 || ps[0].ParameterType != typeof(Type)) continue;
+                if (m.Invoke(null, new object[] { type }) is { } found) return found;
+            }
+            throw new InvalidOperationException($"no il2cpp type for {type.Name}");
+        }
+
+        // Null-tolerant, so one missing member doesn't hide the rest.
+        private static Type ParameterType(MethodInfo? m) => m?.GetParameters()[0].ParameterType!;
+        private static Type? ReturnType(MethodInfo? m) => m?.ReturnType;
+
+        private Type T(string name)
+        {
+            var t = _resolve(name);
+            if (t is null) Missing.Add(name);
+            return t!;
+        }
+
+        private MethodInfo M(Type? type, string name, params string[] parameters)
+        {
+            // Nearest declaration first, so an inherited overload can't win.
+            for (var t = type; t is not null; t = t.BaseType)
+                foreach (var m in t.GetMethods(Declared))
+                    if (m.Name == name && !m.IsGenericMethodDefinition && Matches(m, parameters)) return m;
+            if (type is not null) Missing.Add($"{type.Name}.{name}");
+            return null!;
+        }
+
+        private ConstructorInfo C(Type? type, params string[] parameters)
+        {
+            foreach (var c in type?.GetConstructors() ?? Array.Empty<ConstructorInfo>())
+                if (Matches(c, parameters)) return c;
+            if (type is not null) Missing.Add($"{type.Name} constructor");
+            return null!;
+        }
+
+        private FieldInfo F(Type? type, string name)
+        {
+            var f = type?.GetField(name, Declared);
+            if (f is null && type is not null) Missing.Add($"{type.Name}.{name}");
+            return f!;
+        }
+
+        private static bool Matches(MethodBase method, string[] parameters)
+        {
+            var ps = method.GetParameters();
+            if (ps.Length != parameters.Length) return false;
+            for (var i = 0; i < ps.Length; i++)
+                if (ps[i].ParameterType.Name != parameters[i]) return false;
+            return true;
+        }
+    }
+}

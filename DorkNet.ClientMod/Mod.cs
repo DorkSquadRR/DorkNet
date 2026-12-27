@@ -8,7 +8,8 @@
 // Plus the anti-cheat BYPASS patches (anti-tamper / ToxMod / file-hash)
 // needed so a modded client isn't kicked, and three opt-in features that
 // are OFF by default (Desktop Screen-Share FPS, RRO quest party size,
-// Rec Royale night mode).
+// Rec Royale night mode). The Plex panel for Remote Video Players is armed by
+// default but shows only for players the server allows.
 //
 // This is the STABLE, shipping mod: it carries no diagnostic/tracing
 // code. All of that lives in the separate DorkNet.DebugMod (drop it in
@@ -164,6 +165,11 @@ public class Mod : MelonMod
         // sign-ups (otherwise the title screen keeps retrying and failing).
         // See TitleScreenLoginPatches.
         public static bool   AutoCreateAccount = false;
+
+        // A Plex button on Remote Video Players, for players the server
+        // allows (it stays hidden otherwise). Turning this off also skips the
+        // hook that reads the game's session. See PlexPanel.
+        public static bool   PlexPanel = true;
     }
     public override void OnInitializeMelon()
     {
@@ -241,6 +247,13 @@ public class Mod : MelonMod
                            prefix: nameof(TitleScreenLoginPatches.AutoLogin_Prefix));
         }
 
+        // Plex panel on Remote Video Players. The server decides who gets it.
+        if (Cfg.PlexPanel)
+        {
+            _plexPanelArmed = TryPatchByName("BestHTTP.HTTPRequest", "Send",
+                                             prefix: nameof(PlexPanel.HttpSend_Prefix));
+        }
+
         // Rec Royale night mode: armed when enabled OR when a hotkey is set
         // (so it can be switched on in-game). Scene detection + mood apply
         // run from OnSceneWasLoaded / OnUpdate below.
@@ -251,6 +264,7 @@ public class Mod : MelonMod
         }
     }
     private bool _recRoyaleNightArmed;
+    private bool _plexPanelArmed;
     public override void OnSceneWasLoaded(int buildIndex, string sceneName)
     {
         if (_recRoyaleNightArmed) RecRoyaleNight.OnSceneLoaded(sceneName);
@@ -436,6 +450,7 @@ public class Mod : MelonMod
     public override void OnUpdate()
     {
         if (_recRoyaleNightArmed) RecRoyaleNight.Tick();
+        if (_plexPanelArmed) PlexPanel.Tick();
 
         if (!_antiTamperCallbackPatchesComplete && ++_antiTamperCallbackRetryFrame >= 300)
         {
@@ -474,6 +489,7 @@ public class Mod : MelonMod
             if (TryGetConfigValue(r, "DesktopScreenShareResolution", out v))      Cfg.DesktopScreenShareResolution = v.GetInt32();
             if (TryGetConfigValue(r, "DesktopScreenShareQuality", out v))         Cfg.DesktopScreenShareQuality = v.GetInt32();
             if (TryGetConfigValue(r, "AutoCreateAccount", out v))                 Cfg.AutoCreateAccount = v.GetBoolean();
+            if (TryGetConfigValue(r, "PlexPanel", out v))                         Cfg.PlexPanel = v.GetBoolean();
             if (TryGetConfigValue(r, "QuestMaxTeamSize", out v))                  Cfg.QuestMaxTeamSize = v.GetInt32();
             if (TryGetConfigValue(r, "QuestMaxTeamSizeRooms", out v) && v.ValueKind == JsonValueKind.Array)
             {
@@ -679,7 +695,7 @@ public class Mod : MelonMod
     private MethodInfo GetPatchMethod(string name)
     {
         // Look in the core + feature patch holder classes.
-        foreach (var holder in new[] { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches) })
+        foreach (var holder in new[] { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(PlexPanel) })
         {
             var m = holder.GetMethod(name, BindingFlags.Public | BindingFlags.Static);
             if (m is not null) return m;

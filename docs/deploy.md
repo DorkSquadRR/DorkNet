@@ -513,6 +513,60 @@ form.
 
 ---
 
+## Plex on Remote Video Players
+
+Optional. Connects one Plex Media Server, so allowed players can browse it in
+the game and play titles on a Remote Video Player for the whole room.
+
+```env
+# The Plex server, as this server reaches it (not as players do).
+DorkNet__Plex__BaseUrl=http://<plex host>:32400
+# An X-Plex-Token for that server. Secret: it is never sent to players.
+DorkNet__Plex__Token=<token>
+# Optional: only these libraries, by name, comma separated. Default: all
+# movie and TV libraries.
+DorkNet__Plex__Libraries=Movies,TV Shows
+# Optional: tallest picture (default 1080) and highest bitrate in kbps
+# (default 12000) that is passed through without converting.
+DorkNet__Plex__MaxHeight=1080
+DorkNet__Plex__MaxBitrate=12000
+# Optional: bitrate of converted titles in kbps (default 4000, 720p).
+DorkNet__Plex__ConvertBitrate=4000
+# Optional: how many titles may be converting at once (default 3, 0 = never).
+DorkNet__Plex__MaxConversions=3
+```
+
+Nobody has access until you give it: tick **Plex on video players** on the
+player in the admin panel ([`docs/admin.md`](admin.md#plex-on-video-players-players)).
+Admins always have it.
+
+**What plays how.** MP4 files with H.264 video and AAC audio, within the
+limits above, are passed through as they are. For everything else the server
+asks Plex to convert, which uses the Plex machine's encoder. Plex delivers
+conversions as HLS, and the game can't open HLS (Windows' video reader refuses
+the playlist), so this server repackages the segments as one seekable MP4
+while they are being watched. Nothing is written to disk. Viewers of the same
+title share one conversion, and it ends after 5 minutes without viewers.
+
+**Traffic.** All video goes from Plex through this server to every viewer:
+about 4-5 Mbps per viewer for a converted title, and up to `MaxBitrate` for
+one that is passed through. The Plex machine uploads to this server, so when
+it sits on a home connection that upload is the limit.
+
+**Links.** A pick is a link such as `https://cdn.<apex>/video/plex/<id>-<expiry>-<signature>.mp4`.
+The game fetches it without signing in, so the signature is the check: a link
+works for that one title, for 24 hours, and changing the server secret ends
+all of them. Replicas must share the server secret, as they already do.
+Conversions are kept in the memory of the replica that started them, so with
+several replicas route `/video/plex/` to one of them.
+
+**Behind a CDN or proxy**, keep `/video/plex/*` out of the cache (on
+Cloudflare: a Cache Rule with *Bypass cache*). Responses say
+`Cache-Control: private, no-store`, but a cache-everything rule can override
+that. Check your provider's terms too: some plans restrict serving video.
+
+---
+
 ## Photon Cloud
 
 Use your own Photon AppIds. Rec Room's original Photon AppIds reject

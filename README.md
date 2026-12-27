@@ -226,6 +226,19 @@ Set `"AutoCreateAccount": true` in `dorknet-clientmod.json` to keep Rec Room's
 behaviour on a server that allows sign-ups. The Quest build has the same
 option (`AutoCreateAccount` in `dorknet-quest.cfg`).
 
+### Plex on Remote Video Players
+
+When the server has a Plex server configured, players an admin allows get a
+**Plex** button above every Remote Video Player (the Maker Pen gadget) they
+stand near. It opens a browser beside the screen, in VR and in screen mode:
+posters, seasons and episodes, search, play, pause and ±30 seconds. A pick
+plays on that player for everyone in the room. Players without the mod, or
+who aren't allowed, can watch but don't get the browser.
+
+The mod side is on by default and shows nothing until the server says the
+player may use it; `"PlexPanel": false` in `dorknet-clientmod.json` turns it
+off. Server setup: [`docs/deploy.md`](docs/deploy.md#plex-on-remote-video-players).
+
 ### RRO quest team size (opt-in)
 
 RRO quests ship with a baked 4-player `GameConfigurationAsset` team cap.

@@ -1,0 +1,111 @@
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Net.Http.Headers;
+using DorkNet.Server.Services;
+using DorkNet.Server.Services.Plex;
+
+namespace DorkNet.Server.Controllers.Cdn;
+
+/// <summary>
+/// <c>GET cdn.{apex}/video/plex/{link}.mp4</c>: what a Remote Video Player
+/// opens after a pick in the Plex panel. Its VideoPlayer sends no
+/// Authorization header, so the signed link is the permission
+/// (<see cref="PlexLinks"/>). A file the game can decode is passed through
+/// from Plex; anything else is read from a <see cref="PlexConversion"/>. Both
+/// have a fixed length and honour Range, which seeking and the client's
+/// frame-based room sync need.
+/// </summary>
+[ApiController]
+[AllowAnonymous]
+public sealed class PlexVideoController(
+    PlexService plex, PlexLinks links, PlexConversions conversions, ILogger<PlexVideoController> log) : ControllerBase
+{
+    private const int CopyBuffer = 128 * 1024;
+
+    [HttpGet("/video/plex/{link}")]
+    [HttpHead("/video/plex/{link}")]
+    public async Task Get(string link, CancellationToken ct)
+    {
+        var host = Request.Host.Host;
+        if (!plex.IsConfigured
+            || !(DomainConfig.MatchesSubdomain(host, "cdn") || DomainConfig.MatchesSubdomain(host, "storage")
+                 || DomainConfig.MatchesSubdomain(host, "data"))
+            || links.Read("plex/" + link) is not long ratingKey)
+        {
+            Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        try
+        {
+            var item = await plex.GetItemAsync(ratingKey, ct);
+            if (item is null || !plex.CanPlay(item))
+            {
+                Response.StatusCode = StatusCodes.Status404NotFound;
+                return;
+            }
+            Response.ContentType = "video/mp4";
+            Response.Headers.AcceptRanges = "bytes";
+            // Never kept by a proxy: the link is private and films are large.
+            Response.Headers.CacheControl = "private, no-store";
+            if (plex.DirectMedia(item) is { } media) await PassThroughAsync(media, ct);
+            else await ConvertAsync(ratingKey, ct);
+        }
+        catch (Exception ex) when (ex is PlexUnavailableException or PlexBusyException)
+        {
+            log.LogWarning("[plex] title {Title} not served: {Reason}", ratingKey, ex.Message);
+            if (Response.HasStarted) HttpContext.Abort();
+            else
+            {
+                Response.Clear();
+                Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            }
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or HttpRequestException)
+        {
+            // The viewer seeked or left (normal), or Plex dropped the
+            // connection mid-file: end this response so the player asks again.
+            if (!ct.IsCancellationRequested) log.LogInformation("[plex] stream of title {Title} ended early: {Reason}", ratingKey, ex.Message);
+            HttpContext.Abort();
+        }
+    }
+
+    private async Task PassThroughAsync(PlexMedia media, CancellationToken ct)
+    {
+        using var upstream = await plex.OpenFileAsync(media, Request.Headers.Range.ToString(), ct);
+        var status = (int)upstream.StatusCode;
+        if (status is not (200 or 206 or 416)) throw new PlexUnavailableException($"Plex answered {status} for the file.");
+        Response.StatusCode = status;
+        var content = upstream.Content.Headers;
+        if (content.ContentRange is not null) Response.Headers.ContentRange = content.ContentRange.ToString();
+        if (status == 416) return;
+        if (content.ContentLength is long length) Response.ContentLength = length;
+        if (HttpMethods.IsHead(Request.Method)) return;
+        await using var body = await upstream.Content.ReadAsStreamAsync(ct);
+        await body.CopyToAsync(Response.Body, CopyBuffer, ct);
+    }
+
+    private async Task ConvertAsync(long ratingKey, CancellationToken ct)
+    {
+        var conversion = await conversions.GetAsync(ratingKey, ct);
+        var (from, to) = (0L, conversion.Length);
+        // One plain range, the only kind video players send; else the whole file.
+        if (Request.GetTypedHeaders().Range is { Ranges.Count: 1 } range && range.Unit == "bytes")
+        {
+            var r = range.Ranges.First();
+            from = r.From ?? Math.Max(0, conversion.Length - (r.To ?? 0));
+            to = r.From is null ? conversion.Length : Math.Min(conversion.Length, (r.To ?? long.MaxValue - 1) + 1);
+            if (from >= to)
+            {
+                Response.StatusCode = StatusCodes.Status416RangeNotSatisfiable;
+                Response.Headers.ContentRange = new ContentRangeHeaderValue(conversion.Length).ToString();
+                return;
+            }
+            Response.StatusCode = StatusCodes.Status206PartialContent;
+            Response.Headers.ContentRange = new ContentRangeHeaderValue(from, to - 1, conversion.Length).ToString();
+        }
+        Response.ContentLength = to - from;
+        if (HttpMethods.IsHead(Request.Method)) return;
+        await conversion.CopyToAsync(Response.Body, from, to, ct);
+    }
+}
