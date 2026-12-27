@@ -417,6 +417,8 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
             e.HasKey(g => g.Id);
             // Inbox query: unconsumed gifts for a player.
             e.HasIndex(g => new { g.RecipientPlayerId, g.Consumed });
+            // One send reaches a player once, even if it is asked for twice.
+            e.HasIndex(g => new { g.RecipientPlayerId, g.RequestId }).IsUnique();
         });
 
         modelBuilder.Entity<BugReportEntity>(e =>

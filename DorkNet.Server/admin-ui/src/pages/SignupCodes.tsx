@@ -105,14 +105,15 @@ function NewCode({ onClose, onCopy }: { onClose: () => void; onCopy: (code: stri
   const [expiresAt, setExpiresAt] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [made, setMade] = useState<string | null>(null);
+  const [made, setMade] = useState<{ code: string; who: string } | null>(null);
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    const who = descriptor.trim();
     try {
-      const { code } = await post<{ code: string }>('/signup-codes', { Descriptor: descriptor.trim(), ExpiresAt: expiresAt ? new Date(expiresAt).toISOString() : null });
-      setMade(code);
+      const { code } = await post<{ code: string }>('/signup-codes', { Descriptor: who, ExpiresAt: expiresAt ? new Date(expiresAt).toISOString() : null });
+      setMade({ code, who });
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -124,10 +125,10 @@ function NewCode({ onClose, onCopy }: { onClose: () => void; onCopy: (code: stri
     return (
       <Modal title="New sign-up code" open size="sm" onClose={onClose} footer={<>
         <button type="button" className="btn-secondary" onClick={onClose}>Done</button>
-        <button type="button" className="btn-primary" onClick={() => onCopy(made)}>Copy</button>
+        <button type="button" className="btn-primary" onClick={() => onCopy(made.code)}>Copy</button>
       </>}>
-        <p className="mb-2">Send this to {descriptor.trim() || 'one person'}. It works once.</p>
-        <p className="select-all rounded-md bg-ink-850 px-3 py-3 text-center font-mono text-lg">{made}</p>
+        <p className="mb-2">Send this to {made.who || 'one person'}. It works once.</p>
+        <p className="select-all rounded-md bg-ink-850 px-3 py-3 text-center font-mono text-lg">{made.code}</p>
       </Modal>
     );
   }

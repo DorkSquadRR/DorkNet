@@ -123,7 +123,8 @@ function EachDialog({ title, targets, skipped, action, done, run, ready = true, 
           </div>
         )}
         {todo.length > 1 && <NameList targets={todo} />}
-        {children}
+        {/* What is being sent can't change halfway through the list. */}
+        <fieldset disabled={busy} className="min-w-0 space-y-4">{children}</fieldset>
       </div>
     </Modal>
   );
@@ -332,11 +333,26 @@ function MoveDialog({ targets, ...rest }: DialogProps) {
   );
 }
 
+// Not crypto.randomUUID: that is missing when the panel is opened over http.
+function newId(): string {
+  const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+  return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+}
+
 function GiveDialog({ targets, ...rest }: DialogProps) {
   const [to, setTo] = useState(targets);
   const [gift, setGift] = useState<GiftDraft>(EMPTY_GIFT);
   const problem = giftProblem(gift);
   const pick = targets.length === 0;
+  // Trying again sends the same id, so whoever got it already doesn't get it
+  // twice. A different gift is a new one.
+  const sending = useRef({ gift: '', id: '' });
+  const send = (t: Target) => {
+    const body = giftBody(gift);
+    const key = JSON.stringify(body);
+    if (sending.current.gift !== key) sending.current = { gift: key, id: newId() };
+    return post(`/players/${t.id}/gift`, { ...body, RequestId: sending.current.id });
+  };
   return (
     <EachDialog
       {...rest}
@@ -346,7 +362,7 @@ function GiveDialog({ targets, ...rest }: DialogProps) {
       action="Send to"
       done="Sent a gift to"
       ready={!problem && to.length > 0}
-      run={t => post(`/players/${t.id}/gift`, giftBody(gift))}
+      run={send}
     >
       {pick && (
         <div>

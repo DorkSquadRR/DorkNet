@@ -1187,6 +1187,9 @@ namespace DorkNet.Server.Migrations
                     b.Property<long>("RecipientPlayerId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<Guid?>("RequestId")
+                        .HasColumnType("TEXT");
+
                     b.Property<long>("SourceStoreItemId")
                         .HasColumnType("INTEGER");
 
@@ -1199,6 +1202,9 @@ namespace DorkNet.Server.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("RecipientPlayerId", "Consumed");
+
+                    b.HasIndex("RecipientPlayerId", "RequestId")
+                        .IsUnique();
 
                     b.ToTable("GiftPackages");
                 });

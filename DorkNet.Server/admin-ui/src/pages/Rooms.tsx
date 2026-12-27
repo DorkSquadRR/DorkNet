@@ -69,6 +69,7 @@ export function Rooms() {
     <div>
       <PageHeader title="All rooms" note={data && plural(data.length, 'room')} actions={<Link to="/import-room" className="btn-primary"><Upload /> Import a room</Link>} />
       {error && <LoadError what="the rooms" error={error} onRetry={refresh} className="mb-3.5" />}
+      {live.error && <LoadError what="who is in which room" error={live.error} onRetry={live.refresh} className="mb-3.5" />}
       <div className="card overflow-hidden">
         <div className="flex flex-wrap items-center gap-2 px-3 py-3 sm:px-3.5">
           <div className="relative w-full sm:w-[280px]">
@@ -97,7 +98,7 @@ export function Rooms() {
                     <td>{r.creatorPlayerId === SYSTEM_ACCOUNT ? <span className="text-ink-400">The server</span> : r.creatorPlayerId ? <Link to={`/players/${r.creatorPlayerId}`} className="hover:underline">{r.creatorName ?? `#${r.creatorPlayerId}`}</Link> : '—'}</td>
                     <td className="num">{num(r.visitCount)}</td>
                     <td className="num">{num(r.blobCount)}</td>
-                    <td className="whitespace-nowrap">{inside.get(r.id) ? <Status kind="ok">{plural(inside.get(r.id)!, 'player')}</Status> : <span className="text-ink-400">Empty</span>}</td>
+                    <td className="whitespace-nowrap">{inside.get(r.id) ? <Status kind="ok">{plural(inside.get(r.id)!, 'player')}</Status> : <span className="text-ink-400">{live.data ? 'Empty' : live.error ? 'Unknown' : 'Loading…'}</span>}</td>
                     <td className="num whitespace-nowrap">
                       {r.state === 1
                         ? <button type="button" className="btn-secondary btn-sm" onClick={() => restore(r)} aria-label={`Restore ${r.name}`}>Restore</button>

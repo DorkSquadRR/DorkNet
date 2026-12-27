@@ -3131,7 +3131,8 @@ public class AdminController(
         int? Xp,
         int? Level,
         string? Message,
-        int? Rarity);           // 0 Common, 10 Uncommon, 20 Rare, 30 Epic, 50 Legendary
+        int? Rarity,            // 0 Common, 10 Uncommon, 20 Rare, 30 Epic, 50 Legendary
+        Guid? RequestId = null); // the same id again answers with the gift already sent
 
     /// <summary>POST <c>api/admin/v1/players/{id}/gift</c> — drop a
     /// <see cref="GiftPackageEntity"/> into the recipient's gift inbox.
@@ -3151,6 +3152,7 @@ public class AdminController(
     {
         var recipient = await db.Players.FirstOrDefaultAsync(p => p.Id == id);
         if (recipient is null) return NotFound();
+        if (await SentGiftAsync(id, body.RequestId) is { } sent) return sent;
 
         var hasItem     = !string.IsNullOrWhiteSpace(body.AvatarItemGuid);
         var hasCurrency = body.CurrencyType is int ct && ct > 0 && body.Currency is int c && c > 0;
@@ -3213,13 +3215,21 @@ public class AdminController(
             PackageMaterial = string.Empty,
             IsValid = true,
             SupportsCurrentPlatform = true,
+            RequestId = body.RequestId,
         };
         db.GiftPackages.Add(gift);
         await LogAsync("send_gift", "player", id,
             $"item={(hasItem ? gift.AvatarItemDescOrHairDyeDesc : "-")} " +
             $"currency={(hasCurrency ? $"{gift.CurrencyType}×{gift.Currency}" : "-")} " +
             $"xp={gift.Xp} level={gift.Level}");
-        await db.SaveChangesAsync();
+        try { await db.SaveChangesAsync(); }
+        catch (DbUpdateException) when (body.RequestId is not null)
+        {
+            // The first try was still running and got there before this one.
+            db.ChangeTracker.Clear();
+            if (await SentGiftAsync(id, body.RequestId) is { } already) return already;
+            throw;
+        }
 
         // GiftPackageReceivedImmediate (31), NOT GiftPackageReceived (30).
         // GiftManager.OnGiftPackageReceivedEvent (GiftManager.txt:501) takes
@@ -3234,6 +3244,15 @@ public class AdminController(
             DorkNet.Server.Controllers.API.Avatar.V2.AvatarGiftsController.ToWire(gift));
 
         return Ok(new { gift.Id, gift.RecipientPlayerId });
+    }
+
+    private async Task<ActionResult?> SentGiftAsync(long recipientId, Guid? requestId)
+    {
+        if (requestId is null) return null;
+        var gift = await db.GiftPackages.AsNoTracking()
+            .Where(g => g.RecipientPlayerId == recipientId && g.RequestId == requestId)
+            .Select(g => new { g.Id, g.RecipientPlayerId }).FirstOrDefaultAsync();
+        return gift is null ? null : Ok(gift);
     }
 
     /// <summary>Pad a bare avatar item GUID with three empty default

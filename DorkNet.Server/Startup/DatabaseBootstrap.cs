@@ -721,8 +721,9 @@ public static class DatabaseBootstrap
         }
     }
 
-    /// <summary>Post-Initial column on GiftPackages for quest-reward
-    /// chests (the exact store item the gift grants on consume).</summary>
+    /// <summary>Post-Initial columns on GiftPackages: the exact store item a
+    /// quest-reward chest grants on consume, and the id that keeps an admin's
+    /// gift from being sent twice.</summary>
     private static async Task EnsureGiftPackageColumnsAsync(DorkNetDbContext db)
     {
         var provider = db.Database.ProviderName ?? string.Empty;
@@ -730,6 +731,10 @@ public static class DatabaseBootstrap
         {
             await db.Database.ExecuteSqlRawAsync(
                 @"ALTER TABLE ""GiftPackages"" ADD COLUMN IF NOT EXISTS ""SourceStoreItemId"" bigint NOT NULL DEFAULT 0;");
+            await db.Database.ExecuteSqlRawAsync(
+                @"ALTER TABLE ""GiftPackages"" ADD COLUMN IF NOT EXISTS ""RequestId"" uuid NULL;");
+            await db.Database.ExecuteSqlRawAsync(
+                @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_GiftPackages_RecipientPlayerId_RequestId"" ON ""GiftPackages"" (""RecipientPlayerId"", ""RequestId"");");
             return;
         }
 
@@ -739,6 +744,15 @@ public static class DatabaseBootstrap
                 @"ALTER TABLE ""GiftPackages"" ADD COLUMN ""SourceStoreItemId"" INTEGER NOT NULL DEFAULT 0;");
         }
         catch { }
+
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                @"ALTER TABLE ""GiftPackages"" ADD COLUMN ""RequestId"" TEXT NULL;");
+        }
+        catch { }
+        await db.Database.ExecuteSqlRawAsync(
+            @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_GiftPackages_RecipientPlayerId_RequestId"" ON ""GiftPackages"" (""RecipientPlayerId"", ""RequestId"");");
     }
 
     private static async Task EnsureRoomSceneColumnsAsync(DorkNetDbContext db)

@@ -125,6 +125,10 @@ all under `/api/admin/v1`: `summary`, `overview`, `health`,
 `reports/close`, `bans`, `activity`, `search`. `reports/queue?about=player-12`
 (or `room-`, `invention-`, `event-`) keeps the reports about one thing.
 
+`players/{id}/gift` takes an optional `RequestId` (a UUID). Sending the same
+one to the same player again answers with the gift already sent, so trying
+again after a lost answer never gives something twice.
+
 ## Sign-in provider (`/settings#sign-in`)
 
 Shows how [external sign-in](deploy.md#external-sign-in-openid-connect) is set

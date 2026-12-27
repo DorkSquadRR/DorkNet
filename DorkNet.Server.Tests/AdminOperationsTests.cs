@@ -470,6 +470,39 @@ public sealed class AdminOperationsTests(DorkNetServerFactory factory) : IClassF
     private static string? Kind(JsonElement item) => item.GetProperty("Kind").GetString();
     private static string? Key(JsonElement item) => item.GetProperty("Key").GetString();
 
+    /// <summary>A gift whose answer got lost is sent again with the same id,
+    /// perhaps while the first try is still running.</summary>
+    [Fact]
+    public async Task A_gift_sent_again_with_the_same_id_arrives_once()
+    {
+        var (_, client) = await AdminAsync();
+        var (player, other) = (await PlayerAsync(), await PlayerAsync());
+        var id = Guid.NewGuid();
+        Task<HttpResponseMessage> Send(long to, Guid? request) =>
+            client.PostAsJsonAsync($"{Api}/players/{to}/gift", new { CurrencyType = 2, Currency = 500, RequestId = request });
+
+        var answers = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => Send(player.PlayerId, id)));
+        var ids = new HashSet<long>();
+        foreach (var answer in answers)
+        {
+            Assert.Equal(HttpStatusCode.OK, answer.StatusCode);
+            ids.Add((await answer.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("Id").GetInt64());
+        }
+        Assert.Single(ids);
+        // The same send reaches the next player, and another send is another gift.
+        Assert.Equal(HttpStatusCode.OK, (await Send(other.PlayerId, id)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(player.PlayerId, Guid.NewGuid())).StatusCode);
+        // Without an id every request counts, as before.
+        Assert.Equal(HttpStatusCode.OK, (await Send(other.PlayerId, null)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await Send(other.PlayerId, null)).StatusCode);
+
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+        Assert.Equal(2, await db.GiftPackages.CountAsync(g => g.RecipientPlayerId == player.PlayerId));
+        Assert.Equal(3, await db.GiftPackages.CountAsync(g => g.RecipientPlayerId == other.PlayerId));
+        Assert.Equal(2, await db.AdminActions.CountAsync(a => a.Action == "send_gift" && a.TargetId == player.PlayerId));
+    }
+
     private T Service<T>() where T : notnull => factory.Services.GetRequiredService<T>();
 
     private void JoinRoom(long playerId, long roomId, long instanceId) =>

@@ -17,8 +17,11 @@ interface Props {
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])';
 
 // Open dialogs, topmost last: a confirmation can sit over an editor, and
-// only the topmost one answers the keyboard.
-const stack: symbol[] = [];
+// only the topmost one answers the keyboard. `before` had the focus when it
+// opened.
+interface Open { before: HTMLElement | null }
+const stack: Open[] = [];
+let pageOverflow = '';
 
 // What every dialog needs: focus moves in, Tab stays in, Escape closes the
 // topmost one, and focus goes back where it was.
@@ -28,9 +31,8 @@ export function useDialog(open: boolean, onClose: () => void) {
   close.current = onClose;
   useEffect(() => {
     if (!open) return;
-    const me = Symbol('dialog');
+    const me: Open = { before: document.activeElement as HTMLElement | null };
     stack.push(me);
-    const before = document.activeElement as HTMLElement | null;
     const el = box.current;
     if (el && !el.contains(document.activeElement)) {
       const target = el.querySelector<HTMLElement>('[data-autofocus]')
@@ -50,13 +52,20 @@ export function useDialog(open: boolean, onClose: () => void) {
       else if (!e.shiftKey && (now === last || !el.contains(now))) { e.preventDefault(); first.focus(); }
     };
     document.addEventListener('keydown', onKey);
-    const overflow = document.body.style.overflow;
-    if (stack.length === 1) document.body.style.overflow = 'hidden';
+    if (stack.length === 1) {
+      pageOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
     return () => {
       document.removeEventListener('keydown', onKey);
-      stack.splice(stack.indexOf(me), 1);
-      if (stack.length === 0) document.body.style.overflow = overflow === 'hidden' ? '' : overflow;
-      if (before?.isConnected) before.focus({ preventScroll: true });
+      const at = stack.indexOf(me);
+      stack.splice(at, 1);
+      if (stack.length === 0) document.body.style.overflow = pageOverflow;
+      // One that closes under another leaves the focus alone, and the one
+      // above gives it back later instead of to something that is gone.
+      const above = stack[at];
+      if (!above) { if (me.before?.isConnected) me.before.focus({ preventScroll: true }); }
+      else if (!above.before?.isConnected) above.before = me.before;
     };
   }, [open]);
   return box;

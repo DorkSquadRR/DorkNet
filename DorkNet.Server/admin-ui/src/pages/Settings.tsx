@@ -37,10 +37,15 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 // Puts the fields that were edited on top of what the server has now, so
 // saving them doesn't undo what someone else changed meanwhile.
 function onto<T>({ draft, base }: Edit<T>, now: T): Edit<T> | null {
+  const next = put(draft, base, now);
+  return same(next, now) ? null : { draft: next, base: now };
+}
+
+function put<T>(draft: T, base: T, now: T): T {
   const next = { ...now };
   for (const key of Object.keys(draft as object) as Array<keyof T>)
     if (!same(draft[key], base[key])) next[key] = draft[key];
-  return same(next, now) ? null : { draft: next, base: now };
+  return next;
 }
 
 function useSection<T>(title: string, path: string, write: (next: T, saved: T) => Promise<T>, reset?: (saved: T) => Promise<T>): Section<T> {
@@ -54,14 +59,27 @@ function useSection<T>(title: string, path: string, write: (next: T, saved: T) =
       return value;
     });
   }, [path]);
-  const load = useCallback(async () => {
+  // Counts reads and writes, so an answer older than the last one is dropped.
+  const turn = useRef(0);
+  // `sent` is what a save that failed tried to write.
+  const read = useCallback(async (sent?: T) => {
+    const mine = ++turn.current;
     try {
       const now = await get<T>(path);
+      if (mine !== turn.current) return;
       setSaved(now);
-      setEdit(e => e && onto(e, now));
+      setEdit(e => {
+        if (!e) return e;
+        if (sent === undefined) return onto(e, now);
+        // First what the save tried, then what was typed during it: undoing
+        // a change that did get through is a change of its own.
+        const next = put(e.draft, sent, put(sent, e.base, now));
+        return same(next, now) ? null : { draft: next, base: now };
+      });
       setError(null);
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) { if (mine === turn.current) setError((e as Error).message); }
   }, [path, setEdit]);
+  const load = useCallback(() => read(), [read]);
   useEffect(() => { void load(); }, [load]);
   const draft = edit?.draft ?? null;
   const changed = draft !== null && saved !== null && !same(draft, saved);
@@ -75,16 +93,23 @@ function useSection<T>(title: string, path: string, write: (next: T, saved: T) =
       const sent = draft;
       try {
         const now = await write(sent, saved);
+        turn.current++;
         setSaved(now);
         // Keep what was typed while it was saving.
         setEdit(e => e && (e.draft === sent ? null : onto({ draft: e.draft, base: sent }, now)));
       } catch (e) {
         // Part of it may have been saved: show what the server has now.
-        await load();
+        await read(sent);
         throw e;
       }
     },
-    reset: reset && (async () => { if (saved) { setSaved(await reset(saved)); setEdit(() => null); } }),
+    reset: reset && (async () => {
+      if (!saved) return;
+      const now = await reset(saved);
+      turn.current++;
+      setSaved(now);
+      setEdit(() => null);
+    }),
   };
 }
 

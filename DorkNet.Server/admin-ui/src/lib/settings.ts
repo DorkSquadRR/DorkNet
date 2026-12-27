@@ -159,13 +159,14 @@ function withAmount(child: object, amount: number): string {
   return JSON.stringify(target <= 1 ? child : { ct: 1, ctc: [child], t: target, cc: 0 });
 }
 
-// Only the count changes: which event, room or enemy it asks for stays.
+// Only the count changes: which event, room or enemy it asks for stays, and
+// so does every one of them when a count holds several.
 export function setChallengeAmount(config: string, amount: number): string {
   try {
     const root = JSON.parse(config) as { ct?: unknown; ctc?: unknown[] } | null;
     if (root && typeof root === 'object') {
-      const child = root.ct === 1 && Array.isArray(root.ctc) ? root.ctc[0] : root;
-      if (child && typeof child === 'object') return withAmount(child, amount);
+      if (root.ct !== 1) return withAmount(root, amount);
+      if (Array.isArray(root.ctc) && root.ctc.length > 0) return JSON.stringify({ ...root, t: clampAmount(amount) });
     }
   } catch { /* not a config the game could read either; start over */ }
   return buildChallengeConfig(0, amount);
