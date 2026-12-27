@@ -7,10 +7,11 @@ From a pristine store APK, end to end:
                     (resolve_targets.py), or use a committed table checked
                     against the APK's libil2cpp.so
   2. headers        targets_generated.h + config_generated.h
-  3. compile        libdorknet.so (arm64) with the Android NDK
+  3. compile        libdorknet.so (arm64) with the Android NDK, and mod/ into
+                    libdorknet_mod.so with .NET (unless WatchVideoPage = false)
   4. apktool decode
   5. rename         package rename, launcher category, app label
-  6. inject         libdorknet.so in, DT_NEEDED into libmain.so (LIEF)
+  6. inject         the libraries in, DT_NEEDED into libmain.so (LIEF)
   7. sign           apktool build -> zipalign -> apksigner
   8. package        with --obb: .xapk + one-command installers (or run
                     `package` on an APK you already built)
@@ -20,7 +21,7 @@ for a release package, the matching OBB. The output contains game binaries
 from your own store copy: share it only with people who own the game.
 
 Runs on Windows, Linux and macOS. Needs Python 3.9+ with LIEF, a JDK (java,
-keytool), the Android NDK, Android build-tools and apktool.
+keytool), the Android NDK, Android build-tools, apktool and the .NET 10 SDK.
 
     py -3 build.py build --apk recroom.apk --obb main.2128210.com.AgainstGravity.RecRoom.obb \\
         --targets-json ../targets/20230317-2128210.json --keystore dorknet.keystore
@@ -46,6 +47,7 @@ SCRIPTS = Path(__file__).resolve().parent
 REPO = SCRIPTS.parent  # DorkNet.Quest/
 OLD_PKG = "com.AgainstGravity.RecRoom"
 SO_NAME = "libdorknet.so"
+MOD_SO_NAME = "libdorknet_mod.so"
 ON_WINDOWS = os.name == "nt"
 
 
@@ -64,9 +66,9 @@ def need(path: Path | str, what: str) -> Path:
     return p
 
 
-def run(*cmd: object, cwd: Path | None = None) -> None:
+def run(*cmd: object, cwd: Path | None = None, env: dict[str, str] | None = None) -> None:
     args = [str(c) for c in cmd]
-    r = subprocess.run(args, cwd=cwd)
+    r = subprocess.run(args, cwd=cwd, env=env)
     if r.returncode:
         fail(f"{Path(args[0]).name} failed (exit {r.returncode})")
 
@@ -146,6 +148,19 @@ def resolve_apktool(arg: str | None) -> Path:
     raise SystemExit("error: apktool.jar not found. Pass --apktool-jar or set APKTOOL_JAR.")
 
 
+def resolve_dotnet(arg: str | None) -> Path:
+    if arg:
+        return need(arg, "dotnet")
+    root = os.environ.get("DOTNET_ROOT")
+    if root and (Path(root) / exe("dotnet")).exists():
+        return Path(root) / exe("dotnet")
+    found = shutil.which("dotnet")
+    if not found:
+        fail("The .NET 10 SDK builds the watch's Video page. Install it, pass --dotnet, or set "
+             "WatchVideoPage = false in the config to build without the page.")
+    return Path(found)
+
+
 def cfg_value(config: Path, key: str) -> str | None:
     for line in config.read_text(encoding="utf-8").splitlines():
         m = re.match(rf"^\s*{re.escape(key)}\s*=(.*)$", line)
@@ -155,6 +170,17 @@ def cfg_value(config: Path, key: str) -> str | None:
 
 
 # ---- build ----------------------------------------------------------------
+
+def build_mod(dotnet: Path, ndk_bin_dir: Path, work: Path) -> Path:
+    """Compile mod/ into a native library with NativeAOT. It links with the
+    `clang` it finds on PATH, which has to be the NDK's."""
+    out = work / "mod"
+    env = dict(os.environ, PATH=os.pathsep.join((str(ndk_bin_dir), os.environ.get("PATH", ""))),
+               DOTNET_ROOT=str(dotnet.resolve().parent), DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")
+    run(dotnet, "publish", REPO / "mod" / "DorkNet.Quest.Mod.csproj", "-c", "Release", "-r", "linux-bionic-arm64",
+        "--artifacts-path", work / "mod-obj", "-o", out, "-v", "quiet", env=env)
+    return need(out / "dorknet_mod.so", MOD_SO_NAME)
+
 
 def cmd_build(a: argparse.Namespace) -> None:
     ndk = resolve_ndk(a.ndk_root)
@@ -174,6 +200,8 @@ def cmd_build(a: argparse.Namespace) -> None:
     print(f"Using config: {config}")
     pkg_name = cfg_value(config, "PackageName") or "net.dorknet.RecRoom"
     app_name = cfg_value(config, "AppName") or "DorkNet"
+    with_mod = (cfg_value(config, "WatchVideoPage") or "true").lower() not in ("false", "0", "no", "off")
+    dotnet = resolve_dotnet(a.dotnet) if with_mod else None
 
     work = Path(a.work_dir)
     gen, project, extract = work / "gen", work / "project", work / "extract"
@@ -237,6 +265,10 @@ def cmd_build(a: argparse.Namespace) -> None:
         src / "third_party" / "And64InlineHook" / "And64InlineHook.cpp",
         "-llog", "-o", so)
     need(so, "libdorknet.so")
+    mod_so = None
+    if dotnet:
+        step(f"compiling {MOD_SO_NAME} (arm64)")
+        mod_so = build_mod(dotnet, bin_dir, work)
 
     # 4. decode
     step("apktool decode")
@@ -268,6 +300,8 @@ def cmd_build(a: argparse.Namespace) -> None:
     # 6. inject
     step(f"injecting {SO_NAME}")
     shutil.copy2(so, project / "lib" / "arm64-v8a" / SO_NAME)
+    if mod_so:
+        shutil.copy2(mod_so, project / "lib" / "arm64-v8a" / MOD_SO_NAME)
     run_py("inject_needed.py", project / "lib" / "arm64-v8a" / "libmain.so", SO_NAME)
 
     # 7. build + align + sign
@@ -454,6 +488,7 @@ def main() -> None:
     b.add_argument("--ndk-root", help="Android NDK root (default: ANDROID_NDK, else newest under ANDROID_SDK_ROOT/ndk)")
     b.add_argument("--build-tools-dir", help="Android build-tools dir (default: newest under ANDROID_SDK_ROOT/build-tools)")
     b.add_argument("--apktool-jar", help="apktool.jar (default: APKTOOL_JAR, else ANDROID_SDK_ROOT/apktool.jar)")
+    b.add_argument("--dotnet", help="dotnet of a .NET 10 SDK (default: under DOTNET_ROOT, else on PATH)")
     b.add_argument("--api-level", default="24", help="NDK API level (default: 24)")
     b.set_defaults(func=cmd_build)
 

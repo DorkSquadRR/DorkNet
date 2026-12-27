@@ -1,6 +1,6 @@
 # DorkNet.Quest build configuration.
 #
-# Copy to dorknet-quest.cfg (git-ignored) and edit. scripts/build.ps1 bakes
+# Copy to dorknet-quest.cfg (git-ignored) and edit. scripts/build.py bakes
 # these into libdorknet.so at compile time. Omit a key to keep the built-in
 # default. This same file can be pushed to
 #   /sdcard/Android/data/<PackageName>/files/dorknet-quest.cfg
@@ -70,6 +70,11 @@ AcceptUnsignedImages = true
 # behaviour, which creates a new account automatically -- only useful when the
 # server allows sign-ups (otherwise the game keeps retrying and failing).
 AutoCreateAccount = false
+
+# The Video page on the watch: pick and control what Remote Video Players show,
+# as with the PC mod. Players see it if the server lets them use it. When false
+# at build time the page isn't built in at all, and .NET isn't needed.
+WatchVideoPage = true
 
 # ---- diagnostics (adb logcat -s DORKNET) ----
 

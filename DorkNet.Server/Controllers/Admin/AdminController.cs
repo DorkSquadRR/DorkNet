@@ -89,6 +89,7 @@ public class AdminController(
             p.IsCommunityTeam,
             p.IsVerified,
             p.IsJunior,
+            p.CanUsePlex,
             p.BannedUntil,
             p.LastIp,
             p.LastSeenAt,
@@ -128,6 +129,7 @@ public class AdminController(
             p.IsCommunityTeam,
             p.IsVerified,
             p.IsJunior,
+            p.CanUsePlex,
             p.BannedUntil,
             p.LastIp,
             p.LastSeenAt,
@@ -2962,7 +2964,8 @@ public class AdminController(
         bool? IsVerified,
         bool? IsDeveloper,
         bool? IsJunior,
-        bool? IsCommunityTeam);
+        bool? IsCommunityTeam,
+        bool? CanUsePlex);
 
     /// <summary>Toggle the verified / developer / community-team /
     /// junior flags on a player profile. Verified shows up as the
@@ -2974,7 +2977,8 @@ public class AdminController(
     /// label renders above their head for every other player in the
     /// room. We expose both as separate admin flags so the audit log
     /// preserves the distinction even though the 2020 watch can't
-    /// enforce one badge over the other.</summary>
+    /// enforce one badge over the other. CanUsePlex lets the player
+    /// browse the Plex library in the watch.</summary>
     [HttpPost("players/{id:long}/flags")]
     public async Task<ActionResult> SetFlags(long id, [FromBody] ProfileFlagsRequest body)
     {
@@ -2984,10 +2988,11 @@ public class AdminController(
         if (body.IsDeveloper is bool d) p.IsDeveloper = d;
         if (body.IsJunior is bool j) p.IsJunior = j;
         if (body.IsCommunityTeam is bool ct) p.IsCommunityTeam = ct;
+        if (body.CanUsePlex is bool plex) p.CanUsePlex = plex;
         await LogAsync("set_flags", "player", id,
-            $"verified={p.IsVerified} dev={p.IsDeveloper} communityteam={p.IsCommunityTeam} junior={p.IsJunior}");
+            $"verified={p.IsVerified} dev={p.IsDeveloper} communityteam={p.IsCommunityTeam} junior={p.IsJunior} plex={p.CanUsePlex}");
         await db.SaveChangesAsync();
-        return Ok(new { p.Id, p.IsVerified, p.IsDeveloper, p.IsCommunityTeam, p.IsJunior });
+        return Ok(new { p.Id, p.IsVerified, p.IsDeveloper, p.IsCommunityTeam, p.IsJunior, p.CanUsePlex });
     }
 
     public sealed record DisplayNameRequest(string DisplayName);

@@ -117,6 +117,24 @@
       "length": 668,
       "fingerprint": "0x83bebb9a30983b33",
       "why": "Title-screen auto-login. With no remembered account (null) it creates a new account; unless AutoCreateAccount is on, open the sign-in page instead."
+    },
+    "http_update": {
+      "rva": 89079792,
+      "length": 368,
+      "fingerprint": "0x0faf7e63ab698d1f",
+      "why": "BestHTTP's per-frame update, on the main thread. Postfixed to run the Video page (libdorknet_mod.so)."
+    },
+    "page_initialize": {
+      "rva": 176311976,
+      "length": 128,
+      "fingerprint": "0xa256def40ba05652",
+      "why": "Puts a page's contents into the watch (PC: same method). Postfixed so the Video page can fill its own."
+    },
+    "video_player_awake": {
+      "rva": 58463232,
+      "length": 1132,
+      "fingerprint": "0x7f19b6f679738097",
+      "why": "A Remote Video Player appeared (PC: same method). Postfixed so the Video page knows them all."
     }
   }
 }

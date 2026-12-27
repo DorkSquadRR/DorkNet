@@ -43,7 +43,7 @@ void dn_load_runtime_config(char *server_host, size_t server_host_cap,
                             char *photon_realtime, char *photon_voice, char *photon_chat,
                             char *photon_server, size_t photon_server_cap, int *photon_port,
                             char *photon_region, size_t photon_region_cap,
-                            bool *tls_bypass, bool *accept_images, bool *auto_create_account,
+                            bool *tls_bypass, bool *accept_images, bool *auto_create_account, bool *watch_page,
                             bool *log_http, bool *debug_http, int *body_max) {
     char path[256];
     snprintf(path, sizeof(path), "/sdcard/Android/data/%s/files/%s", DN_PACKAGE, DN_RUNTIME_CFG_NAME);
@@ -73,6 +73,7 @@ void dn_load_runtime_config(char *server_host, size_t server_host_cap,
         else if (!strcasecmp(key, "EnableTlsTrustBypass")) *tls_bypass = as_bool(val, *tls_bypass);
         else if (!strcasecmp(key, "AcceptUnsignedImages")) *accept_images = as_bool(val, *accept_images);
         else if (!strcasecmp(key, "AutoCreateAccount")) *auto_create_account = as_bool(val, *auto_create_account);
+        else if (!strcasecmp(key, "WatchVideoPage")) *watch_page = as_bool(val, *watch_page);
         else if (!strcasecmp(key, "LogHttp")) *log_http = as_bool(val, *log_http);
         else if (!strcasecmp(key, "Debug")) *debug_http = as_bool(val, *debug_http);
         else if (!strcasecmp(key, "LogHttpBodyMax") && *val) *body_max = atoi(val);

@@ -1919,6 +1919,9 @@ namespace DorkNet.Server.Migrations
                     b.Property<bool>("CanReceiveInvites")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("CanUsePlex")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
@@ -2326,6 +2329,40 @@ namespace DorkNet.Server.Migrations
                     b.HasIndex("PlaylistId", "OrderIndex");
 
                     b.ToTable("PlaylistRooms");
+                });
+
+            modelBuilder.Entity("DorkNet.Server.Data.Entities.PlexProgressEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("PlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("Show")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("Title")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Watched")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PlayerId", "Title")
+                        .IsUnique();
+
+                    b.HasIndex("PlayerId", "UpdatedAt");
+
+                    b.ToTable("PlexProgress");
                 });
 
             modelBuilder.Entity("DorkNet.Server.Data.Entities.PrivateInstanceEntity", b =>

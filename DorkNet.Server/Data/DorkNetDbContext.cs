@@ -96,6 +96,8 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
     public DbSet<RequestFailureEntity> RequestFailures => Set<RequestFailureEntity>();
     public DbSet<PlayerActivityEntity> PlayerActivity => Set<PlayerActivityEntity>();
     public DbSet<PlayerNoteEntity> PlayerNotes => Set<PlayerNoteEntity>();
+
+    public DbSet<PlexProgressEntity> PlexProgress => Set<PlexProgressEntity>();
     // ASP.NET Core data-protection keys (sign-in cookies), kept in the
     // database so a redeploy or a second replica doesn't sign everyone out.
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
@@ -121,6 +123,11 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
             e.HasIndex(x => x.At);
         });
         modelBuilder.Entity<PlayerNoteEntity>(e => e.HasIndex(x => x.PlayerId));
+        modelBuilder.Entity<PlexProgressEntity>(e =>
+        {
+            e.HasIndex(x => new { x.PlayerId, x.Title }).IsUnique();
+            e.HasIndex(x => new { x.PlayerId, x.UpdatedAt });
+        });
 
         // SQLite-specific NOCASE collation works via UseCollation; Postgres
         // doesn't have NOCASE. Provider-conditional helper applied to the

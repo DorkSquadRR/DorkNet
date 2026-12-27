@@ -8,7 +8,8 @@
 // Plus the anti-cheat BYPASS patches (anti-tamper / ToxMod / file-hash)
 // needed so a modded client isn't kicked, and three opt-in features that
 // are OFF by default (Desktop Screen-Share FPS, RRO quest party size,
-// Rec Royale night mode).
+// Rec Royale night mode). The "Video" page in the watch is armed by default;
+// who sees what on it is up to the server.
 //
 // This is the STABLE, shipping mod: it carries no diagnostic/tracing
 // code. All of that lives in the separate DorkNet.DebugMod (drop it in
@@ -164,6 +165,17 @@ public class Mod : MelonMod
         // sign-ups (otherwise the title screen keeps retrying and failing).
         // See TitleScreenLoginPatches.
         public static bool   AutoCreateAccount = false;
+
+        // "Video" on the room's page in the watch: browse the server's Plex
+        // library, and for the room's owners control its video players. See
+        // VideoWatchPage.
+        public static bool   WatchVideoPage = true;
+
+        // Play Plex titles on Remote Video Players with mpv, from the original
+        // file, when UserData/mpv/libmpv-2.dll is there. false, or no such
+        // file: the game's own player and the server's converted MP4. See
+        // MpvScreens.
+        public static bool   MpvPlayer = true;
     }
     public override void OnInitializeMelon()
     {
@@ -241,6 +253,34 @@ public class Mod : MelonMod
                            prefix: nameof(TitleScreenLoginPatches.AutoLogin_Prefix));
         }
 
+        // Plex on Remote Video Players: the connection to the server, which
+        // decides who gets what, and what a room shares while watching.
+        if (Cfg.WatchVideoPage || Cfg.MpvPlayer)
+        {
+            _plexArmed = TryPatchByName("BestHTTP.HTTPRequest", "Send",
+                                        prefix: nameof(Plex.HttpSend_Prefix))
+                         && TryPatchByName("RecRoom.Core.Creation.Videos.RemoteVideoPlayer", "Awake",
+                                           postfix: nameof(Plex.PlayerAppeared_Postfix));
+        }
+
+        // The watch page for it.
+        if (Cfg.WatchVideoPage)
+        {
+            _watchVideoPageArmed = TryPatchByName("RRUI.PageWrapper", "Initialize",
+                                                  postfix: nameof(VideoWatchPage.PageOpened_Postfix));
+        }
+
+        // mpv on Remote Video Players. Without either hook the other must not
+        // act: the game's player would then never start.
+        if (Cfg.MpvPlayer && MpvScreens.Prepare(Path.Combine(ResolveUserDataDirectory(), "mpv", "libmpv-2.dll")))
+        {
+            const string gadget = "RecRoom.Core.Creation.Videos.RemoteVideoPlayer";
+            _mpvArmed = TryPatchByName(gadget + "+HCGEHBLGENN", "_OnVideoUrlChanged_b__0",
+                                       prefix: nameof(MpvScreens.Resolved_Prefix))
+                        && TryPatchByName(gadget + "+PFGECCOMNCL", "MoveNext",
+                                          prefix: nameof(MpvScreens.Load_Prefix));
+        }
+
         // Rec Royale night mode: armed when enabled OR when a hotkey is set
         // (so it can be switched on in-game). Scene detection + mood apply
         // run from OnSceneWasLoaded / OnUpdate below.
@@ -251,6 +291,9 @@ public class Mod : MelonMod
         }
     }
     private bool _recRoyaleNightArmed;
+    private bool _plexArmed;
+    private bool _watchVideoPageArmed;
+    private bool _mpvArmed;
     public override void OnSceneWasLoaded(int buildIndex, string sceneName)
     {
         if (_recRoyaleNightArmed) RecRoyaleNight.OnSceneLoaded(sceneName);
@@ -436,6 +479,10 @@ public class Mod : MelonMod
     public override void OnUpdate()
     {
         if (_recRoyaleNightArmed) RecRoyaleNight.Tick();
+        if (_plexArmed) Plex.Tick();
+        if (_watchVideoPageArmed) VideoWatchPage.Tick();
+        if (_mpvArmed) MpvScreens.Tick();
+        if (_plexArmed) VideoRoom.Tick();
 
         if (!_antiTamperCallbackPatchesComplete && ++_antiTamperCallbackRetryFrame >= 300)
         {
@@ -451,6 +498,7 @@ public class Mod : MelonMod
     }
     public override void OnApplicationQuit()
     {
+        MpvScreens.Quit();
     }
     // ── Config ────────────────────────────────────────────────────────
     private static void LoadConfig()
@@ -474,6 +522,8 @@ public class Mod : MelonMod
             if (TryGetConfigValue(r, "DesktopScreenShareResolution", out v))      Cfg.DesktopScreenShareResolution = v.GetInt32();
             if (TryGetConfigValue(r, "DesktopScreenShareQuality", out v))         Cfg.DesktopScreenShareQuality = v.GetInt32();
             if (TryGetConfigValue(r, "AutoCreateAccount", out v))                 Cfg.AutoCreateAccount = v.GetBoolean();
+            if (TryGetConfigValue(r, "WatchVideoPage", out v))                    Cfg.WatchVideoPage = v.GetBoolean();
+            if (TryGetConfigValue(r, "MpvPlayer", out v))                         Cfg.MpvPlayer = v.GetBoolean();
             if (TryGetConfigValue(r, "QuestMaxTeamSize", out v))                  Cfg.QuestMaxTeamSize = v.GetInt32();
             if (TryGetConfigValue(r, "QuestMaxTeamSizeRooms", out v) && v.ValueKind == JsonValueKind.Array)
             {
@@ -679,7 +729,7 @@ public class Mod : MelonMod
     private MethodInfo GetPatchMethod(string name)
     {
         // Look in the core + feature patch holder classes.
-        foreach (var holder in new[] { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches) })
+        foreach (var holder in new[] { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens) })
         {
             var m = holder.GetMethod(name, BindingFlags.Public | BindingFlags.Static);
             if (m is not null) return m;
