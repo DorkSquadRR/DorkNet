@@ -62,6 +62,9 @@ public sealed partial class PlexTests
         Assert.Equal(HttpStatusCode.NoContent, (await admin.Send(HttpMethod.Put, "libraries", new { Ids = new[] { "1", "77" } })).StatusCode);
         Assert.Equal("Films", Assert.Single((await (await Library()).Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray()).GetProperty("Title").GetString());
         await admin.Fails("none-selected", HttpMethod.Put, "libraries", new { Ids = Array.Empty<string>() });
+        // Read before another admin changed the server: the same ids, other libraries.
+        await admin.Fails("server-changed", HttpMethod.Put, "libraries", new { Ids = new[] { "9" }, Server = "srv-other" });
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.Send(HttpMethod.Put, "libraries", new { Ids = new[] { "1" }, Server = FakeTv.Main })).StatusCode);
         libraries = await admin.Json(HttpMethod.Get, "libraries");
         Assert.False(libraries.GetProperty("All").GetBoolean());
         Assert.Equal([true, false], libraries.GetProperty("Items").EnumerateArray().Select(l => l.GetProperty("Shared").GetBoolean()));

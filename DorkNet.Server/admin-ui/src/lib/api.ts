@@ -9,6 +9,13 @@ export class ApiError extends Error {
   }
 }
 
+// The short code of a refusal, such as "pin-wrong". Its sentence is the
+// error's message.
+export function errorCode(e: unknown): string | null {
+  const body = e instanceof ApiError ? e.body as { Error?: unknown } | null | undefined : null;
+  return typeof body?.Error === 'string' ? body.Error : null;
+}
+
 export interface ApiOptions extends Omit<RequestInit, 'body'> {
   body?: unknown;
   timeoutMs?: number;

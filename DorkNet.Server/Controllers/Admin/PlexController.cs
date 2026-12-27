@@ -27,7 +27,9 @@ public sealed class PlexController(PlexAccounts accounts) : ControllerBase
     public sealed record CheckRequest(string? Id);
     public sealed record ServerRequest(string? Id);
     /// <param name="Ids">Null for all, also ones added later.</param>
-    public sealed record LibrariesRequest(IReadOnlyList<string>? Ids);
+    /// <param name="Server">The server they were read from, as ids repeat
+    /// between servers. Refused when another one is in use by now.</param>
+    public sealed record LibrariesRequest(IReadOnlyList<string>? Ids, string? Server = null);
     /// <param name="User">Null for nobody.</param>
     /// <param name="Pin">Only for a user who has one. A string, so the
     /// request log masks it.</param>
@@ -82,7 +84,7 @@ public sealed class PlexController(PlexAccounts accounts) : ControllerBase
     [HttpPut("libraries")]
     public async Task<IActionResult> Libraries([FromBody] LibrariesRequest body, CancellationToken ct)
     {
-        await accounts.PickLibrariesAsync(Me, body.Ids, ct);
+        await accounts.PickLibrariesAsync(Me, body.Ids, body.Server, ct);
         return NoContent();
     }
 

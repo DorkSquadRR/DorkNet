@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { ApiError } from '../lib/api';
+import { ApiError, errorCode } from '../lib/api';
 import { announceChange } from '../lib/changes';
 import { clock } from '../lib/format';
 import {
-  checkSignIn, chooseServer, PLEX_WAIT, recordAs, refusal, shareLibraries, signOut, startSignIn,
+  checkSignIn, chooseServer, PLEX_WAIT, recordAs, shareLibraries, signOut, startSignIn,
   type PlexLibraries, type PlexLibrary, type PlexServer, type PlexSignIn, type PlexStatus, type PlexUser,
 } from '../lib/plex';
 import { useLive } from '../lib/useLive';
@@ -47,6 +47,7 @@ export function Plex() {
           {data.source === 'environment' && (
             <Panel title="Connection">
               <Facts rows={[['Signed in through', "The server's own settings"], ['Server', <Health of={data.server} />]]} />
+              <Trouble of={[data.server]} onRetry={refresh} />
               <p className="mb-3 mt-3 max-w-[65ch] text-ink-300">
                 Plex was set up in the server's environment, so there is nothing to pick here. Sign in to choose
                 the server, the libraries and who gets the watch history on this page. That replaces the old settings.
@@ -61,18 +62,12 @@ export function Plex() {
                 ['Server', data.server ? <Health of={data.server} /> : <Status kind="warn">Pick one below</Status>],
                 ['Records watching as', data.watcher ? <Health of={data.watcher} /> : 'Nobody'],
               ]} />
-              {[data.server, data.watcher].map((k, i) => k?.error && <p key={i} role="alert" className="mt-2 text-[13.5px] text-danger">{k.name}: {k.error}</p>)}
-              {data.server?.error && (
-                <div className="mt-3 flex flex-wrap items-start gap-2">
-                  <button type="button" className="btn-secondary" onClick={refresh}>Check again</button>
-                  <SignIn label="Sign in again" quiet onDone={signedIn} />
-                </div>
-              )}
+              <Trouble of={[data.server, data.watcher]} onRetry={refresh} />
             </Panel>
-            <Servers key={round} current={data.server?.id ?? null} onChange={reload} />
+            <Servers key={round} current={data.server?.id ?? null} onChange={reload} onSignedIn={signedIn} />
             {data.server && <>
-              <Libraries key={`l${round}-${data.server.id}`} onChange={reload} />
-              <Watcher key={`w${round}-${data.server.id}`} current={data.watcher} onChange={reload} />
+              <Libraries key={`l${round}-${data.server.id}`} server={data.server.id} onChange={reload} />
+              <Watcher key={`w${round}-${data.server.id}`} current={data.watcher} onChange={reload} onSignedIn={signedIn} />
             </>}
           </>}
           {data.source !== 'none' && (
@@ -111,7 +106,19 @@ function Facts({ rows }: { rows: Array<[string, React.ReactNode]> }) {
 
 function Health({ of }: { of: { name: string; error: string | null } | null }) {
   if (!of) return <Status kind="bad">Not found</Status>;
-  return <span className="inline-flex flex-wrap items-center justify-end gap-x-2.5">{of.name} <Status kind={of.error ? 'bad' : 'ok'}>{of.error ? 'Not working' : 'Working'}</Status></span>;
+  return <span className="inline-flex flex-wrap items-center justify-end gap-x-2.5">{of.name} <Status kind={of.error ? 'warn' : 'ok'}>{of.error ? 'Needs attention' : 'Working'}</Status></span>;
+}
+
+// What is wrong, in the server's words.
+function Trouble({ of, onRetry }: { of: Array<{ name: string; error: string | null } | null>; onRetry: () => void }) {
+  const wrong = of.filter(k => k?.error);
+  if (wrong.length === 0) return null;
+  return (
+    <div className="mt-2 space-y-1.5">
+      {wrong.map((k, i) => <p key={i} role="alert" className="max-w-[65ch] text-[13.5px] text-warn"><b>{k!.name}:</b> {k!.error}</p>)}
+      <button type="button" className="btn-secondary btn-sm" onClick={onRetry}>Check again</button>
+    </div>
+  );
 }
 
 function Alert({ children, id }: { children: React.ReactNode; id?: string }) {
@@ -119,10 +126,12 @@ function Alert({ children, id }: { children: React.ReactNode; id?: string }) {
 }
 
 const CHECK_EVERY = 2000;
+// Plex turns away anyone who asks more often.
+const CHECK_GAP = 1000;
 
 // Plex signs people in on its own page. This opens that page in a new tab
 // and asks the server until Plex says it's done.
-function SignIn({ label, quiet, onDone }: { label: string; quiet?: boolean; onDone: () => Promise<void> }) {
+function SignIn({ label, onDone }: { label: string; onDone: () => Promise<void> }) {
   const toast = useToast();
   const [opening, setOpening] = useState(false);
   const [attempt, setAttempt] = useState<(PlexSignIn & { opened: boolean }) | null>(null);
@@ -162,9 +171,10 @@ function SignIn({ label, quiet, onDone }: { label: string; quiet?: boolean; onDo
     let over = false;
     let asking = false;
     let timer = 0;
+    let asked = 0;
     const stop = (why: string | null) => { over = true; setAttempt(null); setError(why); };
     const ask = async () => {
-      if (over || asking) return;
+      if (over || asking || Date.now() - asked < CHECK_GAP) return;
       window.clearTimeout(timer);
       asking = true;
       try {
@@ -186,6 +196,7 @@ function SignIn({ label, quiet, onDone }: { label: string; quiet?: boolean; onDo
         setUnsure(true);
       } finally {
         asking = false;
+        asked = Date.now();
       }
       timer = window.setTimeout(ask, CHECK_EVERY);
     };
@@ -215,7 +226,7 @@ function SignIn({ label, quiet, onDone }: { label: string; quiet?: boolean; onDo
   }
   return (
     <div className="space-y-2">
-      <button type="button" className={quiet ? 'btn-secondary' : 'btn-primary'} onClick={start} disabled={opening}>{opening ? 'Opening Plex…' : label}</button>
+      <button type="button" className="btn-primary" onClick={start} disabled={opening}>{opening ? 'Opening Plex…' : label}</button>
       {error && <Alert>{error}</Alert>}
     </div>
   );
@@ -235,7 +246,9 @@ function useChange(onChange: () => Promise<void>) {
       ok = true;
       toast.push(done, 'success');
     } catch (e) {
-      setError({ code: refusal(e), message: (e as Error).message });
+      setError({ code: errorCode(e), message: (e as Error).message });
+      // The form this came from is about to start over.
+      if (errorCode(e) === 'server-changed') toast.push((e as Error).message, 'error');
     }
     // Even after an error: one that took too long may have worked.
     await onChange();
@@ -256,9 +269,21 @@ function Choice({ name, checked, onPick, title, hint, disabled }: {
   );
 }
 
-function Servers({ current, onChange }: { current: string | null; onChange: () => Promise<void> }) {
+const SIGNED_OUT = 'not-signed-in';
+
+// Plex dropped the account, for example because its password was changed.
+function SignInAgain({ why, onDone }: { why: string; onDone: () => Promise<void> }) {
+  return (
+    <div className="space-y-3">
+      <Alert>{why}</Alert>
+      <SignIn label="Sign in again" onDone={onDone} />
+    </div>
+  );
+}
+
+function Servers({ current, onChange, onSignedIn }: { current: string | null; onChange: () => Promise<void>; onSignedIn: () => Promise<void> }) {
   const name = useId();
-  const { data, error, refresh } = useLive<PlexServer[]>('/plex/servers', 0, PLEX_WAIT);
+  const { data, error, code, refresh } = useLive<PlexServer[]>('/plex/servers', 0, PLEX_WAIT);
   const { busy, error: failed, clear, run } = useChange(onChange);
   const [pick, setPick] = useState<string | null>(null);
   const chosen = pick ?? current;
@@ -269,7 +294,7 @@ function Servers({ current, onChange }: { current: string | null; onChange: () =
   };
   return (
     <Panel title={current ? 'Server' : 'Pick a server'} aside="Where the movies and shows come from">
-      {error && <LoadError what="your servers" error={error} onRetry={refresh} />}
+      {error && (code === SIGNED_OUT ? <SignInAgain why={error} onDone={onSignedIn} /> : <LoadError what="your servers" error={error} onRetry={refresh} />)}
       {!data && !error && <Loading what="your servers" />}
       {data?.length === 0 && <Empty title="No servers on this account" blurb="Sign out and use the account that owns the server, or have the server shared with this one." />}
       {data && data.length > 0 && (
@@ -278,7 +303,7 @@ function Servers({ current, onChange }: { current: string | null; onChange: () =
             <legend className="sr-only">Plex server</legend>
             {data.map(s => <Choice key={s.id} name={name} title={s.name} hint={s.owned ? undefined : 'Shared with this account'} checked={chosen === s.id} onPick={() => { setPick(s.id); clear(); }} />)}
           </fieldset>
-          {failed && <Alert>{failed.message}</Alert>}
+          {failed && (failed.code === SIGNED_OUT ? null : <Alert>{failed.message}</Alert>)}
           {current && chosen !== current && <p role="status" className="mt-1 max-w-[65ch] text-[13.5px] text-warn">Another server starts over: players see all its libraries, and nobody's watching is recorded, until you pick again.</p>}
           {(chosen !== current || failed) && chosen && (
             <div className="mt-2 flex flex-wrap items-center gap-3">
@@ -288,6 +313,7 @@ function Servers({ current, onChange }: { current: string | null; onChange: () =
           )}
         </form>
       )}
+      {failed?.code === SIGNED_OUT && <SignInAgain why={failed.message} onDone={onSignedIn} />}
     </Panel>
   );
 }
@@ -298,7 +324,7 @@ function kindOf(l: PlexLibrary) {
   return l.title.toLowerCase().includes(kind.toLowerCase()) ? null : <span className="text-[13px] text-ink-400"> {kind}</span>;
 }
 
-function Libraries({ onChange }: { onChange: () => Promise<void> }) {
+function Libraries({ server, onChange }: { server: string; onChange: () => Promise<void> }) {
   const name = useId();
   const { data, error, refresh } = useLive<PlexLibraries>('/plex/libraries', 0, PLEX_WAIT);
   const { busy, error: failed, clear, run } = useChange(async () => { await Promise.all([refresh(), onChange()]); });
@@ -310,7 +336,7 @@ function Libraries({ onChange }: { onChange: () => Promise<void> }) {
   const change = (next: { all: boolean; ids: string[] }) => { setDraft(next); clear(); };
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (now && !none && await run(() => shareLibraries(now.all ? null : now.ids), 'Libraries saved.')) setDraft(null);
+    if (now && !none && await run(() => shareLibraries(server, now.all ? null : now.ids), 'Libraries saved.')) setDraft(null);
   };
   return (
     <Panel title="Libraries" aside="What players can browse">
@@ -350,7 +376,7 @@ function Libraries({ onChange }: { onChange: () => Promise<void> }) {
 
 const NOBODY = '';
 
-function Watcher({ current, onChange }: { current: PlexStatus['watcher']; onChange: () => Promise<void> }) {
+function Watcher({ current, onChange, onSignedIn }: { current: PlexStatus['watcher']; onChange: () => Promise<void>; onSignedIn: () => Promise<void> }) {
   const name = useId();
   const pinError = useId();
   const field = useRef<HTMLInputElement>(null);
@@ -379,7 +405,7 @@ function Watcher({ current, onChange }: { current: PlexStatus['watcher']; onChan
       try {
         await recordAs(user?.id ?? null, typed);
       } catch (err) {
-        if (user && refusal(err) === 'pin-required') setAsked(user.id);
+        if (user && errorCode(err) === 'pin-required') setAsked(user.id);
         throw err;
       }
     }, user ? `Watching is recorded as ${user.name} now.` : 'Watching is no longer recorded.');
@@ -422,7 +448,7 @@ function Watcher({ current, onChange }: { current: PlexStatus['watcher']; onChan
               </div>
             ))}
           </fieldset>
-          {failed && !(aboutPin && needsPin) && <Alert>{failed.message}</Alert>}
+          {failed && failed.code !== SIGNED_OUT && !(aboutPin && needsPin) && <Alert>{failed.message}</Alert>}
           {canSave && (
             <div className="mt-2.5 flex flex-wrap gap-2">
               <button type="submit" className="btn-primary" disabled={busy || (needsPin && pin.length !== 4) || (!user && chosen !== NOBODY)}>
@@ -433,6 +459,7 @@ function Watcher({ current, onChange }: { current: PlexStatus['watcher']; onChan
           )}
         </form>
       )}
+      {failed?.code === SIGNED_OUT && <SignInAgain why={failed.message} onDone={onSignedIn} />}
     </Panel>
   );
 }

@@ -134,9 +134,12 @@ public sealed partial class PlexAccounts(
     }
 
     /// <param name="ids">Null for all, also ones added later.</param>
-    public async Task PickLibrariesAsync(long adminId, IReadOnlyCollection<string>? ids, CancellationToken ct)
+    /// <param name="serverId">The server the ids are of, if the caller says.</param>
+    public async Task PickLibrariesAsync(long adminId, IReadOnlyCollection<string>? ids, string? serverId, CancellationToken ct)
     {
         var (row, _) = await SignedInAsync(ct);
+        if (serverId is not null && row.ServerId is not null && serverId != row.ServerId)
+            throw new PlexProblemException("server-changed", "The Plex server was changed meanwhile. Pick the libraries again.");
         if (row.ServerId is null || connections.Current?.Library != row.ServerId) throw NoServer();
         IReadOnlyList<PlexSection>? picked = null;
         if (ids is not null)

@@ -226,11 +226,11 @@ Everything is under `api/admin/v1/plex`; ids are strings.
 
 | Request | Does |
 |---|---|
-| `GET` | `{Source, Account, Server, Watcher}`. `Source` is `none`, `environment` or `account`; `Server` and `Watcher` carry an `Error` sentence when they stopped working |
+| `GET` | `{Source, Account, Server, Watcher}`. `Source` is `none`, `environment` or `account`; `Server` and `Watcher` carry an `Error` sentence when something is wrong. The server may still work, slowly, through Plex's relay |
 | `DELETE` | Signs out |
 | `POST sign-in`, `POST sign-in/check` `{Id}` | Starts a sign-in and gives its `Url`; then `waiting`, `done` or `expired` |
 | `GET servers`, `PUT server` `{Id}` | Servers of the account, and which one is used |
-| `GET libraries`, `PUT libraries` `{Ids}` | `{All, Items}`; `Ids: null` means all |
+| `GET libraries`, `PUT libraries` `{Ids, Server}` | `{All, Items}`; `Ids: null` means all. `Server` is the one the ids were read from; `server-changed` when another is in use by now |
 | `GET users`, `PUT watcher` `{User, Pin}` | Plex Home users, and whose watching is recorded; `User: null` means nobody |
 
 A refusal is `422 {Error, Message}` and trouble at Plex `502`; the page shows
