@@ -137,16 +137,34 @@ public sealed record PlexItem(
         var index = key is null ? (int?)Long(s, "index") : null;
         // Text formats only: the picture ones come as two files.
         if (key is null ? index is null : !subtitles || !IsText(Lower(s, "codec"))) return null;
+        var (own, tag) = (Str(s, "language"), Str(s, "languageTag"));
+        var language = InEnglish(tag) ?? own ?? "Unknown language";
         if (!subtitles)
-            return new PlexStream(id, false, index, Str(s, "extendedDisplayTitle") ?? Str(s, "displayTitle") ?? Str(s, "language") ?? "Unknown language", key);
+        {
+            var title = Str(s, "extendedDisplayTitle") ?? Str(s, "displayTitle") ?? language;
+            return new PlexStream(id, false, index, string.IsNullOrEmpty(own) ? title : title.Replace(own, language, StringComparison.OrdinalIgnoreCase), key);
+        }
         // Plex's own names tell the file format ("SDH SRT (English)"), which
         // is no help in picking one.
-        var (language, name) = (Str(s, "language") ?? "Unknown language", Str(s, "title") ?? "");
+        var name = Str(s, "title") ?? "";
         var hearing = Flag(s, "hearingImpaired") || Regex.IsMatch(name, @"\b(SDH|CC|HI)\b");
         var forced = Flag(s, "forced") || Regex.IsMatch(name, @"\bforced\b", RegexOptions.IgnoreCase);
-        var said = name.Equals(language, StringComparison.OrdinalIgnoreCase) || Regex.IsMatch(name, @"^\W*(SDH|CC|HI|Forced|Full)\W*$", RegexOptions.IgnoreCase);
+        var said = name.Equals(language, StringComparison.OrdinalIgnoreCase) || name.Equals(own, StringComparison.OrdinalIgnoreCase) || Regex.IsMatch(name, @"^\W*(SDH|CC|HI|Forced|Full)\W*$", RegexOptions.IgnoreCase);
         return new PlexStream(id, true, index, Join(language, Notes(hearing, forced)), key,
-            Join(said ? null : name, Str(s, "providerTitle")), Str(s, "languageTag"));
+            Join(said ? null : name, Str(s, "providerTitle")), tag);
+    }
+
+    /// <summary>Plex names a language in the language itself, which only
+    /// helps those who read it. Null for a tag that isn't a language's.</summary>
+    private static string? InEnglish(string? tag)
+    {
+        if (string.IsNullOrEmpty(tag)) return null;
+        try
+        {
+            var culture = CultureInfo.GetCultureInfo(tag, predefinedOnly: true);
+            return culture.ThreeLetterISOLanguageName is "" or "ivl" ? null : culture.EnglishName;
+        }
+        catch (CultureNotFoundException) { return null; }
     }
 
     private static string? Notes(bool hearing, bool forced) =>

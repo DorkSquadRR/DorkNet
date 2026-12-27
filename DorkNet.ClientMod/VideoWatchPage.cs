@@ -1090,6 +1090,8 @@ internal static class VideoWatchPage
             ui.Rename(_node, "[Card] Video");
             _title = ui.Find(_node, "[Text] Primary");
             _detail = ui.Find(_node, "[Text] Secondary");
+            ui.AnyHeight(_title);
+            ui.AnyHeight(_detail);
             Frame = new Frame(_node);
             ui.Click(_node, Safe(() =>
             {
@@ -1969,7 +1971,7 @@ internal static class VideoWatchPage
                 ("Serbian", "sr"), ("Spanish", "es"), ("Swedish", "sv"), ("Thai", "th"), ("Turkish", "tr"), ("Ukrainian", "uk"), ("Vietnamese", "vi"),
             };
             private const string LastLanguage = "DorkNet.SubtitleLanguage"; // with the game's own settings
-            private const float ButtonHeight = 68, ButtonGap = 16, LineHeight = 76, DetailedHeight = 104, CellHeight = 76, BackWidth = 170;
+            private const float ButtonHeight = 68, ButtonGap = 16, LineHeight = 72, DetailedHeight = 100, CellHeight = 76, BackWidth = 170;
             private const float Inside = TracksWidth - 2 * Edge;
             private const int Columns = 4;
 
@@ -2106,20 +2108,22 @@ internal static class VideoWatchPage
 
             private float Rows(float top, List<(string Title, string Detail)> rows)
             {
-                var height = rows.Any(r => r.Detail.Length > 0) ? DetailedHeight : LineHeight;
+                if (rows.Count == 0) return top - ButtonGap + Edge;
                 for (var i = 0; i < rows.Count; i++)
                 {
                     if (i == _lines.Count) _lines.Add(NewLine(i));
                     var ((node, title, detail), (name, facts)) = (_lines[i], rows[i]);
-                    Of.Across(node, top + i * height, height - 4, Edge, Edge);
+                    var height = facts.Length > 0 ? DetailedHeight : LineHeight;
+                    Of.Across(node, top, height - 4, Edge, Edge);
+                    top += height;
                     Ui.Text(title, name);
                     Ui.Text(detail, facts);
                     Ui.Show(detail, facts.Length > 0);
                     Of.Across(title, facts.Length > 0 ? 6 : (height - 4 - 48) / 2, 48);
-                    Of.Across(detail, 52, 40);
+                    Of.Across(detail, 50, 40);
                     Ui.Show(node, true);
                 }
-                return rows.Count == 0 ? top - ButtonGap + Edge : top + rows.Count * height - 4 + Edge;
+                return top - 4 + Edge;
             }
 
             /// <summary>An option with a line below its name, from the left.</summary>

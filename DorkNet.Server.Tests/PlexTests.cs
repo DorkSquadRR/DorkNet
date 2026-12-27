@@ -798,6 +798,21 @@ public sealed partial class PlexTests
         Assert.Equal((title, detail), (track.Title, track.Detail));
     }
 
+    [Theory]
+    [InlineData("עברית", "he", "Hebrew")]
+    [InlineData("日本語", "ja", "Japanese")]
+    [InlineData("Français", "fr", "French")]
+    [InlineData("Português (Brasil)", "pt-BR", "Portuguese (Brazil)")]
+    [InlineData("Klingon", "not a tag", "Klingon")]
+    [InlineData("Klingon", "qqq", "Klingon")]
+    [InlineData("Klingon", null, "Klingon")]
+    public void Languages_have_english_names(string language, string? languageTag, string name)
+    {
+        object Stream(int id, int streamType) => new { id, streamType, index = id, codec = "srt", language, languageTag, title = language, extendedDisplayTitle = $"{language} (AAC Stereo)" };
+        var item = PlexItem.Read(JsonSerializer.SerializeToElement(new { type = "movie", ratingKey = "1", Media = new[] { new { Part = new[] { new { key = "/library/parts/1/file", Stream = new[] { Stream(1, 2), Stream(2, 3) } } } } } }), 1)!;
+        Assert.Equal(new[] { ($"{name} (AAC Stereo)", ""), (name, "") }, item.Media[0].Streams.Select(s => (s.Title, s.Detail)));
+    }
+
     [Fact]
     public void Nobody_does_more_than_allowed()
     {

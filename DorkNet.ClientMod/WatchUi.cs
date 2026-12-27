@@ -44,7 +44,7 @@ internal sealed class WatchUi : Plex.Bindings
     private readonly MethodInfo _newFontAsset, _spareFonts, _rightToLeft;
     private readonly MethodInfo _fontFace, _setFontFace, _facePoints, _ascent, _setAscent, _descent, _setDescent, _lineHeight, _setLineHeight;
     private readonly ConstructorInfo _newFont;
-    private readonly MethodInfo _setText, _getText, _wrap, _overflow, _labelSize, _toggleSize;
+    private readonly MethodInfo _setText, _getText, _wrap, _overflow, _margin, _upright, _labelSize, _toggleSize;
     private readonly MethodInfo _slideTo, _slidTo, _held, _wholeSteps, _slideFrom, _slideUpTo;
     private readonly MethodInfo[] _sliderLinks;
     private readonly MethodInfo _setClick, _addClick, _interactable, _toAction, _setToggle;
@@ -54,7 +54,7 @@ internal sealed class WatchUi : Plex.Bindings
     private readonly MethodInfo _fitWidth, _fitHeight;
     private readonly MethodInfo _scrollContent, _scrollView, _scrollX, _scrollY, _scrollMode, _scrollSpeed;
     private readonly MethodInfo _showPicture, _setTexture, _setGraphicColor, _newSprite, _setSprite, _toObject, _loadPixels, _upload;
-    private readonly ConstructorInfo _newObject, _newVector2, _newRect, _newPadding, _newClick;
+    private readonly ConstructorInfo _newObject, _newVector2, _newVector4, _newRect, _newPadding, _newClick;
     private readonly FieldInfo _x2, _y2;
     private readonly Type _rectType, _textType, _screenTextType, _labelType, _buttonType, _toggleType, _fieldType, _behaviourType, _sliderType, _gameSliderType;
     private readonly Type _elementType, _rowType, _columnType, _groupType, _fitterType, _scrollType, _pictureType, _imageType, _gameObjectType;
@@ -130,6 +130,9 @@ internal sealed class WatchUi : Plex.Bindings
         _spareFonts = M(T("TMPro.TMP_Settings"), "get_fallbackFontAssets");
         _wrap = M(_textType, "set_enableWordWrapping", "Boolean");
         _overflow = M(_textType, "set_overflowMode", "TextOverflowModes");
+        _margin = M(_textType, "set_margin", "Vector4");
+        _newVector4 = C(T("UnityEngine.Vector4"), "Single", "Single", "Single", "Single");
+        _upright = M(_textType, "get_verticalAlignment");
         _labelType = T("RRUI.Theme.LabelTheme");
         _labelSize = M(_labelType, "set_TextSizePalette", "JGEIHLPPBJJ");
         _toggleType = T("RRUI.Theme.ToggleTheme");
@@ -564,6 +567,21 @@ internal sealed class WatchUi : Plex.Bindings
         var label = PartBelow(node, _textType);
         _wrap.Invoke(label, new object[] { wrap });
         _overflow.Invoke(label, new[] { Value(_overflow, ellipsis) });
+        if (!wrap) AnyHeight(node);
+    }
+
+    /// <summary>Lets a label of one line draw letters higher than its box. The
+    /// game leaves out a text that doesn't fit its box, and the fonts it has
+    /// for other scripts are up to a quarter higher than Roboto. The text
+    /// stays where it is, and there's no room for a second line.</summary>
+    public void AnyHeight(object node)
+    {
+        const int top = 256, bottom = 1024;
+        const float more = 12;
+        var label = PartBelow(node, _textType);
+        var upright = Convert.ToInt32(_upright.Invoke(label, null));
+        // Text at the top or bottom would move with the margin on that side.
+        _margin.Invoke(label, new[] { _newVector4.Invoke(new object[] { 0f, upright == top ? 0 : -more, 0f, upright == bottom ? 0 : -more }) });
     }
 
     public void TextSize(object node, Size size) => _labelSize.Invoke(PartBelow(node, _labelType), new[] { Value(_labelSize, (int)size) });
