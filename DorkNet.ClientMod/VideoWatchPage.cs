@@ -547,6 +547,7 @@ internal static class VideoWatchPage
         private bool _barShown;
         private float _height = -1, _typedAt;
         private string _typed = "", _words = "", _selected = "", _heading = "";
+        private bool _inside; // a film's or show's page, which has no tabs
         private string? _said;
 
         public Page(WatchUi ui, object contents)
@@ -616,7 +617,7 @@ internal static class VideoWatchPage
         {
             if (_ui.OpenedWith(Contents, _route!, ViewKey) is not { } view) return;
             if (!Finish()) return;
-            var inside = view.StartsWith(Entry, StringComparison.Ordinal);
+            var inside = _inside = view.StartsWith(Entry, StringComparison.Ordinal);
             var controls = _owns && Players.Count > 0;
             var browse = Players.Count > 0 && Plex.Enabled;
             var remote = controls && (view == Controls || !browse);
@@ -784,12 +785,25 @@ internal static class VideoWatchPage
 
             _remote = new Remote(_ui, _content, _filmFacts, _ui.Find(card, "Image"), chip, _chip, _ui.Find(inputs, "[SliderBase_Continuous]"),
                 _ui.Find(inputs, "[DropDown]/Container - Put Input Here"));
-            _bar = new Bar(_ui, _ui.Find(_root, "[PageBar]"), _body, chip, () => Go(_ui, Contents, Controls));
+            _bar = new Bar(_ui, _ui.Find(_root, "[PageBar]"), _body, chip, () =>
+            {
+                if (_inside) Go(_ui, Contents, Controls); // Back returns to the film
+                else Turn(Controls);
+            });
             Mod.Log.Msg("[watch] video page ready");
             return true;
         }
 
         // ── Tabs ──
+
+        /// <summary>To another tab of this same page. Back leaves the page,
+        /// like in the game's own menus.</summary>
+        private void Turn(string view)
+        {
+            _ui.SetFieldText(_field, "");
+            (_typed, _words) = ("", "");
+            if (!_ui.Readdress(Contents, _route!, ViewKey, view)) Go(_ui, Contents, view);
+        }
 
         private void Tabs(bool show, string view, bool controls)
         {
@@ -811,12 +825,7 @@ internal static class VideoWatchPage
                     var tab = _ui.Duplicate(_chip, _chips);
                     _ui.Rename(tab, "[ToggleChip] " + name);
                     _ui.Text(tab, name);
-                    _ui.Click(tab, Safe(() =>
-                    {
-                        _ui.SetFieldText(_field, "");
-                        (_typed, _words) = ("", "");
-                        if (_selected != at) Go(_ui, Contents, at);
-                    }));
+                    _ui.Click(tab, Safe(() => Turn(at)));
                     _ui.Show(tab, true);
                     _tabNodes.Add((tab, at));
                 }

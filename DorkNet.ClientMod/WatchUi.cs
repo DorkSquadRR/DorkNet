@@ -276,14 +276,28 @@ internal sealed class WatchUi : Plex.Bindings
     /// in shows another page.</summary>
     public string? OpenedWith(object page, object route, string key)
     {
-        if (_browserOf.Invoke(null, new[] { Go(page) }) is not { } browser
-            || _isAt.Invoke(browser, new[] { route }) is not true
-            || _address.Invoke(browser, null) is not { } address) return null;
-        var data = _addressData.Invoke(address, null)!;
+        if (AddressData(page, route) is not { } data) return null;
         if (!Has(data, key)) return "";
         // As the plain object it's stored as, ToString would give its type.
         return Game.Method(data, "get_Item")!.Invoke(data, new object[] { key }) is { } value ? Game.Text(value) : "";
     }
+
+    /// <summary>Changes the data of the page on show without opening another:
+    /// its place in the history keeps the new data. Safe while it's in use, as
+    /// an address' hash covers only its routes. False when it didn't work.</summary>
+    public bool Readdress(object page, object route, string key, string data)
+    {
+        if (AddressData(page, route) is not { } dictionary) return false;
+        var value = _toObject.Invoke(null, new object[] { data })!;
+        try { Game.Method(dictionary, "set_Item")?.Invoke(dictionary, new[] { key, value }); }
+        catch (TargetInvocationException) { /* told below */ }
+        return OpenedWith(page, route, key) == data;
+    }
+
+    private object? AddressData(object page, object route) =>
+        _browserOf.Invoke(null, new[] { Go(page) }) is { } browser
+        && _isAt.Invoke(browser, new[] { route }) is true
+        && _address.Invoke(browser, null) is { } address ? _addressData.Invoke(address, null) : null;
 
     private object NewGuid(Guid id) => _parseGuid.Invoke(null, new object[] { id.ToString() })!;
     private object NewId(Guid id) => _newId.Invoke(new[] { NewGuid(id) });

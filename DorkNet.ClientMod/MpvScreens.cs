@@ -16,7 +16,8 @@
 //     position. EGMIFIJHFKB: everyone else jumps there when too far off, and
 //     the owner when someone else set it. Both do nothing while Unity's player
 //     isn't playing, so with mpv they are ours (Sync).
-//   • Stopping hides the "screen" object; we show it with our first picture.
+//   • Stopping hides the "screen" object, and the coroutine shows it again;
+//     we show it with our first picture, the loading animation.
 //   • The picture goes to _BaseMap of the screen's renderer.
 //
 // mpv is only ever given an address the game itself resolved from a link of
@@ -44,6 +45,7 @@ internal static class MpvScreens
     private const double JoinTolerance = 1.5;
     private const float SeekPause = 5f;
     private const float OpenSeconds = 60f;     // then the game's own player gets a try
+    private const float SpinnerDelay = 0.3f, SpinnerFade = 0.25f, SpinnerStep = 0.04f;
 
     private static readonly Regex Link = new(@"^plex/[0-9]{1,18}(-[0-9]{1,6})?-[0-9]{1,18}-[0-9a-f]{8,64}\.mp4\z", RegexOptions.CultureInvariant);
 
@@ -118,6 +120,7 @@ internal static class MpvScreens
             var gadget = __instance.GetType().GetProperty("__4__this")?.GetValue(__instance);
             if (gadget is null || !Wants(gadget)) return true;
             Loaders.Add(gadget);
+            _nextScan = 0; // take it up now
             __result = false; // finished
             return false;
         }
@@ -249,8 +252,33 @@ internal static class MpvScreens
                 else player.Overlay(Stats(s, (int)b.GetFrame.Invoke(controls, null)!) + (next is null ? "" : "\n" + next));
             }
         }
+        Spin(s, now);
         s.Draw(b);
         return true;
+    }
+
+    /// <summary>The loading animation: while a video opens, jumps, has
+    /// nothing left to play or waits for the others.</summary>
+    private static void Spin(Screen s, float now)
+    {
+        var player = s.Player;
+        // Paused at the start is loading too, for everyone the room waits for.
+        s.Began |= player.Loaded && (!player.Paused || player.Ready);
+        var held = VideoRoom.Waiting(s.Gadget);
+        if (s.Began && !held && !player.Buffering && !player.Seeking)
+        {
+            s.Busy = null;
+            player.Drawing(null);
+            return;
+        }
+        s.Busy ??= now;
+        if (now < s.NextSpin) return;
+        s.NextSpin = now + SpinnerStep;
+        // Over a picture not at once, as most jumps are over before that.
+        var shown = (now - s.Busy.Value - (player.Loaded ? SpinnerDelay : 0)) / SpinnerFade;
+        if (shown <= 0) return;
+        var caption = held && VideoRoom.WaitingFor(s.Gadget) is var (ready, of) && of > 1 ? $"{ready} of {of} ready" : null;
+        player.Drawing(Spinner.Draw(now - s.Opened, shown, caption), Spinner.Width, Spinner.Height);
     }
 
     private static string Stats(Screen s, int frame)
@@ -363,7 +391,9 @@ internal static class MpvScreens
         public int? Frame;        // the synced position as we last saw or left it
         public bool Mine;
         public int? Held;         // the picture we stopped at with the room
-        public float NextSeek, NextText;
+        public float NextSeek, NextText, NextSpin;
+        public bool Began;        // it had enough to play, once
+        public float? Busy;       // since when it hasn't
         public float Opened;      // when we started waiting for it
         public bool GameTakesOver;
 
@@ -416,7 +446,7 @@ internal static class MpvScreens
             b.SetBlockTexture.Invoke(block, new[] { PictureSlot, Bindings.As(_texture!, b.TextureType) });
             b.SetBlock.Invoke(_renderer, new[] { block });
             b.SetActive.Invoke(b.ScreenObject.Invoke(Gadget, null), new object[] { true });
-            Mod.Log.Msg($"[mpv] first picture, {width}x{height}");
+            Mod.Log.Msg($"[mpv] drawing at {width}x{height}");
         });
 
         /// <summary>Leaves the gadget as the game had it.</summary>
@@ -426,7 +456,12 @@ internal static class MpvScreens
             if (!b.IsNull(Gadget))
             {
                 if (_renderer is not null && !b.IsNull(_renderer)) b.SetBlock.Invoke(_renderer, new[] { _before });
-                if (GameTakesOver) b.StartLoading.Invoke(Gadget, null);
+                if (GameTakesOver)
+                {
+                    // Hidden until the game's player has something to show.
+                    b.SetActive.Invoke(b.ScreenObject.Invoke(Gadget, null), new object[] { false });
+                    b.StartLoading.Invoke(Gadget, null);
+                }
             }
             DropTexture(b);
         }

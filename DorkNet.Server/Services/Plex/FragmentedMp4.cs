@@ -64,12 +64,14 @@ public static class FragmentedMp4
     /// <summary>Segment index in front of the first fragment (Android and
     /// FFmpeg, so mpv, seek with this one). FFmpeg trusts it only when it
     /// reaches exactly to the mfra; otherwise it reads its way through every
-    /// fragment on opening. <paramref name="tail"/> is the filler in between,
+    /// fragment on opening. It also takes the title's length from here, and
+    /// reads it in the video track's units whatever the index says, so those
+    /// are the ones to use. <paramref name="tail"/> is the filler in between,
     /// counted with the last fragment.</summary>
     public static byte[] Sidx(IReadOnlyList<TimeSpan> durations, int fragmentSize, int tail)
     {
-        var refs = durations.SelectMany((d, i) => (byte[])[.. U32((uint)(fragmentSize + (i == durations.Count - 1 ? tail : 0))), .. U32((uint)d.TotalMilliseconds), .. U32(0x90000000)]);
-        return Box("sidx", [.. U32(0), .. U32(VideoTrack), .. U32(1000), .. U32(0), .. U32(0), .. U16(0), .. U16((ushort)durations.Count), .. refs]);
+        var refs = durations.SelectMany((d, i) => (byte[])[.. U32((uint)(fragmentSize + (i == durations.Count - 1 ? tail : 0))), .. U32((uint)(d.TotalSeconds * VideoTimescale)), .. U32(0x90000000)]);
+        return Box("sidx", [.. U32(0), .. U32(VideoTrack), .. U32(VideoTimescale), .. U32(0), .. U32(0), .. U16(0), .. U16((ushort)durations.Count), .. refs]);
     }
 
     /// <summary>Random-access index at the end of the file. Windows seeks with
