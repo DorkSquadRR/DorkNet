@@ -7,12 +7,6 @@ namespace DorkNet.ClientMod;
 /// <summary>What the video code expects of the PC mod around it.</summary>
 internal static unsafe class Mod
 {
-    public static class Cfg
-    {
-        /// <summary>The PC mod's older panel by the screen; the watch has it all.</summary>
-        public static readonly bool PlexPanel = false;
-    }
-
     public static class Log
     {
         /// <summary>(level, text): 0 information, 1 warning.</summary>
@@ -59,9 +53,9 @@ internal static unsafe class Entry
     private static void Frame() => Run("in a frame", static () =>
     {
         GameObject.Sweep();
-        if (PlexPanel.Ready() is not { } b) return;
-        Web.Tick(PlexPanel.Now(b));
-        PlexPanel.Tick();
+        if (Plex.Ready() is not { } b) return;
+        Web.Tick(Plex.Now(b));
+        Plex.Tick();
         VideoWatchPage.Tick();
         VideoRoom.Tick();
     });
@@ -71,7 +65,7 @@ internal static unsafe class Entry
     private static void Request(IntPtr request)
     {
         // The game may send one from another thread, where we don't go.
-        if (Environment.CurrentManagedThreadId == _mainThread) Run("reading a request", () => PlexPanel.HttpSend_Prefix(GameObject.Of(request)!));
+        if (Environment.CurrentManagedThreadId == _mainThread) Run("reading a request", () => Plex.HttpSend_Prefix(GameObject.Of(request)!));
     }
 
     /// <summary>RRUI.PageWrapper.Initialize(contents, parent, route) is done.</summary>
@@ -83,7 +77,7 @@ internal static unsafe class Entry
 
     /// <summary>RemoteVideoPlayer.Awake() is done.</summary>
     [UnmanagedCallersOnly(EntryPoint = "dorknet_mod_player")]
-    private static void Player(IntPtr player) => Run("adding a video player", () => PlexPanel.PlayerAppeared_Postfix(GameObject.Of(player)!));
+    private static void Player(IntPtr player) => Run("adding a video player", () => Plex.PlayerAppeared_Postfix(GameObject.Of(player)!));
 
     private static void Run(string doing, Action what)
     {

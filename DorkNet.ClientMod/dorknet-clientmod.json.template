@@ -2,7 +2,7 @@
   "ServerHost": "{HOST}",
   "EnableTlsTrustBypass": {ENABLE_TLS_TRUST_BYPASS},
   "AutoCreateAccount": false,
-  "PlexPanel": true,
+  "WatchVideoPage": true,
   "MpvPlayer": true,
   "EnableDebugConsole": false,
   "DebugConsoleToggleKey": "BackQuote",

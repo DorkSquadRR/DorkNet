@@ -577,9 +577,11 @@ several replicas route `/video/plex/` to one of them. A title's subtitle files
 are at `<link>/subtitles/<id>`, open to whoever has the link.
 
 **Watching together.** Viewers' mods report every few seconds how their player
-is doing. That and the room's subtitles and sound are kept in Redis when it is
-configured, otherwise in memory, and expire by themselves; nothing goes to the
-database.
+is doing. That, the room's subtitles and sound, and its queue are kept in Redis
+when it is configured, otherwise in memory, and expire by themselves. With
+several replicas, configure Redis: it is also what lets only one of a room's
+owners start the next title. How far each player got in what they watched is
+in the database (`PlexProgress`), and goes when their account is deleted.
 
 **Behind a CDN or proxy**, keep `/video/plex/*` out of the cache (on
 Cloudflare: a Cache Rule with *Bypass cache*). Responses say

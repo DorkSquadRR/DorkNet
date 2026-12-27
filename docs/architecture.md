@@ -79,7 +79,6 @@ DorkNet.Server/
 ├── Data/          DbContext, Entities/, EF migrations, LegacyUpgrades, seed JSON
 ├── Hubs/          SignalR NotifyHub (real-time presence on notify.{apex}/hub/v1)
 ├── Protos/        Protobuf schemas — trimmed `dorknet_room_data.proto` + full decompiled `recroom_2020.proto`
-├── Assets/        Embedded files (fonts for the Plex panel)
 ├── Services/      ~27 business-logic services (PlayerService, RoomService, etc.)
 ├── Versions/      Per-version plugins; Late2020VersionPlugin marks the 2020.12.18 build
 ├── admin-ui/      Vite + React SPA source — builds to wwwroot/admin/

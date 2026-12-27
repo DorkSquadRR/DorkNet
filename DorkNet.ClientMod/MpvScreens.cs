@@ -151,7 +151,7 @@ internal static class MpvScreens
             ? uri.AbsoluteUri + "?original=1"
             : null;
 
-    /// <summary>Where a gadget's mpv is, for the panel's skip buttons; null
+    /// <summary>Where a gadget's mpv is, for the page's controls; null
     /// when the game's own player is in charge.</summary>
     public static (double Position, double Duration, double FrameRate)? Playing(object gadget) =>
         Screens.TryGetValue(Pointer(gadget), out var s) && s.Player.Loaded
@@ -195,7 +195,7 @@ internal static class MpvScreens
     private static void Scan(Bindings b)
     {
         var ear = Ear(b);
-        foreach (var gadget in PlexPanel.VideoPlayers(b).OrderBy(g => Vector3.Distance(ear, b.Position(b.ComponentTransform.Invoke(g, null)!))))
+        foreach (var gadget in Plex.VideoPlayers(b).OrderBy(g => Vector3.Distance(ear, b.Position(b.ComponentTransform.Invoke(g, null)!))))
         {
             if (Screens.Count >= MaxPlaying) return;
             var key = Pointer(gadget);
@@ -241,11 +241,12 @@ internal static class MpvScreens
             Sync(b, s, controls, now);
             s.Switch(VideoRoom.PickedFor(s.Link));
             player.Paused = playback != 2 || VideoRoom.Waiting(s.Gadget);
-            if (!ShowStats) player.Overlay(null);
-            else if (now >= s.NextStats)
+            if (now >= s.NextText)
             {
-                s.NextStats = now + 0.5f;
-                player.Overlay(Stats(s, (int)b.GetFrame.Invoke(controls, null)!));
+                s.NextText = now + 0.25f;
+                if (ShowStats) player.Overlay(Stats(s, (int)b.GetFrame.Invoke(controls, null)!));
+                else if (VideoRoom.NextUp(s.Gadget) is var (title, seconds)) player.Overlay(MpvPlayer.Plain($"Next in {seconds}: {title}"), low: true);
+                else player.Overlay(null);
             }
         }
         s.Draw(b);
@@ -362,7 +363,7 @@ internal static class MpvScreens
         public int? Frame;        // the synced position as we last saw or left it
         public bool Mine;
         public int? Held;         // the picture we stopped at with the room
-        public float NextSeek, NextStats;
+        public float NextSeek, NextText;
         public float Opened;      // when we started waiting for it
         public bool GameTakesOver;
 
@@ -437,8 +438,8 @@ internal static class MpvScreens
         }
     }
 
-    /// <summary>What this needs on top of the panel's.</summary>
-    internal sealed class Bindings : PlexPanel.Bindings
+    /// <summary>What this needs on top of the rest.</summary>
+    internal sealed class Bindings : Plex.Bindings
     {
         public readonly Type TextureType;
         public readonly MethodInfo GetLooping, SetLoader, StartLoading, ScreenObject, AudioSource;

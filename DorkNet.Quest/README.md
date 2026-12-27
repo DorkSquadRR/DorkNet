@@ -223,8 +223,8 @@ A healthy boot logs: `DorkNet.Quest hooks loaded`, `init: build 20230317/...`,
 every `armed <target>`, then `intercepted https://ns.rec.net/ -> https://ns.<host>/`,
 `unitytls verify: forcing 0x8 -> SUCCESS`, `[http<-] 200 ...`, and
 `photon appsettings: RT=... Voice=... Chat=...`. For the Video page it says
-`[plex] server: ...`, then, once signed in, `[plex] available on Remote Video
-Players` or `not available` for a player the server doesn't allow.
+`[plex] server: ...`, then, once signed in, `[plex] this player may browse the
+library`, or `no library` for a player the server doesn't allow.
 
 | Symptom | Likely cause |
 | --- | --- |

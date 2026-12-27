@@ -1,6 +1,6 @@
 namespace DorkNet.Server.Services.Plex;
 
-/// <summary>How titles are written, the same on the panel and the watch.</summary>
+/// <summary>How titles are written.</summary>
 public static class PlexText
 {
     /// <summary>The first line under a picture. Among other things a season
@@ -23,6 +23,12 @@ public static class PlexText
         "season" => item.LeafCount is int n ? n == 1 ? "1 episode" : $"{n} episodes" : "",
         _ => item.Year?.ToString() ?? "",
     };
+
+    /// <summary>The second line under "Continue watching".</summary>
+    /// <param name="left">Null for an episode not begun.</param>
+    public static string Continue(PlexItem item, TimeSpan? left) =>
+        left is not TimeSpan rest ? $"Next: {item.EpisodeCode ?? item.Title}"
+            : item.EpisodeCode is { } code ? $"{code}, {Length(rest)} left" : $"{Length(rest)} left";
 
     public static string Length(TimeSpan d) =>
         d.TotalHours >= 1 ? $"{(int)d.TotalHours} h {d.Minutes} min" : $"{Math.Max(1, (int)Math.Round(d.TotalMinutes))} min";

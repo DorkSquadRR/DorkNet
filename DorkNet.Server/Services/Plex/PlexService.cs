@@ -9,7 +9,7 @@ namespace DorkNet.Server.Services.Plex;
 public sealed class PlexUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>
-/// Reads one shared Plex Media Server for the in-game Plex panel and streams
+/// Reads one shared Plex Media Server for the watch's video page and streams
 /// its files to Remote Video Players.
 ///
 /// Configured with <c>DorkNet:Plex:BaseUrl</c> and <c>DorkNet:Plex:Token</c>;
@@ -36,6 +36,7 @@ public sealed class PlexService : IDisposable
     private static readonly TimeSpan StreamHeaderTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ListLifetime = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ImageLifetime = TimeSpan.FromMinutes(30);
+    private const int MaxChildren = 1000; // seasons of a show, or episodes of a season
     private const int MaxImageBytes = 4 * 1024 * 1024;
     private const int MaxSubtitleBytes = 8 * 1024 * 1024;
 
@@ -144,6 +145,33 @@ public sealed class PlexService : IDisposable
     /// <summary>One title, or null when it doesn't exist or isn't shared.</summary>
     public async Task<PlexItem?> GetItemAsync(long ratingKey, CancellationToken ct) =>
         (await GetPageAsync($"library/metadata/{ratingKey}", 0, 1, ct)).Items.FirstOrDefault(i => i.Id == ratingKey);
+
+    /// <summary>Several titles, less those that are gone or not shared.</summary>
+    public async Task<IReadOnlyList<PlexItem>> GetItemsAsync(IReadOnlyCollection<long> ratingKeys, CancellationToken ct)
+    {
+        if (ratingKeys.Count == 0) return [];
+        var found = (await GetPageAsync($"library/metadata/{string.Join(',', ratingKeys)}", 0, ratingKeys.Count, ct)).Items;
+        if (found.Count > 0 || ratingKeys.Count == 1) return found;
+        // One that's gone must not cost the others.
+        return (await Task.WhenAll(ratingKeys.Select(id => GetItemAsync(id, ct)))).OfType<PlexItem>().ToList();
+    }
+
+    /// <summary>The episode after this one, also across seasons; null after
+    /// the last, and for anything but an episode. Specials (season 0) only
+    /// lead to more specials.</summary>
+    public async Task<PlexItem?> NextEpisodeAsync(PlexItem item, CancellationToken ct)
+    {
+        if (item is not { Type: "episode", Index: int number, SeasonId: long seasonId }) return null;
+        async Task<PlexItem?> After(long season, int index) =>
+            (await GetChildrenAsync(season, 0, MaxChildren, ct)).Items.Where(e => e.Type == "episode" && e.Index > index).MinBy(e => e.Index);
+        var next = await After(seasonId, number);
+        if (next is null && item is { ParentIndex: > 0 and var current, ShowId: long show })
+            foreach (var season in (await GetChildrenAsync(show, 0, MaxChildren, ct)).Items
+                         .Where(s => s.Type == "season" && s.Index > current).OrderBy(s => s.Index))
+                if ((next = await After(season.Id, int.MinValue)) is not null) break;
+        // A list leaves out the tracks.
+        return next is null ? null : await GetItemAsync(next.Id, ct);
+    }
 
     /// <summary>Films, shows and episodes matching a name.</summary>
     public Task<IReadOnlyList<PlexItem>> SearchAsync(string query, int count, CancellationToken ct) =>

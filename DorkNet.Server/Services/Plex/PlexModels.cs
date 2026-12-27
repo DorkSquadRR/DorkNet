@@ -6,6 +6,9 @@ namespace DorkNet.Server.Services.Plex;
 /// <summary>A movie or TV library.</summary>
 public sealed record PlexSection(long Id, string Title, string Type);
 
+/// <summary>A pick: the value for a player's "Video Url", and its title.</summary>
+public sealed record PlexPlay(string Url, string Title);
+
 /// <summary>One page of titles.</summary>
 public sealed record PlexPage(IReadOnlyList<PlexItem> Items, int Total);
 
@@ -53,6 +56,7 @@ public sealed record PlexItem(
     long Id, string Type, string Title, string? ParentTitle, string? GrandparentTitle,
     int? Index, int? ParentIndex, int? Year, TimeSpan? Duration, string? Summary,
     string? ContentRating, string? Poster, string? Still, long? SectionId, int? LeafCount,
+    long? ShowId, long? SeasonId,
     IReadOnlyList<PlexMedia> Media)
 {
     public bool IsVideo => Type is "movie" or "episode";
@@ -111,6 +115,8 @@ public sealed record PlexItem(
             Still: thumb,
             SectionId: Long(e, "librarySectionID") ?? containerSectionId,
             LeafCount: (int?)Long(e, "leafCount"),
+            ShowId: Long(e, type == "season" ? "parentRatingKey" : "grandparentRatingKey"),
+            SeasonId: type == "episode" ? Long(e, "parentRatingKey") : null,
             Media: media);
     }
 

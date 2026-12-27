@@ -208,15 +208,24 @@ internal sealed unsafe class MpvPlayer : IDisposable
     /// <summary>Seconds loaded beyond what's shown.</summary>
     public double Ahead => Volatile.Read(ref _ahead);
 
-    /// <summary>Text in the corner of the picture, or null for none. mpv
-    /// fills in its own properties, written "${name}", and keeps them current.</summary>
-    public void Overlay(string? text)
+    /// <summary>Text in the top left of the picture or, <paramref name="low"/>,
+    /// its bottom right; null for none. mpv fills in its own properties,
+    /// written "${name}", and keeps them current.</summary>
+    public void Overlay(string? text, bool low = false)
     {
         if (text == _overlay) return;
-        if (text is not null) Command(0, "set", "osd-msg1", text);
+        if (text is not null)
+        {
+            Command(0, "set", "osd-align-x", low ? "right" : "left");
+            Command(0, "set", "osd-align-y", low ? "bottom" : "top");
+            Command(0, "set", "osd-msg1", text);
+        }
         if (text is null != _overlay is null) Command(0, "set", "osd-level", text is null ? "0" : "1");
         _overlay = text;
     }
+
+    /// <summary>For <see cref="Overlay"/>, a text to show as it is.</summary>
+    public static string Plain(string text) => "$>" + text;
 
     public void SubtitlesOff() => Command(0, "set", "sid", "no");
 

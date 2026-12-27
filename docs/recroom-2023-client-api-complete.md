@@ -2726,34 +2726,55 @@ is kept, which is what DorkNet's Plex links rely on
 for a conversion the room picked, `PlexVideoController`; the PC mod's
 mpv player adds `?original=1` to get the unconverted file, and reads subtitle
 files from `{link}/subtitles/{stream id}`). What picks them is
-DorkNet's own and not part of the game's contract, called by the PC client mod:
+DorkNet's own and not part of the game's contract, called by the client mods:
 
-- the panel by the screen: `GET api/plex/v1/status`, `POST api/plex/v1/panel`
-  (`PlexPanelController`);
-- the page in the watch (`PlexLibraryController`): `GET libraries`, `recent`,
-  `libraries/{id}/items`, `search?q=`, `items/{id}`, `items/{id}/children`,
-  `items/{id}/image`, and `POST items/{id}/play`, `nowplaying`, all under
-  `api/plex/v1/`. They answer 404 without a configured Plex server, 403 to a
-  player who may not use it and 503 while Plex is down; `nowplaying` (the title
-  behind a signed link) is open to every signed-in player;
-- watching together (`PlexRoomController`), under `api/plex/v1/room/`, all
-  `POST` with the player's `VideoUrl`. The room is the live instance the caller
+- the library (`PlexLibraryController`), under `api/plex/v1/`: `GET status`,
+  `libraries`, `recent`, `continue`, `libraries/{id}/items`, `search?q=`,
+  `items/{id}`, `items/{id}/children`, `items/{id}/image`, and
+  `POST items/{id}/play`, `nowplaying`. They answer 404 without a configured
+  Plex server, 403 to a player who may not use it and 503 while Plex is down.
+  `status` (`{Enabled}`: whether the caller may browse) and `nowplaying` (the
+  title behind a signed link) are open to every signed-in player.
+  - `continue` lists what the caller hasn't finished, newest first, in the
+    shape of `recent`; a show appears once, with the episode to go on with.
+  - `items/{id}` has `Position`: where the caller left it, in seconds, 0 for
+    the start.
+- watching together (`PlexRoomController`), under `api/plex/v1/room/`, `POST`
+  unless noted, most with the player's `VideoUrl`. The room is the live instance the caller
   is in, never one the client names. Keys are PascalCase.
-  - `report` `{Screens:[{VideoUrl,State,Position,Drift,AnyFormat}]}`, every 3
-    seconds and when the state changes; `State` is `loading`, `buffering`,
-    `playing`, `paused` or `failed`. Answers
-    `{Screens:[{VideoUrl,Subtitles,Sound}]}` with the picked tracks, each
-    `{Id,Index}` or null (`Index` null: a subtitle file).
+  - `report` `{Screens:[{VideoUrl,State,Position,Drift,AnyFormat,Length}]}`,
+    every 3 seconds and when the state changes; `State` is `loading`,
+    `buffering`, `playing`, `paused` or `failed`, `Length` the whole video in
+    seconds (0: unknown). Also saves the caller's place. Answers
+    `{Screens:[{VideoUrl,Subtitles,Sound,Next}]}` with the picked tracks, each
+    `{Id,Index}` or null (`Index` null: a subtitle file), and in the last
+    minute the name of what follows, else null.
   - `ready` `{VideoUrl}` → `{Players,Watching,Ready}`: how many are in the
     room, report this title, and have loaded it. Any player in the room.
-  - `view` `{VideoUrl}` → `{Subtitles,Sounds,Subtitle,Sound,Qualities,Quality,Players}`:
-    tracks, qualities (`[{Kbps,Title}]`, 0 = the original), picks and everyone's
-    state. Owner and co-owners only.
+  - `view` `{VideoUrl}` → `{Subtitles,Sounds,Subtitle,Sound,Qualities,Quality,Players,Next,Autoplay,Queue}`:
+    tracks, qualities (`[{Kbps,Title}]`, 0 = the original), picks, everyone's
+    state and what follows: `Next` `{Title,Queued}` or null, `Queue`
+    `[{Id,Title,By,Suggested}]`. With an empty `VideoUrl` only the queue is
+    filled in. Owner and co-owners only.
   - `choose` `{VideoUrl,Kind,Track}`: `Kind` is `subtitles` or `sound`, `Track`
     an id or null for off / the usual one. Owner and co-owners only.
   - `quality` `{VideoUrl,Kbps}` → `{Url}`: the link to the same title in that
     quality, with the same expiry; 404 for one `view` didn't offer. The mod then
     sets it as the gadget's Video Url. Owner and co-owners only.
+  - `next` `{VideoUrl,Now}` → `{Url,Title}`: the link to what follows, taken
+    from the queue or else the next episode. Every mod in the room asks at the
+    end of a video (`Now` false); one owner's gets the link, everyone else null.
+    It is given again after 15 seconds if the video hasn't changed. `Now` true
+    is a press on "Play now"; with an empty `VideoUrl` it starts the queue.
+  - `autoplay` `{VideoUrl,On}`: whether something may follow this video by
+    itself. Owner and co-owners only.
+  - `queue` `{Title}` (a library id) → `{Result}`: `added` by an owner,
+    `suggested` by anyone else, `there` (already) or `full` (50 titles, 3
+    suggestions per player). For players who may browse the library.
+  - `queue/edit` `{Entry,Change}` → `{Queue}`: `Change` is `accept`, `first` or
+    `remove`. Owner and co-owners only.
+  - `GET suggestions` → `{Count}`: how many wait for the caller's answer; 0 in
+    a room that isn't theirs.
 
 #### Not HTTP routes
 

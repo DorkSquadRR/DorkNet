@@ -8,7 +8,7 @@ namespace DorkNet.Server.Controllers.Cdn;
 
 /// <summary>
 /// <c>GET cdn.{apex}/video/plex/{link}.mp4</c>: what a Remote Video Player
-/// opens after a pick in the Plex panel. Its VideoPlayer sends no
+/// opens after a pick in the watch. Its VideoPlayer sends no
 /// Authorization header, so the signed link is the permission
 /// (<see cref="PlexLinks"/>). A file the game can decode is passed through
 /// from Plex; anything else is read from a <see cref="PlexConversion"/>. Both

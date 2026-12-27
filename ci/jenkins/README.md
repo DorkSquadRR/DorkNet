@@ -20,13 +20,18 @@ read, and the same files are kept as Jenkins artifacts
 | Download | What it is | Built from |
 |---|---|---|
 | `DorkNet-2023.03-PC-Full.zip` | the stock Steam build with the patcher applied, your config, and its `global-metadata.dat` pointed at your server (`tools/patch_metadata.py`); ready to run | `tools/build_pc.py client` → `dorknet-client-march_2023_03_21.zip` |
-| `DorkNet-2023.03-PC-Patch.zip` | MelonLoader, mod, config template, Steam stub, `manifest.json`; no game files | `tools/build_pc.py patcher` → `dorknet-clientpatch-march_2023_03_21.zip` |
+| `DorkNet-2023.03-PC-Patch.zip` | MelonLoader, mpv, mod, config template, Steam stub, `manifest.json`; no game files | `tools/build_pc.py patcher` → `dorknet-clientpatch-march_2023_03_21.zip` |
 | `DorkNet-2023.03-Quest.xapk` | patched APK + OBB, for the browser installer or SideQuest | `DorkNet.Quest/scripts/build.py build` → `DorkNet-Quest-<ver>/DorkNet-<ver>.xapk` |
 | `DorkNet-2023.03-Quest-Installer.zip` | `install.cmd` / `install.ps1` / `install.sh` + README, unzipped next to the `.xapk` | the same package folder |
 
 The build scripts keep their own names: the launcher downloads
 `dorknet-clientpatch-<VersionKey>.zip` from GitHub Releases by that exact
 name. `ci/downloads/publish.py` renames only the published copies.
+
+Both PC packages include [mpv](https://mpv.io), a pinned build that
+`tools/build_pc.py` downloads and checks. It comes as a `.7z`, which the agent
+image opens with `bsdtar`: rebuild an agent image from before that, or the PC
+build stops with "can't open .7z files".
 
 The full PC client and the Quest packages contain game files. Keep the bucket
 internal and the site behind an access proxy; don't publish them anywhere
@@ -66,7 +71,7 @@ Resolve a table for another build locally with `build.py build --dump-cs`.
     (plus its tests, `tools/test_patch_metadata.py`, which every PC build runs
     first) rebuild PC;
   - `DorkNet.Quest/` rebuilds Quest, and so do the four `DorkNet.ClientMod/`
-    files compiled into it (`PlexPanel.cs`, `VideoRoom.cs`,
+    files compiled into it (`Plex.cs`, `VideoRoom.cs`,
     `VideoWatchPage.cs`, `WatchUi.cs`);
   - Markdown files (`.md`, `.markdown`) never count; server, docs and CI-only pushes (including
     the `Jenkinsfile` and `ci/`) build nothing. Run those manually.

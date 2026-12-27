@@ -12,6 +12,7 @@ using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
 using DorkNet.Server.Services.Plex;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
@@ -49,54 +50,7 @@ public sealed class PlexTests
         Assert.Equal(DirectMovie, links.Read(link, allowExpired: true));
     }
 
-    // ── Panel ────────────────────────────────────────────────────────────
-
-    [Fact]
-    public void State_from_a_client_is_cleaned_up()
-    {
-        Assert.Equal("home:0:0", PlexPanelState.Parse(null).ToString());
-        Assert.Equal("home:0:0", PlexPanelState.Parse("nonsense/item:x:0/item:-1:0/../etc").ToString());
-        Assert.Equal("home:0:0", PlexPanelState.Parse(new string('a', 5000)).ToString());
-
-        var deep = PlexPanelState.Parse("home:0:0");
-        for (var i = 1; i < 50; i++) deep.Apply($"item:{i}");
-        Assert.True(deep.ToString().Split('/').Length <= 12);
-        Assert.Equal(49, deep.Current.Id);
-
-        var search = PlexPanelState.Parse("home:0:0");
-        search.Apply("search");
-        for (var i = 0; i < 100; i++) search.Apply("key:a");
-        Assert.Equal(PlexPanelState.MaxQueryLength, search.Current.Query.Length);
-        search.Apply("key:clear");
-        foreach (var k in new[] { "d", "r", "space", "space", "n", "bksp", "/" }) search.Apply($"key:{k}");
-        Assert.Equal("dr ", PlexPanelState.Parse(search.ToString()).Current.Query);
-        search.Apply("back");
-        Assert.Equal(PlexViewKind.Home, search.Current.Kind);
-    }
-
-    [Fact]
-    public async Task Panel_browses_to_a_title_and_plays_it()
-    {
-        using var fake = new FakePlex();
-        var (plex, links) = fake.Services();
-        var panels = new PlexPanelService(plex, links);
-
-        var home = await panels.RenderAsync(null, null, PlexPlayback.Stopped, null, default);
-        Assert.Equal([0xFF, 0xD8, 0xFF], home.Image[..3]);
-        var section = await panels.RenderAsync(home.State, Action(home, "section:1"), PlexPlayback.Stopped, null, default);
-        var details = await panels.RenderAsync(section.State, Action(section, $"item:{ConvertedMovie}"), PlexPlayback.Stopped, null, default);
-        Assert.DoesNotContain(details.Regions, r => r.Action is "pause" or "stop");
-        var playing = await panels.RenderAsync(details.State, Action(details, $"play:{ConvertedMovie}"), PlexPlayback.Stopped, null, default);
-
-        Assert.Equal("Needs Converting", playing.Play!.Title);
-        Assert.Equal(ConvertedMovie, links.Read(playing.Play.Url));
-        Action(playing, "pause");
-        var paused = await panels.RenderAsync(playing.State, "refresh", PlexPlayback.Paused, playing.Play.Url, default);
-        Assert.Null(paused.Play);
-        Action(paused, "resume");
-        Assert.All(home.Regions.Concat(section.Regions).Concat(playing.Regions), r =>
-            Assert.True(r is { X: >= 0, Y: >= 0 } && r.X + r.W <= PlexCanvas.Width && r.Y + r.H <= PlexCanvas.Height, r.ToString()));
-    }
+    // ── The library ──────────────────────────────────────────────────────
 
     [Fact]
     public async Task Libraries_that_are_not_shared_cannot_be_seen_or_played()
@@ -107,39 +61,24 @@ public sealed class PlexTests
         Assert.Equal(["Films"], (await plex.GetSectionsAsync(default)).Select(s => s.Title));
         Assert.DoesNotContain(await plex.SearchAsync("e", 50, default), i => i.Id == PrivateMovie);
         Assert.Null(await plex.GetItemAsync(PrivateMovie, default));
-        var panel = await new PlexPanelService(plex, links).RenderAsync(null, $"play:{PrivateMovie}", PlexPlayback.Stopped, null, default);
-        Assert.Null(panel.Play);
+        Assert.Equal([DirectMovie], (await plex.GetItemsAsync([DirectMovie, PrivateMovie], default)).Select(i => i.Id));
         var (_, response) = await Request(plex, links, links.Create(PrivateMovie));
         Assert.Equal(404, response.StatusCode);
     }
 
     [Fact]
-    public async Task A_player_that_cannot_be_changed_is_reported_without_playing_again()
+    public async Task After_a_season_comes_the_next_one()
     {
         using var fake = new FakePlex();
-        var (plex, links) = fake.Services();
-        var panels = new PlexPanelService(plex, links);
-        var played = await panels.RenderAsync(null, $"play:{ConvertedMovie}", PlexPlayback.Stopped, null, default);
-        Assert.NotNull(played.Play);
-        var before = await panels.RenderAsync(played.State, "refresh", PlexPlayback.Stopped, null, default);
+        var (plex, _) = fake.Services();
+        async Task<long?> After(long id) => (await plex.NextEpisodeAsync((await plex.GetItemAsync(id, default))!, default))?.Id;
 
-        var blocked = await panels.RenderAsync(played.State, "blocked", PlexPlayback.Stopped, null, default);
-
-        Assert.Null(blocked.Play);
-        Assert.Equal(played.State, blocked.State);
-        Assert.NotEqual(before.Image, blocked.Image); // the notice
-    }
-
-    [Fact]
-    public async Task Panel_says_so_when_plex_is_down()
-    {
-        using var fake = new FakePlex { Down = true };
-        var (plex, links) = fake.Services();
-
-        var panel = await new PlexPanelService(plex, links).RenderAsync(null, null, PlexPlayback.Playing, null, default);
-
-        Action(panel, "refresh");
-        Action(panel, "stop");
+        Assert.Equal(FakePlex.Episode + 1, await After(FakePlex.Episode));
+        Assert.Equal(FakePlex.LaterEpisode, await After(FakePlex.Episode + 1));
+        Assert.Null(await After(FakePlex.LaterEpisode));
+        Assert.Null(await After(FakePlex.Special)); // not on to season 1
+        Assert.Null(await After(DirectMovie));
+        Assert.Null(await After(FakePlex.Show));
     }
 
     [Theory]
@@ -360,36 +299,23 @@ public sealed class PlexTests
     // ── API access ───────────────────────────────────────────────────────
 
     [Fact]
-    public async Task Only_allowed_players_get_the_panel()
+    public async Task Only_allowed_players_get_the_library()
     {
         using var fake = new FakePlex();
         using var factory = new DorkNetServerFactory();
         using var app = Host(factory, fake);
         using var client = app.CreateClient();
-        var url = $"http://api.{factory.ApexDomain}/api/plex/v1/";
-        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(url + "status")).StatusCode);
+        var url = $"http://api.{factory.ApexDomain}/api/plex/v1/status";
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync(url)).StatusCode);
 
         var player = await GameClientSessionFactory.CreateAsync(client, factory.ApexDomain);
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", player.AccessToken);
-        await Allow(app.Services, player.PlayerId, admin: false, plex: false);
-        var denied = await client.GetFromJsonAsync<JsonElement>(url + "status");
-        Assert.False(denied.GetProperty("Enabled").GetBoolean());
-        Assert.Equal(JsonValueKind.Null, denied.GetProperty("Button").ValueKind);
-        Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsJsonAsync(url + "panel", new { })).StatusCode);
-
-        foreach (var (admin, plex) in new[] { (false, true), (true, false) })
+        foreach (var (admin, plex) in new[] { (false, false), (false, true), (true, false) })
         {
             await Allow(app.Services, player.PlayerId, admin, plex);
-            var status = await client.GetFromJsonAsync<JsonElement>(url + "status");
-            Assert.True(status.GetProperty("Enabled").GetBoolean());
-            Assert.Equal("PNG"u8.ToArray(), status.GetProperty("Button").GetBytesFromBase64()[1..4]);
-            var response = await client.PostAsJsonAsync(url + "panel", new { });
-            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-            var text = await response.Content.ReadAsStringAsync();
+            var text = await client.GetStringAsync(url);
             Assert.DoesNotContain(FakePlex.Token, text);
-            var panel = JsonDocument.Parse(text).RootElement;
-            Assert.Equal(1280, panel.GetProperty("Width").GetInt32());
-            Assert.NotEmpty(panel.GetProperty("Regions").EnumerateArray().First().GetProperty("Action").GetString()!);
+            Assert.Equal(admin || plex, JsonDocument.Parse(text).RootElement.GetProperty("Enabled").GetBoolean());
         }
     }
 
@@ -406,7 +332,7 @@ public sealed class PlexTests
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", player.AccessToken);
 
         await Allow(app.Services, player.PlayerId, admin: false, plex: false);
-        foreach (var path in new[] { "libraries", "recent", "libraries/1/items", "search?q=file", $"items/{DirectMovie}", $"items/{FakePlex.Show}/children", $"items/{DirectMovie}/image" })
+        foreach (var path in new[] { "libraries", "recent", "continue", "libraries/1/items", "search?q=file", $"items/{DirectMovie}", $"items/{FakePlex.Show}/children", $"items/{DirectMovie}/image" })
             Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync(url + path)).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.PostAsync(url + $"items/{DirectMovie}/play", null)).StatusCode);
 
@@ -430,13 +356,14 @@ public sealed class PlexTests
         // A season goes by its show, except on the show's own page.
         Assert.Equal(("A Show", "Season 1"), (Texts(recent, "Title")[^1], Texts(recent, "Detail")[^1]));
         var seasons = await Get($"items/{FakePlex.Show}/children");
-        Assert.Equal(("Season 1", "2 episodes"), (Assert.Single(Texts(seasons, "Title")), Assert.Single(Texts(seasons, "Detail"))));
+        Assert.Equal(["Specials", "Season 1", "Season 2"], Texts(seasons, "Title"));
+        Assert.Equal("2 episodes", Texts(seasons, "Detail")[1]);
         var episodes = await Get($"items/{FakePlex.Season}/children");
         Assert.True(episodes.GetProperty("Wide").GetBoolean());
         Assert.Equal(["1. Pilot", "2. Second"], Texts(episodes, "Title"));
         var pilot = await Get($"items/{FakePlex.Episode}");
         Assert.Equal("A Show · Season 1", pilot.GetProperty("Heading").GetString());
-        Assert.Equal("S1 E1 · 1 min", pilot.GetProperty("Facts").GetString());
+        Assert.Equal("S1 E1 · 22 min", pilot.GetProperty("Facts").GetString());
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(url + $"items/{FakePlex.Episode}/children")).StatusCode);
 
         var image = await client.GetAsync(url + $"items/{FakePlex.Episode}/image?wide=true");
@@ -681,6 +608,224 @@ public sealed class PlexTests
         Assert.Equal(original, answer.GetProperty("Url").GetString());
     }
 
+    // ── What comes next ──────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Each_player_goes_on_where_they_left_off()
+    {
+        using var fake = new FakePlex();
+        using var factory = new DorkNetServerFactory();
+        using var app = Host(factory, fake);
+        var cinema = await Cinema.OpenAsync(app, factory, fake);
+        var (owner, guest) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: false));
+        async Task<string[]> Continue(Viewer v) =>
+            [.. (await v.Get("continue")).GetProperty("Items").EnumerateArray().Select(i => $"{i.GetProperty("Title").GetString()}: {i.GetProperty("Detail").GetString()}")];
+        async Task<int> Position(Viewer v, long title) => (await v.Get($"items/{title}")).GetProperty("Position").GetInt32();
+        var pilot = cinema.Links.Create(FakePlex.Episode);
+
+        await owner.Report(pilot, "playing", 5); // only a look
+        await owner.Report(pilot, "loading", 700);
+        Assert.Empty(await Continue(owner));
+
+        await owner.Report(pilot, "playing", 600);
+        await owner.Report(pilot, "playing", 603); // too close to save again
+        Assert.Equal(["A Show: S1 E1, 12 min left"], await Continue(owner));
+        Assert.Equal((600, 0), (await Position(owner, FakePlex.Episode), await Position(guest, FakePlex.Episode)));
+        Assert.Empty(await Continue(guest));
+        await owner.Report(pilot, "paused", 120); // back is a place too
+        Assert.Equal(120, await Position(owner, FakePlex.Episode));
+
+        // Seen: the show goes on with the next one, across seasons, and ends.
+        await owner.Report(pilot, "playing", 1300);
+        Assert.Equal(["A Show: Next: S1 E2"], await Continue(owner));
+        Assert.Equal(0, await Position(owner, FakePlex.Episode));
+        await owner.Report(cinema.Links.Create(FakePlex.Episode + 1), "playing", 1300);
+        Assert.Equal(["A Show: Next: S2 E1"], await Continue(owner));
+        await owner.Report(cinema.Links.Create(FakePlex.LaterEpisode), "playing", 1300);
+        Assert.Empty(await Continue(owner));
+
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+        Assert.Equal(3, await db.PlexProgress.CountAsync(p => p.PlayerId == owner.Id));
+        await PlayerAccountPurge.PurgeAsync(db, owner.Id, guest.Id);
+        Assert.False(await db.PlexProgress.AnyAsync());
+    }
+
+    [Fact]
+    public async Task The_next_episode_is_started_by_one_owner()
+    {
+        using var fake = new FakePlex();
+        using var factory = new DorkNetServerFactory();
+        using var app = Host(factory, fake);
+        var cinema = await Cinema.OpenAsync(app, factory, fake);
+        var (owner, second, guest) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: false));
+        var pilot = cinema.Links.Create(new PlexLink(FakePlex.Episode, 0, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()));
+        const string following = "A Show · S1 E2 · Second";
+
+        // Everyone hears of it in the last minute, if an owner is there to start it.
+        Assert.Null(await guest.Report(pilot, "playing", 1310));
+        await owner.Report(pilot, "playing", 100);
+        Assert.Equal(following, await guest.Report(pilot, "playing", 1310));
+        Assert.Null(await guest.Report(pilot, "playing", 1200));
+        Assert.Equal(following, (await owner.Post("room/view", new { VideoUrl = pilot })).GetProperty("Next").GetProperty("Title").GetString());
+
+        // Unless an owner would rather stay.
+        Assert.Equal(HttpStatusCode.Forbidden, await guest.Status("room/autoplay", new { VideoUrl = pilot, On = false }));
+        await owner.Post("room/autoplay", new { VideoUrl = pilot, On = false });
+        Assert.False((await owner.Post("room/view", new { VideoUrl = pilot })).GetProperty("Autoplay").GetBoolean());
+        Assert.Null(await guest.Report(pilot, "playing", 1311));
+        Assert.Null(await second.Next(pilot));
+        await owner.Post("room/autoplay", new { VideoUrl = pilot, On = true });
+
+        await owner.Post("room/choose", new { VideoUrl = pilot, Kind = "subtitles", Track = (long?)FakePlex.SubtitleFile });
+        Assert.Null(await guest.Next(pilot));
+        var given = (await Task.WhenAll(Enumerable.Range(0, 8).Select(i => (i % 2 == 0 ? owner : second).Next(pilot)))).OfType<string>().ToList();
+        var link = cinema.Links.Open(Assert.Single(given))!.Value;
+        Assert.Equal(FakePlex.Episode + 1, link.Title);
+        // The subtitles stay on.
+        Assert.Equal(FakePlex.SubtitleFile, (await owner.Post("room/view", new { VideoUrl = given[0] })).GetProperty("Subtitle").GetInt64());
+
+        // Without library access the room goes on only as long as the link given to it lasts.
+        await Allow(app.Services, owner.Id, admin: false, plex: false);
+        var expires = DateTimeOffset.UtcNow.AddHours(2).ToUnixTimeSeconds();
+        var bounded = cinema.Links.Create(new PlexLink(FakePlex.Episode, 0, expires));
+        Assert.Equal(expires, cinema.Links.Open(await owner.Next(bounded))!.Value.Expires);
+        var expired = cinema.Links.Create(new PlexLink(FakePlex.Episode, 0, DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeSeconds()));
+        Assert.Null(await owner.Next(expired));
+        Assert.NotNull(cinema.Links.Open(await second.Next(expired)));
+
+        Assert.Null(await second.Next(cinema.Links.Create(DirectMovie))); // nothing follows a film
+        Assert.Equal(HttpStatusCode.NotFound, await owner.Status("room/next", new { VideoUrl = "plex/100-1-00.mp4" }));
+    }
+
+    [Fact]
+    public async Task Owners_queue_titles_and_others_suggest_them()
+    {
+        using var fake = new FakePlex();
+        using var factory = new DorkNetServerFactory();
+        using var app = Host(factory, fake);
+        var cinema = await Cinema.OpenAsync(app, factory, fake);
+        var (owner, guest) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: false));
+        async Task<string> Add(Viewer v, long title) => (await v.Post("room/queue", new { Title = title })).GetProperty("Result").GetString()!;
+        async Task<List<JsonElement>> Queue() => [.. (await owner.Post("room/view", new { })).GetProperty("Queue").EnumerateArray()];
+        static string Show(List<JsonElement> queue) =>
+            string.Join(", ", queue.Select(q => q.GetProperty("Title").GetString() + (q.GetProperty("Suggested").GetBoolean() ? "?" : "")));
+        async Task Change(string title, string change) => await owner.Post("room/queue/edit", new
+        {
+            Entry = (await Queue()).Single(q => q.GetProperty("Title").GetString() == title).GetProperty("Id").GetString(), Change = change,
+        });
+        async Task<int> Waiting(Viewer v) => (await v.Get("room/suggestions")).GetProperty("Count").GetInt32();
+
+        Assert.Equal(("added", "there"), (await Add(owner, DirectMovie), await Add(owner, DirectMovie)));
+        Assert.Equal(("suggested", "there"), (await Add(guest, ConvertedMovie), await Add(guest, ConvertedMovie)));
+        Assert.Equal((1, 0), (await Waiting(owner), await Waiting(guest)));
+        Assert.Equal("added", await Add(owner, FakePlex.Episode));
+        Assert.Equal("Direct File, A Show · S1 E1 · Pilot, Needs Converting?", Show(await Queue()));
+        await Allow(app.Services, guest.Id, admin: false, plex: false);
+        Assert.Equal(HttpStatusCode.Forbidden, await guest.Status("room/queue", new { Title = DirectMovie }));
+        await Allow(app.Services, guest.Id, admin: false, plex: true);
+        Assert.Equal(HttpStatusCode.NotFound, await owner.Status("room/queue", new { Title = FakePlex.Show }));
+        Assert.Equal(HttpStatusCode.Forbidden, await guest.Status("room/queue/edit", new { Entry = "x", Change = "remove" }));
+        Assert.Equal(HttpStatusCode.Forbidden, await guest.Status("room/view", new { }));
+        Assert.Equal(HttpStatusCode.BadRequest, await owner.Status("room/queue/edit", new { Entry = "x", Change = "shuffle" }));
+
+        // A suggestion waits for the owner; enough of them is enough.
+        Assert.Equal(("suggested", "suggested", "full"),
+            (await Add(guest, ConvertedMovie + 1), await Add(guest, FakePlex.Episode + 1), await Add(guest, FakePlex.LaterEpisode)));
+        await Change("Another", "remove");
+        await Change("A Show · S1 E2 · Second", "remove");
+        await Change("Needs Converting", "accept");
+        await Change("A Show · S1 E1 · Pilot", "first");
+        Assert.Equal("A Show · S1 E1 · Pilot, Direct File, Needs Converting", Show(await Queue()));
+        Assert.Equal(0, await Waiting(owner));
+
+        // Nothing is on: only a press starts it. Then each follows the last,
+        // the queue before the next episode.
+        Assert.Null(await owner.Next("", now: false));
+        Assert.Null(await guest.Next("", now: true));
+        var first = await owner.Next("", now: true);
+        Assert.Equal(FakePlex.Episode, cinema.Links.Read(first));
+        await owner.Report(first!, "playing", 100);
+        Assert.Equal("Direct File", await guest.Report(first!, "playing", 1310));
+        var film = await owner.Next(first!);
+        Assert.Equal(DirectMovie, cinema.Links.Read(film));
+        Assert.Equal("Needs Converting", Show(await Queue()));
+        Assert.Equal(ConvertedMovie, cinema.Links.Read(await owner.Next(film!, now: true)));
+        Assert.Empty(await Queue());
+    }
+
+    [Fact]
+    public void The_next_link_is_given_again_when_nobody_used_it()
+    {
+        var clock = new Clock();
+        using var rooms = new PlexRooms(null!, clock, NullLogger<PlexRooms>.Instance);
+        var (given, other) = (new PlexPlay("a", "A"), new PlexPlay("b", "B"));
+
+        Assert.True(rooms.TakeTurn("here", "1", given));
+        Assert.False(rooms.TakeTurn("here", "1", other));
+        Assert.True(rooms.TakeTurn("there", "1", other));
+        clock.Now += PlexRooms.TurnTime;
+        Assert.True(rooms.TakeTurn("here", "1", other));
+        Assert.Equal(given, rooms.Turn("here", "1")!.Play);
+
+        // Nobody's change to the queue is lost.
+        Parallel.For(0, 200, i => rooms.EditQueue("here", q => [.. q, new PlexQueued($"{i}", i, 0, false)]));
+        Assert.Equal(200, rooms.Queue("here").Count);
+    }
+
+    /// <summary>A room with people in it who may use the library.</summary>
+    private sealed class Cinema(WebApplicationFactory<Program> app, string apex, long roomId)
+    {
+        public PlexLinks Links => app.Services.GetRequiredService<PlexLinks>();
+
+        public static async Task<Cinema> OpenAsync(WebApplicationFactory<Program> app, DorkNetServerFactory factory, FakePlex fake)
+        {
+            using var scope = app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+            var room = new RoomEntity { Name = "Cinema", CreatorPlayerId = 0 };
+            db.Rooms.Add(room);
+            await db.SaveChangesAsync();
+            return new Cinema(app, factory.ApexDomain, room.Id);
+        }
+
+        public async Task<Viewer> EnterAsync(bool owner)
+        {
+            var client = app.CreateClient();
+            var player = await GameClientSessionFactory.CreateAsync(client, apex);
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", player.AccessToken);
+            await Allow(app.Services, player.PlayerId, admin: false, plex: true);
+            using var scope = app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+            if (owner) db.RoomRoles.Add(new RoomRoleEntity { RoomId = roomId, PlayerId = player.PlayerId, Role = RoomRoleRules.StoredCoOwner });
+            await db.SaveChangesAsync();
+            var presence = app.Services.GetRequiredService<PlayerPresenceService>();
+            presence.SetRoom(player.PlayerId, new RoomInstanceDto { RoomId = roomId, RoomInstanceId = 7, PhotonRoomId = "here", IsPrivate = true });
+            presence.MarkActive(player.PlayerId);
+            return new Viewer(client, $"http://api.{apex}/api/plex/v1/", player.PlayerId);
+        }
+    }
+
+    private sealed record Viewer(HttpClient Client, string Api, long Id)
+    {
+        public Task<JsonElement> Get(string path) => Client.GetFromJsonAsync<JsonElement>(Api + path);
+        public async Task<HttpStatusCode> Status(string path, object body) => (await Client.PostAsJsonAsync(Api + path, body)).StatusCode;
+
+        public async Task<JsonElement> Post(string path, object body)
+        {
+            var response = await Client.PostAsJsonAsync(Api + path, body);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        /// <summary>One video of 22 minutes; answers what follows it.</summary>
+        public async Task<string?> Report(string video, string state, double at) =>
+            Assert.Single((await Post("room/report", new { Screens = new[] { new { VideoUrl = video, State = state, Position = at, Drift = 0, AnyFormat = true, Length = 1320 } } }))
+                .GetProperty("Screens").EnumerateArray()).GetProperty("Next").GetString();
+
+        public async Task<string?> Next(string video, bool now = false) =>
+            (await Post("room/next", new { VideoUrl = video, Now = now })).GetProperty("Url").GetString();
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────
 
     private static WebApplicationFactory<Program> Host(DorkNetServerFactory factory, FakePlex fake) => factory.WithWebHostBuilder(b =>
@@ -696,12 +841,6 @@ public sealed class PlexTests
         var player = await db.Players.FindAsync(playerId);
         (player!.IsAdmin, player.CanUsePlex) = (admin, plex);
         await db.SaveChangesAsync();
-    }
-
-    private static string Action(PlexPanel panel, string action)
-    {
-        Assert.Contains(panel.Regions, r => r.Action == action);
-        return action;
     }
 
     private static async Task<(byte[] Body, HttpResponse Response)> Request(PlexService plex, PlexLinks links, string videoUrl,
@@ -755,7 +894,7 @@ public sealed class PlexTests
     private sealed class FakePlex : IHttpClientFactory, IDisposable
     {
         public const string Token = "plex-token-for-tests";
-        public const long Show = 500, Season = 501, Episode = 502;
+        public const long Show = 500, Season = 501, Episode = 502, LaterSeason = 510, LaterEpisode = 511, Specials = 520, Special = 521;
         public const long SoundTrack = 71, SubtitleTrack = 72, SubtitleFile = 73;
         public static readonly (string, string)[] Settings =
         [
@@ -815,14 +954,22 @@ public sealed class PlexTests
             if (path == "/hubs/search") return Json(new { Hub = new[] { new { type = "movie", Metadata = movies } } });
             var tv = new[]
             {
-                Tv(Show, "show", "A Show", null, 1), Tv(Season, "season", "Season 1", "A Show", 1),
-                Tv(Episode, "episode", "Pilot", "Season 1", 1), Tv(Episode + 1, "episode", "Second", "Season 1", 2),
+                Tv(Show, "show", "A Show", null, 1), Tv(Season, "season", "Season 1", Show, 1),
+                Tv(Episode, "episode", "Pilot", Season, 1), Tv(Episode + 1, "episode", "Second", Season, 2),
+                Tv(LaterSeason, "season", "Season 2", Show, 2), Tv(LaterEpisode, "episode", "Later", LaterSeason, 1, season: 2),
+                Tv(Specials, "season", "Specials", Show, 0), Tv(Special, "episode", "Extra", Specials, 1, season: 0),
             };
             if (path == "/library/recentlyAdded") return Json(new { Metadata = movies.Append(tv[1]) });
-            if (path == $"/library/metadata/{Show}/children") return Json(new { totalSize = 1, Metadata = tv[1..2] });
-            if (path == $"/library/metadata/{Season}/children") return Json(new { totalSize = 2, Metadata = tv[2..] });
-            if (Regex.Match(path, @"^/library/metadata/(\d+)$") is { Success: true } item)
-                return Json(new { Metadata = movies.Concat(tv).Where(m => m["ratingKey"].Equals(item.Groups[1].Value)) });
+            if (Regex.Match(path, @"^/library/metadata/(\d+)/children$") is { Success: true } parent)
+            {
+                var inside = tv.Where(m => m.GetValueOrDefault("parentRatingKey") as string == parent.Groups[1].Value).OrderBy(m => m["index"]).ToArray();
+                return Json(new { totalSize = inside.Length, Metadata = inside });
+            }
+            if (Regex.Match(path, @"^/library/metadata/(\d+(,\d+)*)$") is { Success: true } item)
+            {
+                var ids = item.Groups[1].Value.Split(',');
+                return Json(new { Metadata = movies.Concat(tv).Where(m => ids.Contains(m["ratingKey"])) });
+            }
             if (path == "/photo/:/transcode") return Text("jpeg");
             if (path == $"/library/streams/{SubtitleFile}") return Text("1\n00:00:01,000 --> 00:00:02,000\nHello");
             if (path.StartsWith("/library/parts/"))
@@ -873,12 +1020,15 @@ public sealed class PlexTests
             ["Media"] = new[] { new { container, videoCodec = "h264", audioCodec = "aac", height = 720, bitrate = id == ConvertedMovie + 1 ? 5000 : 1000, Part = new[] { new { key = "/library/parts/1/file", Stream = Streams } } } },
         };
 
-        private static Dictionary<string, object> Tv(long id, string type, string title, string? parent, int index)
+        private static Dictionary<string, object> Tv(long id, string type, string title, long? parent, int index, int season = 1)
         {
             var item = Movie(id, 1, "mkv", title);
-            (item["type"], item["index"], item["parentIndex"], item["leafCount"]) = (type, index, 1, 2);
+            (item["type"], item["index"], item["parentIndex"], item["leafCount"], item["duration"]) = (type, index, season, 2, 22 * 60 * 1000);
             (item["thumb"], item["parentThumb"]) = ("/library/still", "/library/poster");
-            if (parent is not null) (item["parentTitle"], item["grandparentTitle"]) = (parent, "A Show");
+            if (parent is null) return item;
+            (item["parentRatingKey"], item["parentTitle"], item["grandparentTitle"]) =
+                (parent.Value.ToString(), type == "season" ? "A Show" : $"Season {season}", "A Show");
+            if (type == "episode") item["grandparentRatingKey"] = Show.ToString();
             return item;
         }
 

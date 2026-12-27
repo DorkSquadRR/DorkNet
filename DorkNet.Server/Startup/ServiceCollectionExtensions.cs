@@ -243,7 +243,8 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<PlexService>();
         services.AddSingleton<PlexLinks>();
         services.AddSingleton<PlexRooms>();
-        services.AddSingleton<PlexPanelService>();
+        services.AddScoped<PlexHistory>();
+        services.AddScoped<PlexUpNext>();
         services.AddSingleton<PlexConversions>();
         services.AddHostedService(sp => sp.GetRequiredService<PlexConversions>());
         // Scoped (per-request) — these services hold DbContext references and

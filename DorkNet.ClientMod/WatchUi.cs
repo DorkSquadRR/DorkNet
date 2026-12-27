@@ -23,7 +23,7 @@ using System.Text;
 
 namespace DorkNet.ClientMod;
 
-internal sealed class WatchUi : PlexPanel.Bindings
+internal sealed class WatchUi : Plex.Bindings
 {
     /// <summary>Text sizes of the watch's theme.</summary>
     public enum Size { XXS, XS, S, M, L, XL }
@@ -42,7 +42,7 @@ internal sealed class WatchUi : PlexPanel.Bindings
     private readonly MethodInfo _anchorMin, _anchorMax, _pivot, _anchored, _getAnchored, _sizeDelta, _rect, _rectWidth, _rectHeight;
     private readonly MethodInfo _newFontAsset, _spareFonts, _rightToLeft;
     private readonly ConstructorInfo _newFont;
-    private readonly MethodInfo _setText, _getText, _wrap, _overflow, _labelSize;
+    private readonly MethodInfo _setText, _getText, _wrap, _overflow, _labelSize, _toggleSize;
     private readonly MethodInfo _slideTo, _slidTo, _held, _wholeSteps;
     private readonly MethodInfo[] _sliderLinks;
     private readonly MethodInfo _setClick, _addClick, _interactable, _toAction, _setToggle;
@@ -122,6 +122,7 @@ internal sealed class WatchUi : PlexPanel.Bindings
         _labelType = T("RRUI.Theme.LabelTheme");
         _labelSize = M(_labelType, "set_TextSizePalette", "JGEIHLPPBJJ");
         _toggleType = T("RRUI.Theme.ToggleTheme");
+        _toggleSize = M(T("RRUI.Theme.ButtonThemeBase"), "set_TextSizePalette", "JGEIHLPPBJJ");
         _setToggle = M(_toggleType, "set_IsActive", "Boolean");
         _buttonType = T("UnityEngine.UI.Button");
         _setClick = M(_buttonType, "set_onClick", "ButtonClickedEvent");
@@ -519,6 +520,9 @@ internal sealed class WatchUi : PlexPanel.Bindings
     }
 
     public void TextSize(object node, Size size) => _labelSize.Invoke(PartBelow(node, _labelType), new[] { Value(_labelSize, (int)size) });
+
+    /// <summary>The same for a button, which sizes its text itself.</summary>
+    public void ButtonTextSize(object chip, Size size) => _toggleSize.Invoke(PartBelow(chip, _toggleType), new[] { Value(_toggleSize, (int)size) });
 
     public void Selected(object node, bool selected) => _setToggle.Invoke(PartBelow(node, _toggleType), new object[] { selected });
     public void Usable(object node, bool usable) => _interactable.Invoke(PartBelow(node, _buttonType), new object[] { usable });

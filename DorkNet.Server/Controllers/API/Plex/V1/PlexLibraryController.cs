@@ -9,18 +9,20 @@ namespace DorkNet.Server.Controllers.API.Plex.V1;
 
 /// <summary>
 /// The Plex library as data, for the video page the client mod adds to the
-/// watch. Not part of the original game. For the same players as the panel
-/// (<see cref="PlexPanelController"/>); only <see cref="NowPlaying"/> is open
-/// to everyone signed in.
+/// watch. Not part of the original game. For players an admin allowed
+/// (<c>PlayerEntity.CanUsePlex</c>) and admins; <see cref="Status"/> and
+/// <see cref="NowPlaying"/> answer everyone signed in, and watching what
+/// someone else picked needs neither this API nor the mod.
 /// </summary>
 [ApiController]
 [Authorize]
 [Route("api/plex/v1")]
 [PlexErrors]
-public sealed class PlexLibraryController(PlexService plex, PlexLinks links) : ControllerBase
+public sealed class PlexLibraryController(PlexService plex, PlexLinks links, PlexHistory history, DorkNetDbContext db) : ControllerBase
 {
     private const int MaxPageSize = 100;
     private const int MaxResults = 40;
+    private const int MaxQueryLength = 64;
 
     /// <param name="Id">For the other calls.</param>
     /// <param name="Title">What to write under the picture.</param>
@@ -33,6 +35,23 @@ public sealed class PlexLibraryController(PlexService plex, PlexLinks links) : C
     public sealed record TilePage(bool Wide, int Total, IReadOnlyList<Tile> Items);
 
     public sealed record NowPlayingRequest(string? VideoUrl);
+
+    /// <summary>GET api/plex/v1/status: whether this player may use the
+    /// library. 404 without a Plex server.</summary>
+    [HttpGet("status")]
+    [PlexOpen]
+    public async Task<IActionResult> Status(CancellationToken ct) =>
+        Ok(new { Enabled = await PlexAccess.AllowedAsync(db, this.RequireCurrentPlayerId(), ct) });
+
+    /// <summary>GET api/plex/v1/continue: what this player left part-way, and
+    /// the next episodes of what they follow, last watched first.</summary>
+    [HttpGet("continue")]
+    public async Task<IActionResult> Continue(CancellationToken ct)
+    {
+        var items = await history.ContinueAsync(this.RequireCurrentPlayerId(), ct);
+        return Ok(new TilePage(Wide: false, items.Count,
+            items.Select(i => new Tile(i.Item.Id, PlexText.Name(i.Item), PlexText.Continue(i.Item, i.Left), i.Item.Poster is not null)).ToList()));
+    }
 
     /// <summary>GET api/plex/v1/libraries</summary>
     [HttpGet("libraries")]
@@ -61,13 +80,14 @@ public sealed class PlexLibraryController(PlexService plex, PlexLinks links) : C
     public async Task<IActionResult> Search(CancellationToken ct, string q = "")
     {
         q = q.Trim();
-        if (q.Length is < 2 or > PlexPanelState.MaxQueryLength) return Ok(Page([], 0));
+        if (q.Length is < 2 or > MaxQueryLength) return Ok(Page([], 0));
         var found = await plex.SearchAsync(q, MaxResults, ct);
         return Ok(Page(found, found.Count));
     }
 
     /// <summary>GET api/plex/v1/items/{id}: Folder is true for a show or
-    /// season, whose contents are at items/{id}/children.</summary>
+    /// season, whose contents are at items/{id}/children. Position is where
+    /// this player left off, in seconds; 0 to begin at the start.</summary>
     [HttpGet("items/{id:long}")]
     public async Task<IActionResult> Item(long id, CancellationToken ct)
     {
@@ -90,6 +110,7 @@ public sealed class PlexLibraryController(PlexService plex, PlexLinks links) : C
             CanPlay = plex.CanPlay(item),
             Wide = item.Type == "episode",
             Poster = Picture(item, item.Type == "episode") is not null,
+            Position = item.IsVideo ? await history.PositionAsync(this.RequireCurrentPlayerId(), id, ct) : 0,
         });
     }
 

@@ -111,9 +111,9 @@ survive restarts.
 ## Plex on video players (`/players`)
 
 The **Plex on video players** checkbox in a player's detail card lets them
-browse the connected Plex server on Remote Video Players, or in the watch of a
-room they own, and play titles for
-the room. It is stored in `PlayerEntity.CanUsePlex`, off by default, and
+browse the connected Plex server in the watch, in any room with a Remote Video
+Player. In a room they own they play titles for the room; elsewhere they can
+only suggest them to its owners. It is stored in `PlayerEntity.CanUsePlex`, off by default, and
 checked on every request, so taking it away works at once. Admins always have
 access. Changes are in the audit log. What is already playing keeps playing
 until its link expires. Without a configured Plex server the switch does

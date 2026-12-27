@@ -86,7 +86,7 @@ pipeline {
             }
             buildPc = touches(['DorkNet.ClientMod/', 'tools/build_pc.py', 'tools/patch_metadata.py', 'tools/test_patch_metadata.py'])
             // The Quest build compiles these ClientMod files too.
-            buildQuest = touches(['DorkNet.Quest/', 'DorkNet.ClientMod/PlexPanel.cs', 'DorkNet.ClientMod/VideoRoom.cs',
+            buildQuest = touches(['DorkNet.Quest/', 'DorkNet.ClientMod/Plex.cs', 'DorkNet.ClientMod/VideoRoom.cs',
                                   'DorkNet.ClientMod/VideoWatchPage.cs', 'DorkNet.ClientMod/WatchUi.cs'])
             echo "Push build; ${changed.size()} changed file(s)"
           } else {

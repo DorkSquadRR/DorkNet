@@ -2,16 +2,19 @@
 """Build the DorkNet PC client packages.
 
   patcher   dorknet-clientpatch-<VersionKey>.zip, what the DorkNet launcher
-            installs: MelonLoader.zip, DorkNet.ClientMod.dll (built from this
-            repo), the config template, the Goldberg Steam stub and a
-            manifest.json saying where each piece goes. No game files.
+            installs: MelonLoader.zip (for 2023 with mpv added, which plays
+            Plex titles), DorkNet.ClientMod.dll (built from this repo), the
+            config template, the Goldberg Steam stub and a manifest.json
+            saying where each piece goes. No game files.
 
   client    a ready-to-run client: a stock Rec Room build with a patcher zip
             applied the way the launcher applies it, plus your config. It
             contains the game's own files, so keep it private.
 
 Runs on Windows, Linux and macOS. `patcher` needs the .NET SDK (the mod
-builds against MelonLoader's own DLLs, so no Rec Room install is needed).
+builds against MelonLoader's own DLLs, so no Rec Room install is needed) and
+something that opens .7z files: Windows and macOS come with it, elsewhere
+install bsdtar (libarchive-tools) or 7-Zip.
 
     py -3 tools/build_pc.py patcher --version-key march_2023_03_21
     py -3 tools/build_pc.py client --base-client RecRoom-2023-03-21.zip \\
@@ -21,9 +24,12 @@ builds against MelonLoader's own DLLs, so no Rec Room install is needed).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import urllib.request
 import zipfile
@@ -49,6 +55,15 @@ LAYOUTS = {
 }
 # Builds whose hardcoded values tools/patch_metadata.py knows.
 METADATA_PATCH_KEYS = ("march_2023_03_21",)
+
+# libmpv, for the mod's MpvScreens. Pinned by hash. SourceForge keeps old
+# builds; the same project's GitHub releases go after two months. With another
+# one, also update tools/mpv/README.txt, which says where its source is.
+MPV_KEYS = ("march_2023_03_21",)
+MPV_URL = "https://downloads.sourceforge.net/project/mpv-player-windows/libmpv/mpv-dev-x86_64-20261108-git-55d3feb45c.7z"
+MPV_SHA256 = "7c147cb7ceaba717414e782ef4398de728f679db6e86daaa8aeb175670cb7994"
+MPV_DLL = "libmpv-2.dll"
+MPV_DEST = "UserData/mpv"  # where the mod looks, from the install root
 
 
 def step(msg: str) -> None:
@@ -76,6 +91,47 @@ def zip_dir(src: Path, out: Path) -> None:
                 z.write(f, f.relative_to(src).as_posix())
 
 
+def download(url: str, out: Path) -> None:
+    step(f"downloading {url}")
+    with urllib.request.urlopen(url, timeout=60) as r, open(out, "wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+# ---- mpv ------------------------------------------------------------------
+
+def sevenzip_command(archive: Path, name: str, out: Path) -> list[str]:
+    """The command that takes one file out of a .7z archive."""
+    # Windows' own tar and macOS' are bsdtar; Git's and Linux' can't do it.
+    system_tar = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "tar.exe"
+    tar = (str(system_tar) if sys.platform == "win32" and system_tar.exists()
+           else "/usr/bin/tar" if sys.platform == "darwin" else shutil.which("bsdtar"))
+    if tar:
+        return [tar, "-xf", str(archive), "-C", str(out), name]
+    for tool in ("7zz", "7z", "7za"):
+        if found := shutil.which(tool):
+            return [found, "e", "-y", f"-o{out}", str(archive), name]
+    fail("can't open .7z files: install bsdtar (libarchive-tools) or 7-Zip")
+
+
+def add_mpv(loader_zip: Path, tmp: Path) -> None:
+    """Adds mpv, with its licence, to an archive that is unpacked over the
+    install root. The mod works without it, so no manifest entry: launchers
+    that don't know about mpv install it all the same."""
+    archive, out = tmp / "mpv.7z", tmp / "mpv"
+    download(MPV_URL, archive)
+    with open(archive, "rb") as f:
+        found = hashlib.file_digest(f, "sha256").hexdigest()
+    if found != MPV_SHA256:
+        fail(f"the mpv download isn't the pinned build (sha256 {found})")
+    out.mkdir()
+    if subprocess.run(sevenzip_command(archive, MPV_DLL, out)).returncode or not (out / MPV_DLL).exists():
+        fail(f"couldn't take {MPV_DLL} out of the mpv archive")
+    texts = sorted(need(REPO / "tools" / "mpv", "mpv licence texts").glob("*.txt"))
+    with zipfile.ZipFile(loader_zip, "a", zipfile.ZIP_DEFLATED) as z:
+        for f in (out / MPV_DLL, *texts):
+            z.write(f, f"{MPV_DEST}/{f.name}")
+
+
 # ---- patcher --------------------------------------------------------------
 
 def cmd_patcher(a: argparse.Namespace) -> None:
@@ -92,9 +148,7 @@ def cmd_patcher(a: argparse.Namespace) -> None:
         #    compile-time references: no local Rec Room install needed.
         url = f"https://github.com/LavaGang/MelonLoader/releases/download/{a.melonloader_version}/MelonLoader.x64.zip"
         ml_zip = stage / "MelonLoader.zip"
-        step(f"downloading {url}")
-        with urllib.request.urlopen(url) as r, open(ml_zip, "wb") as f:
-            shutil.copyfileobj(r, f)
+        download(url, ml_zip)
         if ml_zip.stat().st_size < 1 << 20:
             fail("MelonLoader download failed or produced an unexpectedly small file")
         ml_extract = Path(tmp) / "melonloader"
@@ -127,7 +181,11 @@ def cmd_patcher(a: argparse.Namespace) -> None:
                           (CLIENT_MOD / "steam-stub" / "steam_appid.txt", "Steam appid file")):
             shutil.copy2(need(src, what), stage / src.name)
 
-        # 5. manifest.json, read by the launcher and by `client` below.
+        # 5. mpv
+        if a.version_key in MPV_KEYS:
+            add_mpv(ml_zip, Path(tmp))
+
+        # 6. manifest.json, read by the launcher and by `client` below.
         manifest = {
             "$schema_version": 1,
             "loader_archive": "MelonLoader.zip",
@@ -150,7 +208,7 @@ def cmd_patcher(a: argparse.Namespace) -> None:
         }
         (stage / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-        # 6. bundle
+        # 7. bundle
         out = out_dir / f"dorknet-clientpatch-{a.version_key}.zip"
         zip_dir(stage, out)
     print()

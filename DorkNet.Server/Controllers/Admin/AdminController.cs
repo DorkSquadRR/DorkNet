@@ -2973,8 +2973,8 @@ public class AdminController(
     /// label renders above their head for every other player in the
     /// room. We expose both as separate admin flags so the audit log
     /// preserves the distinction even though the 2020 watch can't
-    /// enforce one badge over the other. CanUsePlex lets the player open
-    /// the Plex panel on Remote Video Players.</summary>
+    /// enforce one badge over the other. CanUsePlex lets the player
+    /// browse the Plex library in the watch.</summary>
     [HttpPost("players/{id:long}/flags")]
     public async Task<ActionResult> SetFlags(long id, [FromBody] ProfileFlagsRequest body)
     {

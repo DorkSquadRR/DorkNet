@@ -10,7 +10,7 @@ namespace DorkNet.Server.Services.Plex;
 public readonly record struct PlexLink(long Title, int Kbps, long Expires);
 
 /// <summary>
-/// The value the panel puts in a Remote Video Player's "Video Url":
+/// The value a pick puts in a Remote Video Player's "Video Url":
 /// <c>plex/{ratingKey}-{expiry}-{signature}.mp4</c>, or
 /// <c>plex/{ratingKey}-{kbps}-{expiry}-{signature}.mp4</c> when the room
 /// picked a quality.
@@ -47,8 +47,8 @@ public sealed class PlexLinks
     }
 
     /// <summary>The "Video Url" value for a title.</summary>
-    public string Create(long ratingKey) =>
-        Create(new PlexLink(ratingKey, 0, _time.GetUtcNow().Add(Lifetime).ToUnixTimeSeconds()));
+    public string Create(long ratingKey, int kbps = 0) =>
+        Create(new PlexLink(ratingKey, kbps, _time.GetUtcNow().Add(Lifetime).ToUnixTimeSeconds()));
 
     public string Create(PlexLink link) => Prefix + Signed(link) + Suffix;
 

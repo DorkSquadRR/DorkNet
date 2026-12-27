@@ -17,20 +17,36 @@ public sealed record PlexChoice(PlexTrack? Subtitles, PlexTrack? Sound);
 /// <param name="AnyFormat">Plays with mpv, so tracks can be switched.</param>
 public sealed record PlexViewing(long Title, string State, double Position, double Drift, bool AnyFormat);
 
+/// <summary>A title waiting its turn in a room.</summary>
+/// <param name="By">Who added it.</param>
+/// <param name="Suggested">Not in the queue until an owner takes it.</param>
+public sealed record PlexQueued(string Id, long Title, long By, bool Suggested);
+
+/// <summary>What follows a video, once someone was told to start it.</summary>
+public sealed record PlexTurn(PlexPlay Play, DateTimeOffset At);
+
 /// <summary>
 /// What a room watching a Plex title shares beyond the video player's own
-/// synchronized values: the picked tracks, and how each viewer is doing.
-/// Viewers' mods report every few seconds; the server only passes it on.
+/// synchronized values: the picked tracks, the queue, and how each viewer is
+/// doing. Viewers' mods report every few seconds; the server passes it on and
+/// keeps each viewer's place (<see cref="PlexHistory"/>).
 ///
-/// Both belong to the live instance the player is in according to their
+/// All of it belongs to the live instance the player is in according to their
 /// presence, never to one the client names. Like presence, they live in Redis
 /// when there is one (so any replica can answer), else in this process, and
 /// expire by themselves.
 /// </summary>
-public sealed class PlexRooms(PlayerPresenceService presence, ILogger<PlexRooms> log, IConnectionMultiplexer? redis = null) : IDisposable
+public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time, ILogger<PlexRooms> log, IConnectionMultiplexer? redis = null) : IDisposable
 {
     /// <summary>A few missed reports, then the viewer counts as gone.</summary>
     private static readonly TimeSpan ReportLifetime = TimeSpan.FromSeconds(12);
+
+    /// <summary>How long whoever got the next link has to start it.</summary>
+    public static readonly TimeSpan TurnTime = TimeSpan.FromSeconds(15);
+
+    /// <summary>Playing on changes a viewer's saved place this often; pausing
+    /// or leaving loses no more than this.</summary>
+    private const double SaveSeconds = 15;
 
     private readonly MemoryCache _local = new(new MemoryCacheOptions());
 
@@ -61,9 +77,57 @@ public sealed class PlexRooms(PlayerPresenceService presence, ILogger<PlexRooms>
                 ? report.Screens.FirstOrDefault(s => s.Title == title)
                 : null);
 
+    // ── The queue ─────────────────────────────────────────────────────────
+
+    public IReadOnlyList<PlexQueued> Queue(string instance) => Get<List<PlexQueued>>(QueueKey(instance)) ?? [];
+
+    /// <summary>Changes the queue as one step, whoever else is changing it.
+    /// <paramref name="change"/> may run more than once; giving back what it
+    /// got changes nothing. False when it wasn't stored.</summary>
+    public bool EditQueue(string instance, Func<IReadOnlyList<PlexQueued>, IReadOnlyList<PlexQueued>> change) =>
+        Edit<List<PlexQueued>>(QueueKey(instance), q =>
+        {
+            var old = q ?? [];
+            var next = change(old);
+            return ReferenceEquals(next, old) ? q : next.ToList();
+        }, PlexLinks.Lifetime);
+
+    /// <summary>What was given out to follow a video, if anything.</summary>
+    public PlexTurn? Turn(string instance, string after) => Get<PlexTurn>(TurnKey(instance, after));
+
+    /// <summary>True for one caller at a time: theirs is to start it.</summary>
+    public bool TakeTurn(string instance, string after, PlexPlay play)
+    {
+        var (won, now) = (false, time.GetUtcNow());
+        return Edit<PlexTurn>(TurnKey(instance, after), known =>
+        {
+            won = known is null || now - known.At >= TurnTime;
+            return won ? new PlexTurn(known?.Play ?? play, now) : known;
+        }, PlexLinks.Lifetime) && won;
+    }
+
+    /// <summary>Whether something may follow this video by itself.</summary>
+    public bool Autoplay(string instance, PlexLink link) => Get<string>(StayKey(instance, link)) is null;
+
+    public void SetAutoplay(string instance, PlexLink link, bool on) => Edit<string>(StayKey(instance, link), _ => on ? null : "stay", PlexLinks.Lifetime);
+
+    /// <summary>Whether a viewer got far enough since the last time this said
+    /// so. Per replica, which at worst saves the same place twice.</summary>
+    public bool Moved(long playerId, long title, double position)
+    {
+        if (position < PlexHistory.LeastSeconds) return false;
+        var key = $"plex-saved:{playerId}:{title}";
+        if (_local.TryGetValue(key, out double saved) && Math.Abs(position - saved) < SaveSeconds) return false;
+        _local.Set(key, position, new MemoryCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(10) });
+        return true;
+    }
+
     public void Dispose() => _local.Dispose();
 
     private static string ChoiceKey(string instance, PlexLink link) => $"plex-choice:{link.Title}:{link.Kbps}:{instance}";
+    private static string QueueKey(string instance) => $"plex-queue:{instance}";
+    private static string TurnKey(string instance, string after) => $"plex-turn:{after}:{instance}";
+    private static string StayKey(string instance, PlexLink link) => $"plex-stay:{link.Title}:{link.Kbps}:{link.Expires}:{instance}";
     private static string ReportKey(long playerId) => $"plex-viewer:{playerId}";
 
     private void Put<T>(string key, T value, TimeSpan lifetime)
@@ -75,6 +139,42 @@ public sealed class PlexRooms(PlayerPresenceService presence, ILogger<PlexRooms>
         }
         try { redis.GetDatabase().StringSet(key, JsonSerializer.Serialize(value), lifetime); }
         catch (Exception ex) when (ex is RedisException or TimeoutException) { log.LogWarning(ex, "[plex] room state not stored"); }
+    }
+
+    /// <summary>Read, change and write with nobody in between. Null removes
+    /// it; the same object back leaves it alone.</summary>
+    private bool Edit<T>(string key, Func<T?, T?> change, TimeSpan lifetime) where T : class
+    {
+        if (redis is null)
+        {
+            lock (_local)
+            {
+                var old = _local.Get<T>(key);
+                var next = change(old);
+                if (ReferenceEquals(next, old)) return true;
+                if (next is null) _local.Remove(key);
+                else _local.Set(key, next, lifetime);
+                return true;
+            }
+        }
+        try
+        {
+            var store = redis.GetDatabase();
+            for (var attempt = 0; attempt < 10; attempt++)
+            {
+                var stored = store.StringGet(key);
+                var old = stored.HasValue ? JsonSerializer.Deserialize<T>(stored.ToString()) : null;
+                var next = change(old);
+                if (ReferenceEquals(next, old)) return true;
+                var step = store.CreateTransaction();
+                step.AddCondition(stored.HasValue ? Condition.StringEqual(key, stored) : Condition.KeyNotExists(key));
+                _ = next is null ? step.KeyDeleteAsync(key) : (Task)step.StringSetAsync(key, JsonSerializer.Serialize(next), lifetime);
+                if (step.Execute()) return true;
+            }
+            log.LogWarning("[plex] room state kept changing; {Key} not stored", key.Split(':')[0]);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException) { log.LogWarning(ex, "[plex] room state not stored"); }
+        return false;
     }
 
     private T? Get<T>(string key) where T : class

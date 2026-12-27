@@ -38,7 +38,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="../../DorkNet.ClientMod/PlexPanel.cs;../../DorkNet.ClientMod/VideoRoom.cs;../../DorkNet.ClientMod/VideoWatchPage.cs;../../DorkNet.ClientMod/WatchUi.cs"
+    <Compile Include="../../DorkNet.ClientMod/Plex.cs;../../DorkNet.ClientMod/VideoRoom.cs;../../DorkNet.ClientMod/VideoWatchPage.cs;../../DorkNet.ClientMod/WatchUi.cs"
              Link="Shared/%(Filename)%(Extension)" />
   </ItemGroup>
 
