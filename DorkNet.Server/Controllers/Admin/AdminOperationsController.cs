@@ -514,15 +514,33 @@ public partial class AdminOperationsController(
     // ── Reports ──────────────────────────────────────────────────────────────
 
     /// <summary>Reports with everything needed to act on them: who, about
-    /// what, and where the reported player is now.</summary>
+    /// what, and where the reported player is now. <paramref name="about"/>
+    /// keeps one reported thing: <c>player-12</c>, <c>room-5</c>,
+    /// <c>invention-7</c> or <c>event-3</c>.</summary>
     [HttpGet("reports/queue")]
     public async Task<ActionResult> ReportQueue(
-        [FromQuery] string state = "open", [FromQuery] long? playerId = null, [FromQuery] int take = 200, CancellationToken ct = default)
+        [FromQuery] string state = "open", [FromQuery] long? playerId = null, [FromQuery] string? about = null,
+        [FromQuery] int take = 200, CancellationToken ct = default)
     {
         if (state is not ("open" or "closed")) return BadRequest(new { error = "unknown_state" });
         take = Math.Clamp(take, 1, 500);
         var query = db.Reports.AsNoTracking().Where(r => (r.ResolvedAt == null) == (state == "open"));
-        if (playerId is long about) query = query.Where(r => r.TargetPlayerId == about);
+        if (playerId is long player) query = query.Where(r => r.TargetPlayerId == player);
+        if (!string.IsNullOrEmpty(about))
+        {
+            var parts = about.Split('-', 2);
+            if (parts.Length != 2 || !long.TryParse(parts[1], out var target)) return BadRequest(new { error = "unknown_target" });
+            // The same order as the target below: an invention or event wins
+            // over the room it was seen in, and all of them over the owner.
+            switch (parts[0])
+            {
+                case "invention": query = query.Where(r => r.TargetInventionId == target); break;
+                case "event": query = query.Where(r => r.TargetEventId == target && r.TargetInventionId <= 0); break;
+                case "room": query = query.Where(r => r.TargetRoomId == target && r.TargetInventionId <= 0 && r.TargetEventId <= 0); break;
+                case "player": query = query.Where(r => r.TargetPlayerId == target && r.TargetRoomId <= 0 && r.TargetInventionId <= 0 && r.TargetEventId <= 0); break;
+                default: return BadRequest(new { error = "unknown_target" });
+            }
+        }
         var rows = state == "open"
             ? await query.OrderByDescending(r => r.CreatedAt).Take(take).ToListAsync(ct)
             : await query.OrderByDescending(r => r.ResolvedAt).Take(take).ToListAsync(ct);

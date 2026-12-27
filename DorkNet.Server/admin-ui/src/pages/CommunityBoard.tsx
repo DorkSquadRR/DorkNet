@@ -34,7 +34,8 @@ export function CommunityBoard() {
       // field — null nested objects clear that section. We send the
       // whole state on every save, no PATCH semantics.
       const now = await api<CommunityBoardState>('/communityboard', { method: 'POST', body: state });
-      setState(now);
+      // Keep what was typed while it was saving.
+      setState(current => (current === state ? now : current));
       setSaved(JSON.stringify(now));
       toast.push('The board is saved.', 'success');
     } catch (e) {

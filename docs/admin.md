@@ -122,7 +122,8 @@ Charts start empty on the first run and fill as the server runs. Endpoints,
 all under `/api/admin/v1`: `summary`, `overview`, `health`,
 `health/requests`, `players/table`, `players/{id}/summary`,
 `players/{id}/history`, `players/{id}/notes`, `notes/{id}`, `reports/queue`,
-`reports/close`, `bans`, `activity`, `search`.
+`reports/close`, `bans`, `activity`, `search`. `reports/queue?about=player-12`
+(or `room-`, `invention-`, `event-`) keeps the reports about one thing.
 
 ## Sign-in provider (`/settings#sign-in`)
 

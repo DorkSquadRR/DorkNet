@@ -130,10 +130,11 @@ public sealed class AdminOperationsTests(DorkNetServerFactory factory) : IClassF
         var recorder = Service<OperationsRecorder>();
         var worker = Service<OperationsWorker>();
         var route = $"GET /test/{Guid.NewGuid():N}";
+        var player = (await PlayerAsync()).PlayerId;
         for (var i = 0; i < 9; i++) recorder.Request(route, 200, 40);
         await worker.SaveAsync();
         recorder.Request(route, 404, 40);
-        recorder.Request(route, 500, 3000, 42, "Boom");
+        recorder.Request(route, 500, 3000, player, "Boom");
         await worker.SaveAsync();
 
         await using var scope = factory.Services.CreateAsyncScope();
@@ -145,7 +146,7 @@ public sealed class AdminOperationsTests(DorkNetServerFactory factory) : IClassF
         Assert.Equal((11, 1, 1), (rows.Sum(r => r.Count), rows.Sum(r => r.Failed), rows.Sum(r => r.Refused)));
         Assert.Equal((10, 1), (rows.Sum(r => r.Ms50), rows.Sum(r => r.MsOver)));
         var failure = await db.RequestFailures.SingleAsync(f => f.Route == route);
-        Assert.Equal(("Boom", 42L, 500), (failure.Error, failure.PlayerId, failure.Status));
+        Assert.Equal(("Boom", player, 500), (failure.Error, failure.PlayerId, failure.Status));
     }
 
     [Fact]
@@ -301,6 +302,14 @@ public sealed class AdminOperationsTests(DorkNetServerFactory factory) : IClassF
         await PlayerAccountPurge.PurgeAsync(db, player.PlayerId, PlayerService.SystemAccountId);
         Assert.False(await db.PlayerNotes.AnyAsync(n => n.PlayerId == player.PlayerId));
         Assert.False(await db.PlayerActivity.AnyAsync(a => a.PlayerId == player.PlayerId));
+
+        // Entries that were still waiting when the account went don't bring it back.
+        await db.Players.Where(p => p.Id == player.PlayerId).ExecuteDeleteAsync();
+        Service<OperationsRecorder>().Purchased(player.PlayerId, 2, 10, "late");
+        Service<OperationsRecorder>().Request("GET /late", 500, 1, player.PlayerId, "late");
+        await Service<OperationsWorker>().SaveAsync();
+        Assert.False(await db.PlayerActivity.AnyAsync(a => a.PlayerId == player.PlayerId));
+        Assert.Null((await db.RequestFailures.SingleAsync(f => f.Route == "GET /late")).PlayerId);
     }
 
     // ── Reports, bans, activity, search ──────────────────────────────────────
@@ -331,6 +340,13 @@ public sealed class AdminOperationsTests(DorkNetServerFactory factory) : IClassF
         Assert.Equal(target.PlayerId, row.GetProperty("Player").GetProperty("Id").GetInt64());
         Assert.False(string.IsNullOrEmpty(row.GetProperty("Reporter").GetProperty("Name").GetString()));
         Assert.False(string.IsNullOrEmpty(row.GetProperty("RoomName").GetString()));
+
+        // One reported thing at a time: the player's room is not the player.
+        async Task<int> AboutAsync(string about) => (await GetAsync(client, $"reports/queue?about={about}")).GetArrayLength();
+        Assert.Equal(1, await AboutAsync($"player-{target.PlayerId}"));
+        Assert.Equal(0, await AboutAsync($"room-{target.PlayerId}"));
+        using (var unknown = await client.GetAsync($"{Api}/reports/queue?about=nonsense"))
+            Assert.Equal(HttpStatusCode.BadRequest, unknown.StatusCode);
 
         var result = await PostAsync(client, "reports/close", new { Ids = new[] { open, closed }, Note = "Banned for 7 days" });
         Assert.Equal(1, result.GetProperty("Closed").GetInt32());

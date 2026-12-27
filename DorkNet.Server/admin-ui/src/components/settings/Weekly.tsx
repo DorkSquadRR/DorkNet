@@ -1,5 +1,5 @@
 import {
-  CHALLENGE_TYPES, MAX_CHALLENGE_AMOUNT, buildChallengeConfig, parseChallengeConfig,
+  CHALLENGE_TYPES, MAX_CHALLENGE_AMOUNT, buildChallengeConfig, parseChallengeConfig, setChallengeAmount,
   type RewardOption, type RewardOptions, type Weekly, type WeeklyChallenge, type WeeklyReward,
 } from '../../lib/settings';
 import { Plus, Trash } from '../Icons';
@@ -20,8 +20,6 @@ export function WeeklySettings({ value, onChange, options }: EditProps<Weekly> &
       <ol className="space-y-5">
         {value.challenges.map((c, i) => {
           const { type, amount } = parseChallengeConfig(c.config);
-          const setConfig = (patch: { type?: number; amount?: number }) =>
-            update(i, { config: buildChallengeConfig(patch.type ?? type, patch.amount ?? amount) });
           return (
             <li key={i} className="border-b border-ink-800 pb-5">
               <div className="mb-2 flex items-center justify-between">
@@ -34,11 +32,11 @@ export function WeeklySettings({ value, onChange, options }: EditProps<Weekly> &
                 <div className="sm:col-span-2"><Text label="Description" value={c.description} onChange={description => update(i, { description })} /></div>
                 <label className="block">
                   <span className="label mb-1 block">What counts</span>
-                  <select className="input" value={type} onChange={e => setConfig({ type: Number(e.target.value) })}>
+                  <select className="input" value={type} onChange={e => update(i, { config: buildChallengeConfig(Number(e.target.value), amount) })}>
                     {CHALLENGE_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
                   </select>
                 </label>
-                <NumberField label="How many times" min={1} max={MAX_CHALLENGE_AMOUNT} value={amount} onChange={n => setConfig({ amount: n })} />
+                <NumberField label="How many times" min={1} max={MAX_CHALLENGE_AMOUNT} value={amount} onChange={n => update(i, { config: setChallengeAmount(c.config, n) })} />
               </div>
               <Code>{CHALLENGE_TYPES.find(t => t.value === type)?.note}: {c.config}</Code>
             </li>

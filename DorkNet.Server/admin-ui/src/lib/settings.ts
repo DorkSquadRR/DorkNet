@@ -151,9 +151,24 @@ const clampAmount = (value: number) =>
   Number.isFinite(value) ? Math.min(MAX_CHALLENGE_AMOUNT, Math.max(1, Math.trunc(value))) : 1;
 
 export function buildChallengeConfig(type: number, amount: number): string {
-  const child = { ct: KNOWN_TYPES.has(type) ? type : 0 };
+  return withAmount({ ct: KNOWN_TYPES.has(type) ? type : 0 }, amount);
+}
+
+function withAmount(child: object, amount: number): string {
   const target = clampAmount(amount);
   return JSON.stringify(target <= 1 ? child : { ct: 1, ctc: [child], t: target, cc: 0 });
+}
+
+// Only the count changes: which event, room or enemy it asks for stays.
+export function setChallengeAmount(config: string, amount: number): string {
+  try {
+    const root = JSON.parse(config) as { ct?: unknown; ctc?: unknown[] } | null;
+    if (root && typeof root === 'object') {
+      const child = root.ct === 1 && Array.isArray(root.ctc) ? root.ctc[0] : root;
+      if (child && typeof child === 'object') return withAmount(child, amount);
+    }
+  } catch { /* not a config the game could read either; start over */ }
+  return buildChallengeConfig(0, amount);
 }
 
 export function parseChallengeConfig(config: string): { type: number; amount: number } {

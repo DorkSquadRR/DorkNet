@@ -21,7 +21,7 @@ export function Reports() {
   const [params, setParams] = useSearchParams();
   const state = params.get('state') === 'closed' ? 'closed' : 'open';
   const about = params.get('about');
-  const { data, error, refresh } = useLive<QueuedReport[]>(`/reports/queue?state=${state}&take=${TAKE}`, 15_000);
+  const { data, error, refresh } = useLive<QueuedReport[]>(`/reports/queue?state=${state}&take=${TAKE}${about ? `&about=${encodeURIComponent(about)}` : ''}`, 15_000);
   useChanges(refresh);
   const [closing, setClosing] = useState<{ ids: number[]; about: string } | null>(null);
   const all = groupReports(data ?? []);

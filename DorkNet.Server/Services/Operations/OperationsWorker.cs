@@ -78,8 +78,14 @@ public sealed class OperationsWorker(
                     if (row.Id == 0) db.RequestMetrics.Add(row);
                     else db.RequestMetrics.Update(row);
                 }
+                // An account deleted while its entries waited here stays deleted.
+                var ids = batch.Activity.Select(a => a.PlayerId)
+                    .Concat(batch.Failures.Select(f => f.PlayerId ?? 0)).Where(id => id > 0).Distinct().ToList();
+                var existing = (await db.Players.Where(p => ids.Contains(p.Id)).Select(p => p.Id).ToListAsync(ct)).ToHashSet();
+                foreach (var failure in batch.Failures)
+                    if (failure.PlayerId is long id && !existing.Contains(id)) failure.PlayerId = null;
                 db.RequestFailures.AddRange(batch.Failures);
-                await AddActivityAsync(db, batch.Activity, ct);
+                await AddActivityAsync(db, [.. batch.Activity.Where(a => existing.Contains(a.PlayerId))], ct);
                 await db.SaveChangesAsync(ct);
             }
             catch

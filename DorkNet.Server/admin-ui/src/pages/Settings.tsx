@@ -28,46 +28,63 @@ interface Section<T> {
   reset?: () => Promise<void>;
 }
 
-// Edits nobody saved yet outlive a look at another page.
+// Edits nobody saved yet outlive a look at another page. `base` is what they
+// were made on top of.
+interface Edit<T> { draft: T; base: T }
 const kept = new Map<string, unknown>();
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
+// Puts the fields that were edited on top of what the server has now, so
+// saving them doesn't undo what someone else changed meanwhile.
+function onto<T>({ draft, base }: Edit<T>, now: T): Edit<T> | null {
+  const next = { ...now };
+  for (const key of Object.keys(draft as object) as Array<keyof T>)
+    if (!same(draft[key], base[key])) next[key] = draft[key];
+  return same(next, now) ? null : { draft: next, base: now };
+}
+
 function useSection<T>(title: string, path: string, write: (next: T, saved: T) => Promise<T>, reset?: (saved: T) => Promise<T>): Section<T> {
   const [saved, setSaved] = useState<T | null>(null);
-  const [draft, setDraftState] = useState<T | null>(() => (kept.get(path) as T | undefined) ?? null);
+  const [edit, setEditState] = useState<Edit<T> | null>(() => (kept.get(path) as Edit<T> | undefined) ?? null);
   const [error, setError] = useState<string | null>(null);
-  const setDraft = useCallback((next: T | null | ((now: T | null) => T | null)) => {
-    setDraftState(now => {
-      const value = typeof next === 'function' ? (next as (now: T | null) => T | null)(now) : next;
+  const setEdit = useCallback((change: (now: Edit<T> | null) => Edit<T> | null) => {
+    setEditState(now => {
+      const value = change(now);
       if (value === null) kept.delete(path); else kept.set(path, value);
       return value;
     });
   }, [path]);
   const load = useCallback(async () => {
-    try { setSaved(await get<T>(path)); setError(null); }
-    catch (e) { setError((e as Error).message); }
-  }, [path]);
+    try {
+      const now = await get<T>(path);
+      setSaved(now);
+      setEdit(e => e && onto(e, now));
+      setError(null);
+    } catch (e) { setError((e as Error).message); }
+  }, [path, setEdit]);
   useEffect(() => { void load(); }, [load]);
+  const draft = edit?.draft ?? null;
   const changed = draft !== null && saved !== null && !same(draft, saved);
   return {
     title, error, changed, load,
     value: saved === null ? null : draft ?? saved,
-    set: setDraft,
-    discard: () => setDraft(null),
+    set: next => { if (saved !== null) setEdit(() => ({ draft: next, base: saved })); },
+    discard: () => setEdit(() => null),
     save: async () => {
       if (!changed) return;
       const sent = draft;
       try {
-        setSaved(await write(sent, saved));
+        const now = await write(sent, saved);
+        setSaved(now);
         // Keep what was typed while it was saving.
-        setDraft(now => (now === sent ? null : now));
+        setEdit(e => e && (e.draft === sent ? null : onto({ draft: e.draft, base: sent }, now)));
       } catch (e) {
         // Part of it may have been saved: show what the server has now.
         await load();
         throw e;
       }
     },
-    reset: reset && (async () => { if (saved) { setSaved(await reset(saved)); setDraft(null); } }),
+    reset: reset && (async () => { if (saved) { setSaved(await reset(saved)); setEdit(() => null); } }),
   };
 }
 
@@ -160,7 +177,7 @@ export function Settings() {
     <div>
       <PageHeader title="Settings" />
       <div className="grid items-start gap-5 xl:grid-cols-[180px_minmax(0,1fr)]">
-        <nav aria-label="Settings sections" className="hidden xl:sticky xl:top-4 xl:block">
+        <nav aria-label="Settings sections" className="hidden xl:sticky xl:top-[72px] xl:block">
           <ul>
             {sections.map(({ id, s }) => (
               <li key={id}><a href={`#${id}`} className="flex items-center justify-between rounded-md px-2.5 py-1.5 hover:bg-ink-850" onClick={e => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ block: 'start' }); }}>{s.title}{s.changed && <span className="size-2 rounded-full bg-brand-500"><span className="sr-only">changed</span></span>}</a></li>
@@ -171,7 +188,7 @@ export function Settings() {
           {sections.map(({ id, s, blurb, body }, i) => {
             const at = (s.value as { updatedAt?: string } | null)?.updatedAt;
             return (
-              <section key={id} id={id} aria-label={s.title} className="card scroll-mt-4 px-4 py-3.5 sm:px-[18px]">
+              <section key={id} id={id} aria-label={s.title} className="card scroll-mt-[72px] px-4 py-3.5 sm:px-[18px]">
                 <div className="mb-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
                   <div className="min-w-0">
                     <h2>{s.title}</h2>
