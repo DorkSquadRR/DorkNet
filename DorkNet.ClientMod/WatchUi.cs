@@ -36,6 +36,7 @@ internal sealed class WatchUi : Plex.Bindings
     private readonly Dictionary<string, object> _shelves = new();
     private object? _workbench;
 
+    private readonly MethodInfo _translateFrom; // the game's own addition to TextMeshPro
     private readonly MethodInfo _getName, _dontDestroy, _destroyNow, _instantiate, _load;
     private readonly MethodInfo _componentsIn, _addComponent, _activeSelf, _il2CppType, _typeName;
     private readonly MethodInfo _parent, _setParent, _child, _childCount, _setIndex, _index;
@@ -55,7 +56,7 @@ internal sealed class WatchUi : Plex.Bindings
     private readonly MethodInfo _showPicture, _setTexture, _setGraphicColor, _newSprite, _setSprite, _toObject, _loadPixels, _upload;
     private readonly ConstructorInfo _newObject, _newVector2, _newRect, _newPadding, _newClick;
     private readonly FieldInfo _x2, _y2;
-    private readonly Type _rectType, _textType, _labelType, _buttonType, _toggleType, _fieldType, _behaviourType, _sliderType, _gameSliderType;
+    private readonly Type _rectType, _textType, _screenTextType, _labelType, _buttonType, _toggleType, _fieldType, _behaviourType, _sliderType, _gameSliderType;
     private readonly Type _elementType, _rowType, _columnType, _groupType, _fitterType, _scrollType, _pictureType, _imageType, _gameObjectType;
 
     // The watch's pages. A page's address (Uri) is a chain of Routes plus
@@ -114,6 +115,8 @@ internal sealed class WatchUi : Plex.Bindings
         _textType = T("TMPro.TMP_Text");
         _setText = M(_textType, "set_text", "String");
         _getText = M(_textType, "get_text");
+        _screenTextType = T("TMPro.TextMeshProUGUI");
+        _translateFrom = M(_screenTextType, "set_LocalizedStringReference", "LocalizedString");
         _rightToLeft = M(_textType, "set_isRightToLeftText", "Boolean");
         _newFont = C(T("UnityEngine.Font"), "String");
         _newFontAsset = M(T("TMPro.TMP_FontAsset"), "CreateFontAsset", "Font");
@@ -419,6 +422,9 @@ internal sealed class WatchUi : Plex.Bindings
                 || type == "LocalizationGroup" || without.Contains(type))
                 _destroyNow.Invoke(null, new[] { script });
         }
+        // A text with a place in the game's translations gets that one again
+        // each time it shows, whatever we set.
+        foreach (var text in PartsBelow(made, _screenTextType)) _translateFrom.Invoke(text, new object?[] { null });
         _setParent.Invoke(made, new[] { parent, false });
         return made;
     }
