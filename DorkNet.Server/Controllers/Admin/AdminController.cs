@@ -2860,7 +2860,7 @@ public class AdminController(
     public async Task<ActionResult> GrantCurrency(long id, [FromBody] CurrencyRequest body)
     {
         var newBalance = await level.GrantCurrencyAsync(
-            id, body.CurrencyType, body.Amount, body.Reason ?? "admin_grant");
+            id, body.CurrencyType, body.Amount, body.Reason ?? "admin_grant", isPurchase: false);
         await LogAsync("grant_currency", "player", id,
             $"type={body.CurrencyType} amount={body.Amount}");
         await db.SaveChangesAsync();
@@ -3400,6 +3400,23 @@ public class AdminController(
             });
         }
 
+        // When the player who has been here longest came in. Not the first join
+        // on record: public instance ids are used again after a room empties.
+        var instanceIds = grouped.Keys.ToList();
+        var joins = await db.PlayerActivity
+            .Where(a => a.Kind == PlayerActivityEntity.Room
+                && instanceIds.Contains(a.InstanceId) && onlineIds.Contains(a.PlayerId))
+            .GroupBy(a => new { a.InstanceId, a.PlayerId })
+            .Select(g => new { g.Key.InstanceId, g.Key.PlayerId, At = g.Max(a => a.At) })
+            .ToListAsync();
+        foreach (var (instanceId, group) in grouped)
+        {
+            var here = group.Participants.Select(p => p.Id).ToHashSet();
+            var first = joins.Where(j => j.InstanceId == instanceId && here.Contains(j.PlayerId))
+                .Min(j => (DateTime?)j.At);
+            if (first is DateTime at) group.Since = DateTime.SpecifyKind(at, DateTimeKind.Utc);
+        }
+
         return Ok(grouped.Values
             .OrderByDescending(g => g.Participants.Count)
             .ThenBy(g => g.RoomName));
@@ -3419,6 +3436,9 @@ public class AdminController(
         public string Location { get; set; } = "";
         public int MaxCapacity { get; set; }
         public bool IsPrivate { get; set; }
+        /// <summary>When the player here longest came in; null until that
+        /// join has been saved.</summary>
+        public DateTime? Since { get; set; }
         public List<InstanceParticipant> Participants { get; set; } = new();
     }
 

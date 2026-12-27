@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using DorkNet.Server.Data;
 using DorkNet.Server.Services;
+using DorkNet.Server.Services.Operations;
 using System.Security.Claims;
 using System.Text.Json;
 
@@ -44,6 +45,7 @@ public class NotifyHub(
     PlayerPresenceService playerRooms,
     NotificationService notifications,
     PresenceBroadcastService presenceFanout,
+    OperationsRecorder operations,
     ILogger<NotifyHub> logger) : Hub
 {
     /// <summary>SignalR group name for a given player id. Use this
@@ -94,6 +96,7 @@ public class NotifyHub(
 
             await Groups.AddToGroupAsync(Context.ConnectionId, GroupForPlayer(id));
             var cameOnline = await presence.AddConnectionAsync(id, Context.ConnectionId);
+            if (cameOnline) operations.WentOnline(id);
             logger.LogInformation(
                 "[hub] connected player={PlayerId} conn={ConnectionId} group={Group} cameOnline={CameOnline}",
                 id, Context.ConnectionId, GroupForPlayer(id), cameOnline);
@@ -129,6 +132,7 @@ public class NotifyHub(
             await Groups.RemoveFromGroupAsync(Context.ConnectionId, GroupForPlayer(id));
             if (wentOffline)
             {
+                operations.WentOffline(id);
                 // The socket can drop under a live session (the server or a
                 // proxy closes it; the client logs "RecNet HubConnection error:
                 // ... TCP Stream closed unexpectedly by the remote server" and
