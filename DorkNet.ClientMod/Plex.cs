@@ -338,7 +338,7 @@ internal static class Plex
         public readonly MethodInfo Time;
         public readonly MethodInfo ActiveInScene, Destroy, SetName, ComponentGameObject, ComponentTransform, GameObjectTransform;
         public readonly MethodInfo GetComponent, SetActive, GetLayer, SetLayer;
-        public readonly MethodInfo LoadImage, ReadSetting, WriteSetting, SaveSettings;
+        public readonly MethodInfo LoadImage, ReadSetting, WriteSetting, ReadTextSetting, WriteTextSetting, SaveSettings;
         public readonly MethodInfo FrameRate, FrameCount, Frame;
         public readonly ConstructorInfo NewColor, NewTexture;
         private readonly MethodInfo _objectEquals, _position;
@@ -389,6 +389,8 @@ internal static class Plex
             var settings = T("UnityEngine.PlayerPrefs");
             ReadSetting = M(settings, "GetFloat", "String", "Single");
             WriteSetting = M(settings, "SetFloat", "String", "Single");
+            ReadTextSetting = M(settings, "GetString", "String", "String");
+            WriteTextSetting = M(settings, "SetString", "String", "String");
             SaveSettings = M(settings, "Save");
 
             var unityObject = T("UnityEngine.Object");
