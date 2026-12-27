@@ -316,7 +316,6 @@ public sealed class PlexService : IDisposable
     public void Dispose()
     {
         _cache.Dispose();
-        _adding.Dispose();
     }
 
     private Task<PlexPage> GetPageAsync(string path, int offset, int count, CancellationToken ct) =>
