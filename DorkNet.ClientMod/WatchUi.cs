@@ -41,6 +41,7 @@ internal sealed class WatchUi : Plex.Bindings
     private readonly MethodInfo _parent, _setParent, _child, _childCount, _setIndex, _index;
     private readonly MethodInfo _anchorMin, _anchorMax, _pivot, _anchored, _getAnchored, _sizeDelta, _rect, _rectWidth, _rectHeight;
     private readonly MethodInfo _newFontAsset, _spareFonts, _rightToLeft;
+    private readonly MethodInfo _fontFace, _setFontFace, _facePoints, _ascent, _setAscent, _descent, _setDescent, _lineHeight, _setLineHeight;
     private readonly ConstructorInfo _newFont;
     private readonly MethodInfo _setText, _getText, _wrap, _overflow, _labelSize, _toggleSize;
     private readonly MethodInfo _slideTo, _slidTo, _held, _wholeSteps, _slideFrom, _slideUpTo;
@@ -116,6 +117,13 @@ internal sealed class WatchUi : Plex.Bindings
         _rightToLeft = M(_textType, "set_isRightToLeftText", "Boolean");
         _newFont = C(T("UnityEngine.Font"), "String");
         _newFontAsset = M(T("TMPro.TMP_FontAsset"), "CreateFontAsset", "Font");
+        _fontFace = M(T("TMPro.TMP_FontAsset"), "get_faceInfo");
+        _setFontFace = M(T("TMPro.TMP_FontAsset"), "set_faceInfo", "FaceInfo");
+        var face = ReturnType(_fontFace);
+        _facePoints = M(face, "get_pointSize");
+        (_ascent, _setAscent) = (M(face, "get_ascentLine"), M(face, "set_ascentLine", "Single"));
+        (_descent, _setDescent) = (M(face, "get_descentLine"), M(face, "set_descentLine", "Single"));
+        (_lineHeight, _setLineHeight) = (M(face, "get_lineHeight"), M(face, "set_lineHeight", "Single"));
         _spareFonts = M(T("TMPro.TMP_Settings"), "get_fallbackFontAssets");
         _wrap = M(_textType, "set_enableWordWrapping", "Boolean");
         _overflow = M(_textType, "set_overflowMode", "TextOverflowModes");
@@ -486,10 +494,27 @@ internal sealed class WatchUi : Plex.Bindings
             {
                 var fallbacks = _spareFonts.Invoke(null, null)!;
                 var font = _newFontAsset.Invoke(null, new[] { _newFont.Invoke(new object[] { path }) })!;
+                NoTaller(font);
                 Game.Method(fallbacks, "Add")!.Invoke(fallbacks, new[] { font });
             }
             catch (Exception ex) { Mod.Log.Warning($"[watch] can't use {file}: {(ex.InnerException ?? ex).Message}"); }
         }
+    }
+
+    /// <summary>Makes a font's lines no higher than those of the game's own,
+    /// Roboto. Where a text ends in "…" when it doesn't fit, one that is too
+    /// high for its box isn't drawn at all, and the game's boxes just fit
+    /// Roboto: a card's title has 40 units for 37.5, and Segoe UI takes 42.6.
+    /// This only counts for the layout; the letters stay as they are.</summary>
+    private void NoTaller(object font)
+    {
+        const float ascent = 1900 / 2048f, descent = -500 / 2048f;
+        var face = _fontFace.Invoke(font, null)!; // a copy, so it has to go back
+        var size = Convert.ToSingle(_facePoints.Invoke(face, null));
+        _setAscent.Invoke(face, new object[] { Math.Min((float)_ascent.Invoke(face, null)!, ascent * size) });
+        _setDescent.Invoke(face, new object[] { Math.Max((float)_descent.Invoke(face, null)!, descent * size) });
+        _setLineHeight.Invoke(face, new object[] { Math.Min((float)_lineHeight.Invoke(face, null)!, (ascent - descent) * size) });
+        _setFontFace.Invoke(font, new[] { face });
     }
 
     /// <summary>The game draws a text in one direction only: right to left if
