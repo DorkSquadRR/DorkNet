@@ -17,8 +17,13 @@ on 2026-07-07. Diagnosed while fixing "Failed to save room" /
    payload is the scene blob. Response:
    `{"filename": "<blob>.dat"}` (e.g. `dorm_p<id>_v<N>.dat`).
    The upload response DTO is `{Filename, Hash, OwnershipProof}` — the
-   client accepts both `Filename`/`filename` casings; `Hash` and
-   `OwnershipProof` may be null.
+   client accepts both `Filename`/`filename` casings. DorkNet returns the
+   content's SHA-256 and a signature; the client carries them into the
+   commit and checks neither.
+
+   **The upload changes nothing in the room.** It does not say which
+   sub-room it is for, so it only stores the bytes. The commit makes them
+   live.
 3. **Commit** — `POST https://rooms.<apex>/rooms/{roomId}/subrooms/{subRoomId}/data`
    with JSON:
 
@@ -26,12 +31,27 @@ on 2026-07-07. Diagnosed while fixing "Failed to save room" /
    {
      "UnityAssetId": null,
      "RoomData":    { "Filename": "roommeta_….bin", "Hash": null, "OwnershipProof": null },
-     "SubRoomData": { "Filename": "dorm_p…_vN.dat", "Hash": null, "OwnershipProof": null }
+     "SubRoomData": { "Filename": "dorm_p…_vN.dat", "Hash": null, "OwnershipProof": null },
+     "InventionUsage": "<base64 protobuf>",
+     "PersistenceVersion": 16,
+     "Description": "what the player typed",
+     "AutoPublish": true
    }
    ```
 
-   `SubRoomData.Filename` is the scene save and must become the room's
-   `CurrentDataBlobName` (and the dorm-state row for dorms).
+   (`BLLGDPHLDBJ`, formatter `EKMLNNNABAD`.) `UnityAssetId` is **text**, the
+   Studio scene the save was made on; it is kept with the save so the room
+   still loads that scene. `Description` shows in the save list.
+   `InventionUsage` maps invention ids to the number of copies in the save;
+   an invention's use count goes up the first time someone other than its
+   creator saves it into a room (`InventionUsageService`). The client always
+   sends `AutoPublish: true`.
+
+   `SubRoomData.Filename` is the scene save and becomes that sub-room's
+   data (or the dorm-state row for dorms). The room's own
+   `CurrentDataBlobName` moves only when the **entry** sub-room is saved:
+   it is what the entrance and any never-saved sub-room load, so saving a
+   second sub-room must not replace it.
    `RoomData.Filename` is the FileType=6 metadata blob.
 
    **Response contract** (deserializer `NEOPBOMGIOG`, mapper
@@ -125,6 +145,21 @@ must return `{"Results":[…],"TotalResults":N}` —
 larger flows, the bare-array bug surfaced as "Failed to copy room:
 Exception of type '…' was thrown" (clone) and a dead private-instance
 button — not as a saves error.
+
+The current save comes first, then the older ones, newest first. Each has
+its own `SubRoomDataSaveId`.
+
+### Restoring a save
+
+`POST rooms/{id}/subrooms/{sub}/publish_save` sends `subRoomDataSaveId` and
+nothing else (`NLDBPDCNNCF.txt:10631`), so the ids in the list must be real
+and distinct. The server refuses an id that is not a save of that sub-room,
+and callers who may not save the room. The answer is the usual
+`{success, value, error}` envelope with the full room. Saves made before
+commits were recorded per sub-room can only be placed when the room has a
+single sub-room, so they are not listed in rooms with several.
+
+Tests: `RoomSaveHistoryTests.cs`.
 
 ### Private rooms: one instance per sub-room
 

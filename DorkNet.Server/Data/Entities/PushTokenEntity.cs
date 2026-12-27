@@ -21,6 +21,17 @@ public class PushTokenEntity
     [MaxLength(256)]
     public string Token { get; set; } = string.Empty;
 
+    /// <summary>Bundle the token was issued to; a push provider needs it as
+    /// the topic.</summary>
+    [MaxLength(128)]
+    public string AppBundleId { get; set; } = string.Empty;
+
+    /// <summary>The device's offset from UTC, for quiet hours.</summary>
+    public int UtcOffsetMinutes { get; set; }
+
+    [MaxLength(16)]
+    public string RegionCode { get; set; } = string.Empty;
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

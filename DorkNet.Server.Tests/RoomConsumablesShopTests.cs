@@ -175,11 +175,13 @@ public sealed class RoomConsumablesShopTests : IClassFixture<DorkNetServerFactor
         // ── Delete: buyer refused, owner succeeds, catalog empties ───────
         using var buyerDelete = await buyerClient.DeleteAsync(
             $"/api/roomconsumables/v1/roomConsumable/{consumableId}");
-        Assert.Equal("7", await buyerDelete.Content.ReadAsStringAsync()); // PlayerDoesntHavePermission
+        using var refusal = System.Text.Json.JsonDocument.Parse(await buyerDelete.Content.ReadAsStringAsync());
+        Assert.Equal(7, refusal.RootElement.GetProperty("Status").GetInt32()); // PlayerDoesntHavePermission
 
         using var ownerDelete = await ownerClient.DeleteAsync(
             $"/api/roomconsumables/v1/roomConsumable/{consumableId}");
-        Assert.Equal("0", await ownerDelete.Content.ReadAsStringAsync());
+        using var deleted = System.Text.Json.JsonDocument.Parse(await ownerDelete.Content.ReadAsStringAsync());
+        Assert.Equal(0, deleted.RootElement.GetProperty("Status").GetInt32());
 
         var emptied = await GetJsonAsync(buyerClient, $"/api/roomconsumables/v1/roomConsumable/room/{roomId}");
         Assert.Equal(0, emptied.GetArrayLength());

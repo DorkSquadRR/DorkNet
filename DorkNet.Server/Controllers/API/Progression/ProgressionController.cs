@@ -230,14 +230,35 @@ public class ProgressionController(
         row.IsCompleted = true;
         row.ClearedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-        var rewarded = await GrantRewardOnceAsync(
-            pid,
-            $"checklist:{id}",
-            xp: 25,
-            tokens: 25,
-            reason: $"checklist:{id}");
-        var balance = await level.GetBalanceAsync(pid, RecCenterTokens);
-        return Ok(BalanceUpdateResponse(balance, RecCenterTokens, rewarded ? 25 : 0, 303));
+
+        // The client opens what comes back as a gift box (reader FKANCKLCCDI)
+        // and api/avatar/v2/gifts/consume pays out what is in it.
+        var paidKey = $"reward:checklist:{id}";
+        if (await db.ObjectiveProgress.AnyAsync(o => o.PlayerId == pid && o.Key == paidKey))
+            return NoContent();
+        db.ObjectiveProgress.Add(new ObjectiveProgressEntity
+        {
+            PlayerId = pid,
+            Key = paidKey,
+            IsCompleted = true,
+            ClearedAt = DateTime.UtcNow,
+        });
+        var gift = new GiftPackageEntity
+        {
+            RecipientPlayerId = pid,
+            CurrencyType = RecCenterTokens,
+            Currency = 25,
+            Xp = 25,
+            Message = "Checklist reward",
+            Platform = -1,
+            PackageVariant = "Standard",
+            PackageMaterial = string.Empty,
+            IsValid = true,
+            SupportsCurrentPlatform = true,
+        };
+        db.GiftPackages.Add(gift);
+        await db.SaveChangesAsync();
+        return Ok(global::DorkNet.Server.Controllers.API.Avatar.V2.AvatarGiftsController.ToWire(gift));
     }
 
     // ── Objectives bulk-complete (real persistence) ──────────────────────
@@ -565,6 +586,7 @@ public class ProgressionController(
         Balance = balance,
         CurrencyType = currencyType,
         BalanceType = 0,
+        Platform = 0,
         BalanceUpdates = new[]
         {
             new

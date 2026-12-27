@@ -15,7 +15,7 @@ namespace DorkNet.Server.Controllers.API.Keepsakes;
 [ApiController]
 [Route("api/keepsakes")]
 [Authorize]
-public class KeepsakesController(DorkNetDbContext db, DomainConfig domain) : ControllerBase
+public class KeepsakesController(DorkNetDbContext db, DomainConfig domain, LevelService level) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -284,9 +284,14 @@ public class KeepsakesController(DorkNetDbContext db, DomainConfig domain) : Con
         });
         await db.SaveChangesAsync();
 
+        // Nothing for your own placements: placing, collecting and deleting the
+        // same keepsake would be free XP forever.
+        var xp = instance.PlayerId == me ? 0 : XpValueFor(categoryConfigId);
+        await level.AwardXpAsync(me, xp, $"keepsake:{keepsakeInstanceId:N}");
+
         return Ok(new
         {
-            TotalXp = XpValueFor(categoryConfigId),
+            TotalXp = xp,
             // SocialBoostXp is the boost slice *of* TotalXp - the client renders
             // TotalXp - SocialBoostXp as the base figure - and globalconfig above advertises
             // SocialXpBoostEnabled=false, so there is no slice and the whole award is base XP.
@@ -319,13 +324,22 @@ public class KeepsakesController(DorkNetDbContext db, DomainConfig domain) : Con
         {
             var roomId = req.RoomId.Value;
             if (!await db.Rooms.AsNoTracking().AnyAsync(r => r.Id == roomId)) return NotFound();
+            if (!await CanEditRoomKeepsakesAsync(roomId, Me)) return Forbid();
+            var category = req.KeepsakeCategory ?? 0;
+            if (CategoryConfigs.All(c => c.Id != category)) return BadRequest(new { Error = "unknown_category" });
+
+            // Both limits are the ones globalconfig and categories hand the client.
+            var placedPrefix = $"room:{roomId.ToString(CultureInfo.InvariantCulture)}:%";
+            var placed = await db.Keepsakes.CountAsync(k =>
+                k.Category == "room" && EF.Functions.Like(k.EventKey, placedPrefix));
+            if (placed >= KeepsakeRoomLimit) return Conflict(new { Error = "room_keepsake_limit" });
 
             var instanceId = Guid.NewGuid();
             db.Keepsakes.Add(new KeepsakeEntity
             {
                 PlayerId = Me,
                 Category = "room",
-                EventKey = BuildRoomInstanceKey(roomId, req.SubRoomId, req.KeepsakeCategory ?? 0, instanceId),
+                EventKey = BuildRoomInstanceKey(roomId, req.SubRoomId, category, instanceId),
                 EarnedAt = DateTime.UtcNow,
             });
             await db.SaveChangesAsync();
@@ -334,8 +348,13 @@ public class KeepsakesController(DorkNetDbContext db, DomainConfig domain) : Con
 
         var key = Trim(req.EventKey, 128);
         if (key.Length == 0) key = $"manual:{Guid.NewGuid():N}";
-        var category = Trim(req.Category, 64);
-        if (category.Length == 0) category = "event";
+        var bucket = Trim(req.Category, 64);
+        if (bucket.Length == 0) bucket = "event";
+        // Placements and pickups are rows in this table too, and they carry
+        // permissions and XP; only the path above may write them.
+        if (bucket == CollectionCategory || key.StartsWith("collect:", StringComparison.OrdinalIgnoreCase)
+            || TryParseInstanceKey(key, out _, out _, out _, out _))
+            return BadRequest(new { Error = "reserved_key" });
 
         var existing = await db.Keepsakes.FirstOrDefaultAsync(k =>
             k.PlayerId == Me && k.EventKey == key);
@@ -349,7 +368,7 @@ public class KeepsakesController(DorkNetDbContext db, DomainConfig domain) : Con
             db.Keepsakes.Add(existing);
         }
 
-        existing.Category = category;
+        existing.Category = bucket;
         existing.Title = Trim(req.Title, 128);
         existing.Description = Trim(req.Description, 1024);
         existing.ImageName = Trim(req.ImageName, 256);
@@ -605,7 +624,11 @@ public class KeepsakesController(DorkNetDbContext db, DomainConfig domain) : Con
     private async Task<bool> CanModifyInstanceAsync(KeepsakeEntity instance, long roomId, long playerId)
     {
         if (instance.PlayerId == playerId) return true;
+        return await CanEditRoomKeepsakesAsync(roomId, playerId);
+    }
 
+    private async Task<bool> CanEditRoomKeepsakesAsync(long roomId, long playerId)
+    {
         if (roomId > 0)
         {
             var creatorId = await db.Rooms.AsNoTracking()

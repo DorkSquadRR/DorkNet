@@ -337,6 +337,7 @@ public class NotificationService(
             // actual:'20230317'" — which aborts the presence/room update
             // (e.g. surfaced as "failed to create a new room").
             ["appVersion"]       = "20230317",
+            ["clientJoinData"]   = online ? room?.ClientJoinData : null,
         };
 
         var envelope = new System.Text.Json.Nodes.JsonObject

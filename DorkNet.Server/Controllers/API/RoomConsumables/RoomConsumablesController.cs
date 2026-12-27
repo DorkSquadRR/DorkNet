@@ -219,8 +219,8 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level) 
     }
 
     /// <summary>DELETE <c>api/roomconsumables/v1/roomConsumable/{id}</c> —
-    /// soft-delete. The client deserialises the response body as a bare
-    /// RoomConsumableStatus int.</summary>
+    /// soft-delete. Answers <c>{Status, Consumable}</c> like create and edit
+    /// (GFKDAADENEE; LPNHMEFDAAG.txt:517).</summary>
     [HttpDelete("api/roomconsumables/v1/roomConsumable/{publicId:guid}")]
     [HttpPost("api/roomconsumables/v1/roomConsumable/{publicId:guid}")]
     [Authorize]
@@ -228,15 +228,15 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level) 
     {
         var me = this.RequireCurrentPlayerId();
         var item = await FindAsync(publicId);
-        if (item is null) return StatusBody(Status.RoomConsumableNotFound);
+        if (item is null) return Ok(EditResponse(Status.RoomConsumableNotFound));
         var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == item.RoomId);
         if (room is null || !await CanManageRoomAsync(room, me))
-            return StatusBody(Status.PlayerDoesntHavePermission);
+            return Ok(EditResponse(Status.PlayerDoesntHavePermission));
 
         item.IsDeleted = true;
         item.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-        return StatusBody(Status.Success);
+        return Ok(EditResponse(Status.Success, item));
     }
 
     /// <summary>PUT <c>api/roomconsumables/v1/roomconsumable/{id}/purchase/tokens</c>

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Primitives;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -36,6 +37,7 @@ public class RoomsController(
     NotificationService notifications,
     ServerSettingsService serverSettings,
     SystemNotificationService systemNotifications,
+    InventionUsageService inventionUsage,
     ILogger<RoomsController> logger) : ControllerBase
 {
     private long? CurrentPlayerId => ControllerBaseExtensions.CurrentPlayerId(this);
@@ -627,7 +629,11 @@ public class RoomsController(
             ?? sceneRows.FirstOrDefault(s => s.StudioSubRoomDataSaveId == saveId);
         if (scene is null) return NotFound(new { error = "subroom_not_found", roomId, subRoomId });
 
-        return Ok(BuildStudioSaveWire(room, scene, subRoomId, saveId, unityAssetTarget, unityAssetVersion));
+        // An older save answers with its own data, not the sub-room's current data.
+        var save = scene.StudioSubRoomDataSaveId == saveId
+            ? null
+            : await (await SavesOfAsync(roomId, subRoomId)).AsNoTracking().FirstOrDefaultAsync(b => b.Id == saveId);
+        return Ok(BuildStudioSaveWire(room, scene, subRoomId, saveId, unityAssetTarget, unityAssetVersion, save));
     }
 
     /// <summary>GET <c>rooms/{roomId}/subrooms</c> — the subroom list the
@@ -703,8 +709,8 @@ public class RoomsController(
         if (scene is null && subRoomId != 0)
             return NotFound(new { error = "subroom_not_found", roomId, subRoomId });
 
-        var saveId = scene?.StudioSubRoomDataSaveId ?? 0L;
-        return Ok(BuildStudioSaveWire(room, scene, subRoomId, saveId, unityAssetTarget, unityAssetVersion));
+        var (saveId, save) = await CurrentSaveAsync(room, scene);
+        return Ok(BuildStudioSaveWire(room, scene, subRoomId, saveId, unityAssetTarget, unityAssetVersion, save));
     }
 
     /// <summary>GET <c>rooms/{roomId}/subrooms/{subRoomId}/saves</c> — the
@@ -746,54 +752,22 @@ public class RoomsController(
         if (scene is null && subRoomId != 0)
             return NotFound(new { error = "subroom_not_found", roomId, subRoomId });
 
-        var currentSaveId = scene?.StudioSubRoomDataSaveId ?? 0L;
-        var saves = new List<object>
-        {
-            BuildStudioSaveWire(room, scene, subRoomId, currentSaveId, null, null),
-        };
-
-        // Historical blobs for this subroom (the same rows the datahistory
-        // endpoint surfaces), surfaced as prior saves so the Studio editor's
-        // version picker has the full set. Distinct by blob name, current
-        // save excluded (already first in the list).
-        var history = await db.RoomDataBlobs
-            .Where(b => b.RoomId == roomId && b.SubRoomId == subRoomId)
-            .OrderByDescending(b => b.UploadedAt)
-            .Take(50)
+        // Current save first, then the older ones, newest first. Each has its
+        // own id: "restore" sends nothing else back (publish_save).
+        var (currentId, current) = await CurrentSaveAsync(room, scene);
+        var currentName = current?.BlobName ?? string.Empty;
+        var older = (await SavesOfAsync(roomId, subRoomId)).AsNoTracking().Where(b => b.BlobName != currentName);
+        var total = 1 + await older.CountAsync();
+        skip = Math.Max(0, skip);
+        take = Math.Clamp(take, 1, 100);
+        var page = new List<object>();
+        if (skip == 0)
+            page.Add(BuildStudioSaveWire(room, scene, subRoomId, currentId, null, null, current));
+        var rows = await older
+            .OrderByDescending(b => b.UploadedAt).ThenByDescending(b => b.Id)
+            .Skip(Math.Max(0, skip - 1)).Take(take - page.Count)
             .ToListAsync();
-        foreach (var h in history)
-        {
-            if (!string.IsNullOrWhiteSpace(scene?.DataBlobName) &&
-                string.Equals(h.BlobName, scene!.DataBlobName, StringComparison.OrdinalIgnoreCase))
-                continue;
-            saves.Add(new
-            {
-                SubRoomDataSaveId = currentSaveId,
-                SubRoomId = RoomSceneIds.ToWire(subRoomId),
-                UnityAssetId = scene?.StudioUnityAssetId ?? string.Empty,
-                SubRoomUnityAssetId = scene?.StudioUnityAssetId ?? string.Empty,
-                ReferencedUnityAssetIds = Array.Empty<string>(),
-                DataBlob = h.BlobName,
-                DataBlobName = h.BlobName,
-                PersistenceVersion = 41,
-                OMVersion = 0,
-                SavedByAccountId = h.UploadedByPlayerId,
-                SavedOnPlatform = 7,
-                SavedOnDeviceClass = 2,
-                // Match BuildStudioSaveWire's key set — the strict readers
-                // key on CreatedAt/CreatedByAccountId (SavedAt was our own
-                // invention and no reader consumes it).
-                CreatedAt = (h.UploadedAt == default ? DateTime.UtcNow : h.UploadedAt)
-                    .ToString("yyyy-MM-ddTHH:mm:ssZ"),
-                CreatedByAccountId = h.UploadedByPlayerId,
-            });
-        }
-
-        var total = saves.Count;
-        var page = saves
-            .Skip(Math.Max(0, skip))
-            .Take(take > 0 ? take : 50)
-            .ToList();
+        page.AddRange(rows.Select(b => BuildStudioSaveWire(room, scene, subRoomId, b.Id, null, null, b)));
         return Ok(new
         {
             Results = page,
@@ -850,22 +824,26 @@ public class RoomsController(
         long subRoomId,
         long saveId,
         int? unityAssetTarget,
-        int? unityAssetVersion)
+        int? unityAssetVersion,
+        RoomDataBlobEntity? save = null)
     {
         var bundles = StudioBundlesForScene(scene, saveId);
 
-        if (bundles.Count == 0 && scene is not null)
+        if (bundles.Count == 0 && !string.IsNullOrWhiteSpace(scene?.StudioUnityAssetId))
         {
             logger.LogWarning(
                 "[rooms-studio-save] no asset bundles room={RoomId} subRoom={SubRoomId} save={SaveId} scene={Scene} csvLen={CsvLen}",
                 room.Id, subRoomId, saveId, scene.Name, scene.StudioAssetBundleNamesCsv?.Length ?? 0);
         }
 
-        var unityAssetId = scene?.StudioUnityAssetId ?? string.Empty;
+        var unityAssetId = !string.IsNullOrWhiteSpace(save?.UnityAssetId)
+            ? save.UnityAssetId
+            : scene?.StudioUnityAssetId ?? string.Empty;
         var bakedAssets = BuildStudioBakedAssets(room, scene, saveId, unityAssetTarget, unityAssetVersion);
         var primary = bakedAssets.FirstOrDefault();
         var unityAsset = BuildStudioUnityAsset(room, scene, bakedAssets);
-        var dataBlob = !string.IsNullOrWhiteSpace(scene?.DataBlobName)
+        var dataBlob = save is not null ? save.BlobName
+            : !string.IsNullOrWhiteSpace(scene?.DataBlobName)
             ? scene!.DataBlobName
             : CurrentOrSyntheticDataBlobName(room);
 
@@ -874,6 +852,7 @@ public class RoomsController(
             room.Id, subRoomId, saveId, scene?.Name ?? "Home", unityAssetTarget, unityAssetVersion,
             primary?.Filename ?? string.Empty, bundles.Count);
 
+        var savedBy = save?.UploadedByPlayerId is > 0 ? save.UploadedByPlayerId : room.CreatorPlayerId;
         return new
         {
             SubRoomDataSaveId = saveId,
@@ -883,15 +862,17 @@ public class RoomsController(
             ReferencedUnityAssetIds = Array.Empty<string>(),
             DataBlob = dataBlob,
             DataBlobName = dataBlob,
-            PersistenceVersion = 41,
+            DataBlobHash = string.Empty,
+            Description = save?.Description ?? string.Empty,
+            PersistenceVersion = save?.PersistenceVersion ?? StudioPersistenceVersion,
             OMVersion = 0,
-            SavedByAccountId = room.CreatorPlayerId,
+            SavedByAccountId = savedBy,
             SavedOnPlatform = 7,
             SavedOnDeviceClass = 2,
-            CreatedAt = (scene?.DataModifiedAt ?? room.UpdatedAt) is var created && created != default
+            CreatedAt = (save?.UploadedAt ?? scene?.DataModifiedAt ?? room.UpdatedAt) is var created && created != default
                 ? created.ToString("yyyy-MM-ddTHH:mm:ssZ")
                 : DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"),
-            CreatedByAccountId = room.CreatorPlayerId,
+            CreatedByAccountId = savedBy,
             UnityAssetHash = string.Empty,
             UnityAsset = unityAsset,
             UnityAssetFilename = primary?.Filename ?? string.Empty,
@@ -1048,7 +1029,6 @@ public class RoomsController(
                 pid, roomId, body.RoomSceneId, routeRoomId);
             return BadRequest(new { error = "missing_room_data_filename" });
         }
-        var savedAt = DateTime.UtcNow;
 
         // Multi-scene rooms have a RoomScenes row per scene. The 2020
         // client usually sends the scene's OrderIndex, but some flows
@@ -1065,20 +1045,9 @@ public class RoomsController(
         var sceneRow = sceneRowsForRoom.FirstOrDefault(s => s.OrderIndex == (int)body.RoomSceneId)
             ?? (sceneRowsForRoom.Count == 1 ? sceneRowsForRoom[0] : null);
 
-        // Dorms: per-player state, keyed by the calling player so two
-        // people in the same dorm room ID save into separate slots.
         if (room.IsDormRoom)
         {
             if (room.CreatorPlayerId != pid) return Forbid();
-
-            var dormState = await db.DormStates.FirstOrDefaultAsync(d => d.PlayerId == pid);
-            if (dormState is null)
-            {
-                dormState = new DormStateEntity { PlayerId = pid };
-                db.DormStates.Add(dormState);
-            }
-            dormState.CurrentDataBlobName = newBlob;
-            dormState.UpdatedAt = savedAt;
         }
         else
         {
@@ -1092,18 +1061,144 @@ public class RoomsController(
             if (!canSave) return Forbid();
         }
 
+        var savedSceneId = sceneRow?.OrderIndex ?? body.RoomSceneId;
+        var save = await RecordSaveAsync(room, sceneRow, savedSceneId, newBlob, pid, body);
+        var savedAt = DateTime.UtcNow;
+        var pushRoom = await ActivateSaveAsync(room, sceneRowsForRoom, sceneRow, savedSceneId, newBlob, pid, savedAt, current);
+
+        var savedScene = new
+        {
+            RoomSceneId = savedSceneId,
+            RoomId = roomId,
+            RoomSceneLocationId = sceneRow?.RoomSceneLocationId ?? room.LocationReplicationId,
+            Name = sceneRow?.Name ?? "Home",
+            IsSandbox = sceneRow?.IsSandbox ?? false,
+            DataBlobName = newBlob,
+            MaxPlayers = sceneRow?.MaxPlayers ?? 8,
+            CanMatchmakeInto = sceneRow?.CanMatchmakeInto ?? true,
+            DataModifiedAt = savedAt.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+        };
+        if (wrapCreateModifyResponse)
+        {
+            // 2023 nested-JSON save commit: the response deserializer
+            // (NEOPBOMGIOG via KMBHAKAHNGH mapper) REQUIRES value =
+            // { Room: <room DTO>, SubRoomDataSave: <save DTO> } — both
+            // non-null, or its post-parse validator NREs and the watch
+            // reports "Failed to save room" even though the save
+            // persisted. Room reuses the GET rooms/{id} shape; the save
+            // reuses BuildStudioSaveWire (JKIFFPPAJNK keys per
+            // PELEHJLMKJO mapper: SubRoomDataSaveId/SubRoomId/
+            // UnityAssetId/DataBlob/DataBlobHash/SavedByAccountId/
+            // SavedOnPlatform/SavedOnDeviceClass/Description/CreatedAt).
+            if (body.SubRoomData is not null)
+            {
+                var value = new
+                {
+                    Room = BuildRoomServerDetails(pushRoom, sceneRowsForRoom, newBlob),
+                    SubRoomDataSave = BuildStudioSaveWire(
+                        room, sceneRow, savedSceneId,
+                        sceneRow?.StudioSubRoomDataSaveId ?? save?.Id ?? 0L,
+                        unityAssetTarget: null, unityAssetVersion: null, save),
+                };
+                return Ok(new { success = true, value, error = string.Empty });
+            }
+
+            var roomServerDetails = BuildRoomServerDetails(pushRoom, sceneRowsForRoom, newBlob);
+            return Ok(new { success = true, value = roomServerDetails, error = string.Empty });
+        }
+
+        return Ok(savedScene);
+    }
+
+    public class SaveRoomSceneRequest
+    {
+        public long RoomSceneId { get; set; }
+        public string? RoomDataFilename { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("filename")]
+        public string? Filename { get; set; }
+        public List<long>? InventionUsages { get; set; }
+        public string? InventionUsageBase64 { get; set; }
+        public CreatorActionContextDto? CreatorActionContext { get; set; }
+        public long RequestPlayerId { get; set; }
+        public int SaveRequestPlayerId { get; set; }
+
+        // 2023 client shape. rooms/{id}/subrooms/{id}/data arrives as JSON:
+        //   { "UnityAssetId": null,
+        //     "RoomData":    { "Filename": "roommeta_….bin", "Hash": …, "OwnershipProof": … },
+        //     "SubRoomData": { "Filename": "dorm_p…_vN.dat", "Hash": …, "OwnershipProof": … } }
+        // SubRoomData.Filename is the scene save blob (the FileType=1
+        // /upload result) — that's what must become DataBlobName.
+        // RoomData.Filename is the FileType=6 room-metadata blob.
+        public string? UnityAssetId { get; set; }
+        public BlobRefDto? RoomData { get; set; }
+        public BlobRefDto? SubRoomData { get; set; }
+        /// <summary>Base64 protobuf: invention id to number of copies in the save.</summary>
+        public string? InventionUsage { get; set; }
+        public int? PersistenceVersion { get; set; }
+        public string? Description { get; set; }
+
+        public string EffectiveRoomDataFilename =>
+            RoomDataFilename ?? Filename ?? SubRoomData?.Filename ?? string.Empty;
+    }
+
+    public class BlobRefDto
+    {
+        public string? Filename { get; set; }
+        public string? Hash { get; set; }
+        public string? OwnershipProof { get; set; }
+    }
+
+    public class CreatorActionContextDto
+    {
+        public bool IsTeachableMomentRunning { get; set; }
+    }
+
+    /// <summary>Makes a stored blob the live data of a sub-room: updates the
+    /// scene, the room (or the player's dorm) and any running instance, then
+    /// tells everyone in the saver's instance to reload. Shared by saving and
+    /// by restoring an older save.</summary>
+    private async Task<RoomEntity> ActivateSaveAsync(
+        RoomEntity room,
+        List<RoomSceneEntity> sceneRows,
+        RoomSceneEntity? sceneRow,
+        long savedSceneId,
+        string newBlob,
+        long pid,
+        DateTime savedAt,
+        RoomInstanceDto? current)
+    {
+        var roomId = room.Id;
+        // Dorms: per-player state, keyed by the calling player so two
+        // people in the same dorm room ID save into separate slots.
+        if (room.IsDormRoom)
+        {
+            var dormState = await db.DormStates.FirstOrDefaultAsync(d => d.PlayerId == pid);
+            if (dormState is null)
+            {
+                dormState = new DormStateEntity { PlayerId = pid };
+                db.DormStates.Add(dormState);
+            }
+            dormState.CurrentDataBlobName = newBlob;
+            dormState.UpdatedAt = savedAt;
+        }
+
         if (sceneRow is not null)
         {
             sceneRow.DataBlobName = newBlob;
             sceneRow.DataModifiedAt = savedAt;
         }
+        // The room-level name is what the entry sub-room (and any sub-room
+        // that was never saved) loads, so only the entry's saves may move it.
+        var roomBlob = sceneRow is null || sceneRow.OrderIndex == 0 || sceneRows.Count == 1
+            ? newBlob
+            : room.CurrentDataBlobName;
         await db.Rooms
             .Where(r => r.Id == roomId)
             .ExecuteUpdateAsync(s => s
-                .SetProperty(r => r.CurrentDataBlobName, newBlob)
+                .SetProperty(r => r.CurrentDataBlobName, roomBlob)
                 .SetProperty(r => r.UpdatedAt, savedAt));
         await db.SaveChangesAsync();
-        room.CurrentDataBlobName = newBlob;
+        room.CurrentDataBlobName = roomBlob;
         room.UpdatedAt = savedAt;
 
         // The watch's MasterUploadRoomDataBlobCoroutine waits for BOTH
@@ -1118,12 +1213,8 @@ public class RoomsController(
         // DormStateEntity blob name so the watch's set_LocalRoomDetails
         // matches LocalRoomDetails.RoomId and triggers
         // SafeRaiseRoomDetailsUpdated(roomId).
-        var pushRoom = room;
-        if (room.IsDormRoom)
-            pushRoom = CloneWithCreator(room, pid, newBlob);
-        else
-            pushRoom = CloneWithCreator(room, room.CreatorPlayerId, newBlob);
-        foreach (var scene in sceneRowsForRoom)
+        var pushRoom = CloneWithCreator(room, room.IsDormRoom ? pid : room.CreatorPlayerId, roomBlob);
+        foreach (var scene in sceneRows)
         {
             if (sceneRow is not null && scene.Id == sceneRow.Id)
             {
@@ -1131,11 +1222,10 @@ public class RoomsController(
                 scene.DataModifiedAt = savedAt;
             }
         }
-        var savedSceneId = sceneRow?.OrderIndex ?? body.RoomSceneId;
-        var roomDetailsPayload = BuildRoomDetails(pushRoom, sceneRowsForRoom, savedSceneId, newBlob);
+        var roomDetailsPayload = BuildRoomDetails(pushRoom, sceneRows, savedSceneId, newBlob);
         logger.LogInformation(
-            "[rooms-save] saveData player={PlayerId} room={RoomId} requestedScene={RequestedSceneId} savedScene={SavedSceneId} blob={BlobName} sceneRow={SceneRowFound} scenes={SceneCount}",
-            pid, roomId, body.RoomSceneId, savedSceneId, newBlob, sceneRow is not null, sceneRowsForRoom.Count);
+            "[rooms-save] saveData player={PlayerId} room={RoomId} scene={SavedSceneId} blob={BlobName} sceneRow={SceneRowFound} scenes={SceneCount}",
+            pid, roomId, savedSceneId, newBlob, sceneRow is not null, sceneRows.Count);
         var activeInstanceId = current is not null && current.RoomId == roomId
             ? current.RoomInstanceId
             : 0L;
@@ -1244,92 +1334,61 @@ public class RoomsController(
                 // message ("expected:'String Begin Token'") and aborts the
                 // update. Must also match the joining client's version.
                 appVersion = "20230317",
+                clientJoinData = currentPresence.ClientJoinData,
             };
             await notifications.NotifyAsync(playerId, PushNotificationId.SubscriptionUpdatePresence, presencePayload);
         }
+        return pushRoom;
+    }
 
-        var savedScene = new
+    /// <summary>Stamps the uploaded blob with what the commit says about it, so
+    /// it appears in that sub-room's save list and can be restored by id. The
+    /// body is BLLGDPHLDBJ (formatter EKMLNNNABAD): UnityAssetId, RoomData,
+    /// SubRoomData, InventionUsage, PersistenceVersion, Description,
+    /// AutoPublish. The client always sends AutoPublish = true
+    /// (OGPDOMCNIFM MBJDICLMIGE, ISIL 108-127).</summary>
+    private async Task<RoomDataBlobEntity?> RecordSaveAsync(
+        RoomEntity room, RoomSceneEntity? scene, long subRoomId, string blobName, long pid, SaveRoomSceneRequest body)
+    {
+        var save = await db.RoomDataBlobs.FirstOrDefaultAsync(b => b.BlobName == blobName);
+        if (save is null || (save.RoomId != 0 && save.RoomId != room.Id)) return null;
+        save.RoomId = room.Id;
+        save.SubRoomId = subRoomId;
+        var description = (body.Description ?? string.Empty).Trim();
+        save.Description = description.Length > 512 ? description[..512] : description;
+        save.PersistenceVersion = body.PersistenceVersion;
+        var assetId = (body.UnityAssetId ?? string.Empty).Trim();
+        if (assetId.Length is > 0 and <= 64)
         {
-            RoomSceneId = savedSceneId,
-            RoomId = roomId,
-            RoomSceneLocationId = sceneRow?.RoomSceneLocationId ?? room.LocationReplicationId,
-            Name = sceneRow?.Name ?? "Home",
-            IsSandbox = sceneRow?.IsSandbox ?? false,
-            DataBlobName = newBlob,
-            MaxPlayers = sceneRow?.MaxPlayers ?? 8,
-            CanMatchmakeInto = sceneRow?.CanMatchmakeInto ?? true,
-            DataModifiedAt = savedAt.ToString("yyyy-MM-ddTHH:mm:ssZ"),
-        };
-        if (wrapCreateModifyResponse)
-        {
-            // 2023 nested-JSON save commit: the response deserializer
-            // (NEOPBOMGIOG via KMBHAKAHNGH mapper) REQUIRES value =
-            // { Room: <room DTO>, SubRoomDataSave: <save DTO> } — both
-            // non-null, or its post-parse validator NREs and the watch
-            // reports "Failed to save room" even though the save
-            // persisted. Room reuses the GET rooms/{id} shape; the save
-            // reuses BuildStudioSaveWire (JKIFFPPAJNK keys per
-            // PELEHJLMKJO mapper: SubRoomDataSaveId/SubRoomId/
-            // UnityAssetId/DataBlob/DataBlobHash/SavedByAccountId/
-            // SavedOnPlatform/SavedOnDeviceClass/Description/CreatedAt).
-            if (body.SubRoomData is not null)
-            {
-                var subRoomId = (long)(sceneRow?.OrderIndex ?? (int)body.RoomSceneId);
-                var value = new
-                {
-                    Room = BuildRoomServerDetails(pushRoom, sceneRowsForRoom, newBlob),
-                    SubRoomDataSave = BuildStudioSaveWire(
-                        room, sceneRow, subRoomId,
-                        sceneRow?.StudioSubRoomDataSaveId ?? 0L,
-                        unityAssetTarget: null, unityAssetVersion: null),
-                };
-                return Ok(new { success = true, value, error = string.Empty });
-            }
-
-            var roomServerDetails = BuildRoomServerDetails(pushRoom, sceneRowsForRoom, newBlob);
-            return Ok(new { success = true, value = roomServerDetails, error = string.Empty });
+            save.UnityAssetId = assetId;
+            if (scene is not null) scene.StudioUnityAssetId = assetId;
         }
-
-        return Ok(savedScene);
+        await inventionUsage.RecordAsync(room.Id, pid, body.InventionUsage ?? body.InventionUsageBase64);
+        await db.SaveChangesAsync();
+        return save;
     }
 
-    public class SaveRoomSceneRequest
+    /// <summary>The save a sub-room currently loads. An imported Studio save
+    /// keeps the id its asset bundles are named after; every other save is
+    /// identified by its blob row.</summary>
+    private async Task<(long Id, RoomDataBlobEntity? Row)> CurrentSaveAsync(RoomEntity room, RoomSceneEntity? scene)
     {
-        public long RoomSceneId { get; set; }
-        public string? RoomDataFilename { get; set; }
-        [System.Text.Json.Serialization.JsonPropertyName("filename")]
-        public string? Filename { get; set; }
-        public List<long>? InventionUsages { get; set; }
-        public string? InventionUsageBase64 { get; set; }
-        public CreatorActionContextDto? CreatorActionContext { get; set; }
-        public long RequestPlayerId { get; set; }
-        public int SaveRequestPlayerId { get; set; }
-
-        // 2023 client shape. rooms/{id}/subrooms/{id}/data arrives as JSON:
-        //   { "UnityAssetId": null,
-        //     "RoomData":    { "Filename": "roommeta_….bin", "Hash": …, "OwnershipProof": … },
-        //     "SubRoomData": { "Filename": "dorm_p…_vN.dat", "Hash": …, "OwnershipProof": … } }
-        // SubRoomData.Filename is the scene save blob (the FileType=1
-        // /upload result) — that's what must become DataBlobName.
-        // RoomData.Filename is the FileType=6 room-metadata blob.
-        public long? UnityAssetId { get; set; }
-        public BlobRefDto? RoomData { get; set; }
-        public BlobRefDto? SubRoomData { get; set; }
-
-        public string EffectiveRoomDataFilename =>
-            RoomDataFilename ?? Filename ?? SubRoomData?.Filename ?? string.Empty;
+        var name = !string.IsNullOrWhiteSpace(scene?.DataBlobName) ? scene!.DataBlobName : room.CurrentDataBlobName;
+        var row = string.IsNullOrWhiteSpace(name)
+            ? null
+            : await db.RoomDataBlobs.AsNoTracking().FirstOrDefaultAsync(b => b.BlobName == name);
+        return (scene?.StudioSubRoomDataSaveId ?? row?.Id ?? 0L, row);
     }
 
-    public class BlobRefDto
+    /// <summary>The blob rows that are saves of one sub-room. Saves made before
+    /// commits were stamped have no sub-room; they can only be placed in a room
+    /// that has a single one.</summary>
+    private async Task<IQueryable<RoomDataBlobEntity>> SavesOfAsync(long roomId, long subRoomId)
     {
-        public string? Filename { get; set; }
-        public string? Hash { get; set; }
-        public string? OwnershipProof { get; set; }
-    }
-
-    public class CreatorActionContextDto
-    {
-        public bool IsTeachableMomentRunning { get; set; }
+        var single = await db.RoomScenes.CountAsync(s => s.RoomId == roomId) <= 1;
+        return db.RoomDataBlobs.Where(b => b.RoomId == roomId
+            && !b.BlobName.StartsWith("roommeta_")
+            && (b.SubRoomId == subRoomId || (single && b.SubRoomId == null)));
     }
 
     /// <summary>POST api/rooms/v1/restore — switch a room back to a
@@ -1543,12 +1602,17 @@ public class RoomsController(
     {
         var pid = CurrentPlayerId ?? 0;
         bool cheered = false, favorited = false;
+        DateTime? lastVisitedAt = null;
         if (pid > 0)
         {
+            lastVisitedAt = await db.RoomVisits
+                .Where(v => v.RoomId == roomId && v.PlayerId == pid)
+                .Select(v => (DateTime?)v.LastVisitAt)
+                .FirstOrDefaultAsync();
             cheered = await db.Cheers.AnyAsync(c => c.TargetRoomId == roomId && c.FromPlayerId == pid);
             favorited = await db.RoomBookmarks.AnyAsync(b => b.RoomId == roomId && b.PlayerId == pid);
         }
-        return Ok(new { Cheered = cheered, Favorited = favorited });
+        return Ok(new { Cheered = cheered, Favorited = favorited, LastVisitedAt = lastVisitedAt });
     }
 
     /// <summary>
@@ -1565,9 +1629,11 @@ public class RoomsController(
     public async Task<IActionResult> PlaylistInteractionByMe(long playlistId)
     {
         var pid = CurrentPlayerId ?? 0;
-        if (pid <= 0) return Ok(new { Cheered = false, Favorited = false });
-        var (cheered, favorited) = await playlists.InteractionForAsync(playlistId, pid);
-        return Ok(new { Cheered = cheered, Favorited = favorited });
+        var (cheered, favorited) = pid <= 0
+            ? (false, false)
+            : await playlists.InteractionForAsync(playlistId, pid);
+        // A playlist isn't somewhere you can be, so it has no last visit.
+        return Ok(new { Cheered = cheered, Favorited = favorited, LastVisitedAt = (DateTime?)null });
     }
 
     [HttpGet("api/rooms/v4/details/{roomId:long}")]
@@ -1644,13 +1710,18 @@ public class RoomsController(
     /// and the string overload writes <c>name</c>. Returns the same
     /// per-room object that <c>/roomserver/rooms/{id}</c> emits;
     /// unresolved entries are silently skipped (watch handles a shorter
-    /// list fine, but a 404 wedges the room browser).</summary>
+    /// list fine, but a 404 wedges the room browser). The client picks the
+    /// verb by size: long lists arrive as a POST form with the same fields.</summary>
     [HttpGet("roomserver/rooms/bulk")]
     [HttpGet("rooms/bulk")]
+    [HttpPost("roomserver/rooms/bulk")]
+    [HttpPost("rooms/bulk")]
     public async Task<IActionResult> RoomServerBulkByName()
     {
-        var names = Request.Query["name"].Where(n => !string.IsNullOrWhiteSpace(n)).ToArray();
-        var ids = Request.Query["id"]
+        var form = Request.HasFormContentType ? await Request.ReadFormAsync() : null;
+        var names = Request.Query["name"].Concat(form?["name"] ?? default(StringValues))
+            .Where(n => !string.IsNullOrWhiteSpace(n)).ToArray();
+        var ids = Request.Query["id"].Concat(form?["id"] ?? default(StringValues))
             .Where(v => !string.IsNullOrWhiteSpace(v))
             .SelectMany(v => v!.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             .Select(v => long.TryParse(v, out var id) ? id : 0)
@@ -1779,6 +1850,8 @@ public class RoomsController(
         RoomWarningMask = src.RoomWarningMask,
         CustomRoomWarning = src.CustomRoomWarning,
         DisableMicAutoMute = src.DisableMicAutoMute,
+        DisableRoomComments = src.DisableRoomComments,
+        EncryptVoiceChat = src.EncryptVoiceChat,
         LocationReplicationId = src.LocationReplicationId,
         IsStudioRoom = src.IsStudioRoom,
         IsRoomLinkedToRecRoomStudio = src.IsRoomLinkedToRecRoomStudio,
@@ -2038,7 +2111,7 @@ public class RoomsController(
                         .ToString("yyyy-MM-ddTHH:mm:ssZ"),
                     IsSandbox = s.IsSandbox,
                     MaxPlayers = s.MaxPlayers,
-                    Accessibility = room.Accessibility,
+                    Accessibility = s.WireAccessibility(room.Accessibility),
                     UnitySceneId = s.RoomSceneLocationId,
                 };
             }).ToArray()
@@ -2122,8 +2195,8 @@ public class RoomsController(
             IsDorm = room.IsDormRoom,
             CloningAllowed = room.CloningAllowed,
             DisableMicAutoMute = room.DisableMicAutoMute,
-            DisableRoomComments = false,
-            EncryptVoiceChat = false,
+            DisableRoomComments = room.DisableRoomComments,
+            EncryptVoiceChat = room.EncryptVoiceChat,
             LoadScreenLocked = false,
             PersistenceVersion = room.IsStudioRoom ? StudioPersistenceVersion : 0,
             IsDeveloperOwned = room.IsStudioRoom || HasRoomTag(room, "developer"),
@@ -2219,7 +2292,7 @@ public class RoomsController(
     /// below the Studio-asset-bundle era as a legacy non-baked save and skips
     /// the Addressables bundle fetch. 41 matches the real RecRocks export
     /// (room.json + the per-save sidecars).</summary>
-    public const int StudioPersistenceVersion = 41;
+    public const int StudioPersistenceVersion = RoomService.StudioPersistenceVersion;
 
     /// <summary>Room-level UgcVersion for a Studio room. The client uses this
     /// as the asset-bundle version in unity_assets/{id}/{target}/{version}
@@ -2405,21 +2478,22 @@ public class RoomsController(
     [HttpGet("roomserver/rooms/visitedby/me")]
     [HttpGet("rooms/visitedby/me")]
     [Authorize]
-    public async Task<IActionResult> VisitedByMe()
+    public async Task<IActionResult> VisitedByMe([FromQuery] int skip = 0, [FromQuery] int take = 100)
     {
         var pid = CurrentPlayerId;
         if (pid is null) return Ok(Array.Empty<object>());
-        return await VisitedByForViewerAsync(pid.Value, pid.Value);
+        return await VisitedByForViewerAsync(pid.Value, pid.Value, skip, take);
     }
 
     [HttpGet("rooms/visitedby/{playerId:long}")]
     [HttpGet("roomserver/rooms/visitedby/{playerId:long}")]
-    public async Task<IActionResult> VisitedBy(long playerId)
+    public async Task<IActionResult> VisitedBy(
+        long playerId, [FromQuery] int skip = 0, [FromQuery] int take = 100)
     {
-        return await VisitedByForViewerAsync(playerId, CurrentPlayerId);
+        return await VisitedByForViewerAsync(playerId, CurrentPlayerId, skip, take);
     }
 
-    private async Task<IActionResult> VisitedByForViewerAsync(long playerId, long? viewerPlayerId)
+    private async Task<IActionResult> VisitedByForViewerAsync(long playerId, long? viewerPlayerId, int skip, int take)
     {
         var rows = await db.RoomVisits.AsNoTracking()
             .Where(v => v.PlayerId == playerId)
@@ -2431,8 +2505,10 @@ public class RoomsController(
             .Where(x => x.room.Accessibility == 1 ||
                         (viewerPlayerId.HasValue && x.room.CreatorPlayerId == viewerPlayerId.Value))
             .OrderByDescending(x => x.visit.LastVisitAt)
+            .ThenBy(x => x.room.Id)
             .Select(x => x.room)
-            .Take(100)
+            .Skip(Math.Max(skip, 0))
+            .Take(Math.Clamp(take, 1, 100))
             .ToListAsync();
 
         if (rows.Count == 0) return Ok(Array.Empty<object>());
@@ -2705,7 +2781,7 @@ public class RoomsController(
         var rows = await db.Clubs.AsNoTracking()
             .Where(c => c.State == 0 && c.ClubhouseRoomId != null)
             .GroupJoin(
-                db.ClubMemberships.AsNoTracking(),
+                db.ClubMemberships.AsNoTracking().Where(m => (m.Permissions & ClubService.NotAMember) == 0),
                 c => c.Id,
                 m => m.ClubId,
                 (club, memberships) => new
@@ -3587,21 +3663,26 @@ public class RoomsController(
             ["ImageName"] = p.ImageName,
             ["CreatorAccountId"] = p.CreatorPlayerId,
             ["State"] = 0,
-            ["Accessibility"] = 1,
-            ["WarningMask"] = 0,
-            ["CustomWarning"] = string.Empty,
-            ["SupportsLevelVoting"] = false,
-            // Playlists are watchable from every device the
-            // member rooms support; advertise the broadest set so
-            // the watch never filters them out by capability.
+            // Curated lists are public by definition, whatever the row says.
+            ["Accessibility"] = p.IsCurated ? 1 : p.Accessibility,
+            ["WarningMask"] = p.WarningMask,
+            ["CustomWarning"] = p.CustomWarning,
+            ["SupportsLevelVoting"] = p.SupportsLevelVoting,
+            // The device flags the creator can edit are the stored ones; for
+            // the rest advertise the broadest set so the watch never filters
+            // a playlist out by capability.
             ["IsRRO"] = p.IsCurated,
-            ["SupportsScreens"] = true,
-            ["SupportsWalkVR"] = true,
-            ["SupportsTeleportVR"] = true,
+            ["SupportsScreens"] = p.SupportsScreens,
+            ["SupportsWalkVR"] = p.SupportsWalkVR,
+            ["SupportsTeleportVR"] = p.SupportsTeleportVR,
             ["SupportsVRLow"] = true,
             ["SupportsQuest2"] = true,
             ["SupportsMobile"] = true,
-            ["SupportsJuniors"] = true,
+            ["SupportsJuniors"] = p.SupportsJuniors,
+            // Shared with the room reader. A playlist has no level gate of its
+            // own and no ranking of the caller's.
+            ["MinLevel"] = 0,
+            ["RankingContext"] = null!,
             ["CreatedAt"] = (p.CreatedAt == default ? DateTime.UtcNow : p.CreatedAt)
                 .ToString("yyyy-MM-ddTHH:mm:ssZ"),
             ["Stats"] = new
@@ -3774,9 +3855,8 @@ public class RoomsController(
     /// <summary>PUT <c>rooms/{id}/subrooms/{sub}/accessibility</c>. Client:
     /// <c>NLDBPDCNNCF.OAINKEAFPGE(long, long, JHAOFLCJNAL)</c>
     /// (NLDBPDCNNCF.txt:9032, verb 3), form key <c>accessibility</c>, response
-    /// <c>Task&lt;FGCPNAACHIK&gt;</c>. We only model the matchmaking bit
-    /// (<see cref="RoomSceneEntity.CanMatchmakeInto"/>), so Private collapses to
-    /// "not a matchmaking target" and everything else to "is one".</summary>
+    /// <c>Task&lt;FGCPNAACHIK&gt;</c>. Private also stops the sub-room being a
+    /// matchmaking target (<see cref="RoomSceneEntity.SetAccessibility"/>).</summary>
     [HttpPost("rooms/{roomId:long}/subrooms/{subRoomId:long}/accessibility")]
     [HttpPut("rooms/{roomId:long}/subrooms/{subRoomId:long}/accessibility")]
     [HttpPost("roomserver/rooms/{roomId:long}/subrooms/{subRoomId:long}/accessibility")]
@@ -3790,7 +3870,7 @@ public class RoomsController(
         MutateScene(roomId, subRoomId, s =>
         {
             if (ParseSubRoomAccessibility(req.Accessibility) is int a)
-                s.CanMatchmakeInto = a != AccessibilityPrivate;
+                s.SetAccessibility(a);
         });
 
     /// <summary>PUT <c>rooms/{id}/subrooms/{sub}/permissions</c> — "change
@@ -3917,8 +3997,6 @@ public class RoomsController(
     // dump with real names (RecRoom-2023.06.21 dump.cs:1293997-1294004
     // MKDFFJGGKDL { Private = 0, Public = 1, Unlisted = 2 }), which is the enum
     // Enum.ToString() would spell out on the standalone accessibility call.
-    private const int AccessibilityPrivate = 0;
-
     private static int? ParseSubRoomAccessibility(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
@@ -3944,26 +4022,39 @@ public class RoomsController(
         if (room is null) return NotFound();
         if (!await CanEditRoomAsync(room, pid)) return Forbid();
 
+        if (room.IsDormRoom && room.CreatorPlayerId != pid) return Forbid();
+
         var scene = await GetOrCreateSceneForMutationAsync(room, subRoomId);
         if (scene is null) return NotFound();
 
+        // The client sends the save's id and nothing else (NLDBPDCNNCF.txt:10631).
+        // Older tooling may name the blob instead.
         var request = await ReadPublishSubRoomSaveRequestAsync();
         var saveId = request.SubRoomDataSaveId ?? request.SaveId ?? request.StagedSubRoomDataSaveId;
         var dataBlob = request.DataBlobName ?? request.DataBlob ?? request.Filename;
+        var saves = await SavesOfAsync(roomId, subRoomId);
+        var save = !string.IsNullOrWhiteSpace(dataBlob)
+            ? await db.RoomDataBlobs.AsNoTracking().FirstOrDefaultAsync(b => b.RoomId == roomId && b.BlobName == dataBlob)
+            : await saves.AsNoTracking().FirstOrDefaultAsync(b => b.Id == saveId);
+        var isBakedSave = saveId is > 0 && (scene.StudioSubRoomDataSaveId == saveId
+            || (scene.StudioAssetBundleNamesCsv ?? string.Empty).Split(',', StringSplitOptions.TrimEntries)
+                .Any(name => name.StartsWith($"{saveId}__bundle_", StringComparison.OrdinalIgnoreCase)));
+        if (save is null && !isBakedSave)
+            return NotFound(new { error = "save_not_found", saveId, dataBlob });
 
-        if (!string.IsNullOrWhiteSpace(dataBlob))
+        if (isBakedSave) scene.StudioSubRoomDataSaveId = saveId;
+        if (save is not null)
         {
-            var blobExists = await db.RoomDataBlobs.AnyAsync(b => b.RoomId == roomId && b.BlobName == dataBlob);
-            if (!blobExists) return NotFound(new { error = "blob_not_found", dataBlob });
-            scene.DataBlobName = dataBlob;
-            if (scene.OrderIndex == 0) room.CurrentDataBlobName = dataBlob;
+            if (!string.IsNullOrWhiteSpace(save.UnityAssetId)) scene.StudioUnityAssetId = save.UnityAssetId;
+            var sceneRows = await db.RoomScenes.Where(s => s.RoomId == roomId).OrderBy(s => s.OrderIndex).ToListAsync();
+            await ActivateSaveAsync(
+                room, sceneRows, scene, subRoomId, save.BlobName, pid, DateTime.UtcNow, presence.GetRoom(pid));
         }
-
-        if (saveId is > 0)
-            scene.StudioSubRoomDataSaveId = saveId.Value;
-
-        scene.DataModifiedAt = DateTime.UtcNow;
-        room.UpdatedAt = scene.DataModifiedAt;
+        else
+        {
+            scene.DataModifiedAt = DateTime.UtcNow;
+            room.UpdatedAt = scene.DataModifiedAt;
+        }
         await db.SaveChangesAsync();
         // "restore subroom save" returns Task<FGCPNAACHIK> (NLDBPDCNNCF.txt:10476),
         // so the scene row alone made a successful restore read as a failure.
@@ -4048,6 +4139,7 @@ public class RoomsController(
             MaxPlayers = src.MaxPlayers,
             IsSandbox = src.IsSandbox,
             CanMatchmakeInto = src.CanMatchmakeInto,
+            Accessibility = src.Accessibility,
         };
         db.RoomScenes.Add(clone);
         await db.SaveChangesAsync();
@@ -4082,7 +4174,7 @@ public class RoomsController(
             if (req.IsSandbox is bool sb) s.IsSandbox = sb;
             if (req.CanMatchmakeInto is bool cmi) s.CanMatchmakeInto = cmi;
             if (ParseSubRoomAccessibility(req.Accessibility) is int a)
-                s.CanMatchmakeInto = a != AccessibilityPrivate;
+                s.SetAccessibility(a);
             if (req.RoomSceneLocationId is not null) s.RoomSceneLocationId = req.RoomSceneLocationId;
         });
 

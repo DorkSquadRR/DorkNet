@@ -1,6 +1,18 @@
 # Every HTTP request the Rec Room 2023-03-21 client can issue.
 # Recovered from the client binary; see docs/recroom-2023-client-api-complete.md.
 # verb<TAB>route<TAB>subsystem
+# Requests the plain route-literal sweep missed. Each verified in the ISIL:
+#  - leading-slash literals (RecNet.Runtime): LCOCDKINDMN_NestedType_CIPKPLFLIPC.txt:218,
+#    PBOGNAPEBAI_NestedType_JKNCNOHGPHK.txt:251 (GET under 100 ids, POST at 100+),
+#    NHILNDLLLHH.txt:329/801, OKOOJMAOKFE.txt:561, MNANGNGKKDA_NestedType_JAMKPNKPJPD.txt:179
+#  - Assembly-CSharp CDN fetch: JFDPIJFDHAD.txt:1432 (/sigs/<id>, boot file-signature check)
+#  - DELETE subscription/{0}: IKMMOCKDKAF.txt LPFOPPHGDHG (verb 4)
+#  - account/me/{field}: composed at runtime by OPMAPIOEIFG.OBAGJBBIFGB("account/me/" + field);
+#    verbs from each caller (username/displayname/bio/birthday/emoji/personalpronouns/identityflags/bannerimage PUT=3,
+#    email/phone/confirmphone POST=2).
+# Routes composed from a base literal plus a format/segment (BPAIBFBKKCN.txt:51-53, HPEBLAHNBLC.txt:38-40,
+# and the LPPEFJMCJFN URL builder in LINKIECPDML.txt:677-737).
+# Contact lookup (OPMAPIOEIFG.txt:11590-11620) and composed paths (FFFIMAGLKEG.txt:137, NOGJJIIENIL.txt:29).
 GET	account/bulk	identity-account
 POST	account/bulk	identity-account
 GET	account/isactivecreator/me	identity-account
@@ -523,15 +535,6 @@ POST	thread/{0}/snooze	social-clubs-chat
 GET	unity_assets/{0}/{1}/{2}	inventions-media
 GET	voice/config	moderation-safety
 GET	voice/requiresModeration	moderation-safety
-# Requests the plain route-literal sweep missed. Each verified in the ISIL:
-#  - leading-slash literals (RecNet.Runtime): LCOCDKINDMN_NestedType_CIPKPLFLIPC.txt:218,
-#    PBOGNAPEBAI_NestedType_JKNCNOHGPHK.txt:251 (GET under 100 ids, POST at 100+),
-#    NHILNDLLLHH.txt:329/801, OKOOJMAOKFE.txt:561, MNANGNGKKDA_NestedType_JAMKPNKPJPD.txt:179
-#  - Assembly-CSharp CDN fetch: JFDPIJFDHAD.txt:1432 (/sigs/<id>, boot file-signature check)
-#  - DELETE subscription/{0}: IKMMOCKDKAF.txt LPFOPPHGDHG (verb 4)
-#  - account/me/{field}: composed at runtime by OPMAPIOEIFG.OBAGJBBIFGB("account/me/" + field);
-#    verbs from each caller (username/displayname/bio/birthday/emoji/personalpronouns/identityflags/bannerimage PUT=3,
-#    email/phone/confirmphone POST=2).
 GET	api/playerReputation/v2/bulk	identity-account
 POST	api/playerReputation/v2/bulk	identity-account
 GET	api/players/v2/progression/bulk	identity-account
@@ -552,16 +555,54 @@ PUT	account/me/personalpronouns	identity-account
 PUT	account/me/identityflags	identity-account
 PUT	account/me/bannerimage	identity-account
 POST	account/me/confirmphone	identity-account
-# Routes composed from a base literal plus a format/segment (BPAIBFBKKCN.txt:51-53, HPEBLAHNBLC.txt:38-40,
-# and the LPPEFJMCJFN URL builder in LINKIECPDML.txt:677-737).
 GET	api/itemWishlists/v1/wishlist/me	avatar-inventory
 GET	api/itemWishlists/v1/wishlist/{0}	avatar-inventory
 PUT	api/itemWishlists/v1/wishlist/me/{0}	avatar-inventory
 DELETE	api/itemWishlists/v1/wishlist/me/{0}	avatar-inventory
 GET	api/roomEarningsDistributions/v1/earningsDistribution/{0}	progression-misc
 GET	api/incentivizedreferrals/referrals	progression-misc
-# Contact lookup (OPMAPIOEIFG.txt:11590-11620) and composed paths (FFFIMAGLKEG.txt:137, NOGJJIIENIL.txt:29).
 POST	account/bulk/email	identity-account
 POST	account/bulk/phone	identity-account
 POST	api/avatar/v2/gifts/consume	avatar-inventory
 GET	video/{0}	config-telemetry
+GET	account	identity-account
+PUT	account/me/profileimage	identity-account
+GET	announcements/v2/subscription/mine/unread	config-telemetry
+POST	api/images/v5/bulk	inventions-media
+POST	api/images/v5/cheered/bulk	inventions-media
+POST	api/inventions/v1/dormskinsfromids	inventions-media
+POST	api/inventions/v1/fromcreators	inventions-media
+POST	api/inventions/v2/batch	inventions-media
+POST	api/playerevents/v1/clubs	events-playlists
+POST	api/roomcurrencies/v1/getPurchaseOffersBatch	room-economy
+PUT	api/roomkeys/v1/updateAll	room-economy
+PUT	api/roomkeys/v1/updateDescription	room-economy
+PUT	api/roomkeys/v1/updateName	room-economy
+PUT	api/roomkeys/v1/updatePrice	room-economy
+DELETE	badge	config-telemetry
+GET	club	social-clubs-chat
+POST	comments/unreadcounts	social-clubs-chat
+DELETE	device	config-telemetry
+PUT	device	config-telemetry
+GET	invention/{x}	inventions-media
+POST	invite	matchmaking-session
+POST	members/bulk	social-clubs-chat
+GET	photon_access_token	rooms
+GET	player	matchmaking-session
+POST	player	matchmaking-session
+PUT	player/avoidjuniors	matchmaking-session
+GET	playersettings	matchmaking-session
+GET	playlists	events-playlists
+POST	playlists	events-playlists
+GET	playlists/bulk	events-playlists
+DELETE	playlists/{0}/rooms/{1}	events-playlists
+GET	preferences	config-telemetry
+PUT	preferences	config-telemetry
+GET	role/screenshare/{1}	moderation-safety
+GET	room/{x}	rooms
+GET	rooms	rooms
+POST	rooms/bulk	rooms
+GET	rooms/requiring/{x}	rooms
+GET	thread	social-clubs-chat
+POST	thread	social-clubs-chat
+POST	upload	rooms

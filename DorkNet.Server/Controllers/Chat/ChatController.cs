@@ -142,10 +142,15 @@ public class ChatController(
     /// recent N messages.</summary>
     [HttpGet("/thread/{chatThreadId}")]
     public async Task<IActionResult> GetThreadById(string chatThreadId,
-        [FromQuery] int maxCount = 50)
+        [FromQuery] int maxCount = 50,
+        [FromQuery] int? messageCount = null)
     {
-        var take = Math.Clamp(maxCount, 1, 200);
+        // The 2023 client says messageCount here (DLDKCILCKNA.txt:4336).
+        var take = Math.Clamp(messageCount ?? maxCount, 1, 200);
         var key = await ResolveThreadKeyAsync(chatThreadId);
+        // Thread ids are plain counting numbers, so without this check anybody
+        // could read anybody's conversations.
+        if (!await IsThreadMemberAsync(key)) return NotFound();
         var rows = await db.ChatMessages
             .Where(c => c.ThreadKey == key)
             .OrderByDescending(c => c.SentAt)
@@ -249,7 +254,10 @@ public class ChatController(
     }
 
     /// <summary>Recent messages for a thread, paginated by
-    /// <paramref name="beforeMessageId"/>.</summary>
+    /// <paramref name="beforeMessageId"/>. The 2023 client pages with
+    /// <c>referenceMessageId</c> and a constant <c>mode=2</c>
+    /// (DLDKCILCKNA.txt:3874-3988, "GetNextNMessages"). It never sends another
+    /// mode here, so there is nothing to choose between.</summary>
     [HttpGet("/thread/{chatThreadId}/message")]
     public async Task<IActionResult> GetMessages(string chatThreadId,
         [FromQuery] int maxCount = 50,
@@ -260,7 +268,7 @@ public class ChatController(
         var take = Math.Clamp(messageCount ?? maxCount, 1, 200);
         var key = await ResolveThreadKeyAsync(chatThreadId);
         var thread = await db.ChatThreads.FirstOrDefaultAsync(t => t.ThreadKey == key);
-        if (thread is null) return Ok(Array.Empty<object>());
+        if (thread is null || !await IsThreadMemberAsync(key)) return Ok(Array.Empty<object>());
         var q = db.ChatMessages.Where(c => c.ThreadKey == key);
         var before = beforeMessageId ?? referenceMessageId;
         if (before is long b)
@@ -333,6 +341,8 @@ public class ChatController(
             ? ChatMessageEntity.DmKey(Me, otherId)
             : null;
         if (key is null) return BadRequest("missing_thread");
+        if (!await IsThreadMemberAsync(key))
+            return Ok(new Dictionary<string, object?> { ["chatResult"] = ChatMembershipNotFound });
         var thread = await EnsureThreadRowAsync(key);
 
         var entry = new ChatMessageEntity
@@ -382,6 +392,9 @@ public class ChatController(
 
     private async Task<IActionResult> UpdateLastRead(string chatThreadId, bool latestOnly, long? explicitMessageId)
     {
+        // The pointer lives on the member row, which is created on demand: for
+        // a group chat that row IS the membership.
+        if (!await IsThreadMemberAsync(chatThreadId)) return Ok(ChatMembershipNotFound);
         long? latestId = explicitMessageId;
         if (latestId is null)
         {
@@ -410,14 +423,28 @@ public class ChatController(
         return Ok(ChatSuccess);
     }
 
-    public sealed record SnoozeRequest(DateTime? Until);
+    public sealed class SnoozeRequest
+    {
+        /// <summary>The 2023 client's form field: mute or unmute.</summary>
+        public bool? Snooze { get; set; }
 
-    /// <summary>Mute notifications for the thread until
-    /// <c>Until</c> (UTC). Null/missing payload clears the snooze.</summary>
+        /// <summary>Older JSON callers name the end date.</summary>
+        public DateTime? Until { get; set; }
+    }
+
+    /// <summary>The mute toggle has no end date; the client compares
+    /// <c>SnoozedUntil</c> with now.</summary>
+    private static readonly DateTime SnoozedIndefinitely = new(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>Mute or unmute the thread for the caller. The 2023 client
+    /// posts a form with one Boolean, <c>snooze</c>.</summary>
     [HttpPost("/thread/{chatThreadId}/snooze")]
-    public async Task<IActionResult> Snooze(string chatThreadId, [FromBody] SnoozeRequest? body)
+    public async Task<IActionResult> Snooze(string chatThreadId,
+        [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] SnoozeRequest body)
     {
         chatThreadId = await ResolveThreadKeyAsync(chatThreadId);
+        if (!await IsThreadMemberAsync(chatThreadId))
+            return Ok(new Dictionary<string, object?> { ["chatResult"] = ChatMembershipNotFound });
         var row = await db.ChatThreadMembers
             .FirstOrDefaultAsync(m => m.ThreadKey == chatThreadId && m.PlayerId == Me);
         if (row is null)
@@ -429,7 +456,7 @@ public class ChatController(
             };
             db.ChatThreadMembers.Add(row);
         }
-        row.SnoozeUntil = body?.Until;
+        row.SnoozeUntil = body.Until ?? (body.Snooze == true ? SnoozedIndefinitely : null);
         await db.SaveChangesAsync();
         var thread = await EnsureThreadRowAsync(chatThreadId);
         return Ok(new Dictionary<string, object?>
@@ -523,7 +550,8 @@ public class ChatController(
         var raw = Request.HasFormContentType
             ? (await Request.ReadFormAsync())["moderationState"].FirstOrDefault()
             : Request.Query["moderationState"].FirstOrDefault();
-        if (!int.TryParse(raw, out var state)) return Ok(ChatInvalidArguments);
+        if (DorkNet.Server.Binding.WireEnum.Parse<DorkNet.Server.Binding.WireChatModerationState>(raw) is not int state)
+            return Ok(ChatInvalidArguments);
 
         // The message author can retract their own message; anyone else needs
         // moderator standing on the club whose thread it belongs to.
@@ -780,7 +808,7 @@ public class ChatController(
         var (ids, contents) = ParseIdsAndContents(Request.Form);
         if (ids.Count == 0) return BadRequest(new { error = "missing_ids" });
 
-        var text = ExtractChatDataField(contents);
+        var (type, text) = ParseChatContents(contents);
         if (string.IsNullOrWhiteSpace(text)) return BadRequest(new { error = "empty_body" });
         if (text.Length > 2000) text = text[..2000];
 
@@ -791,6 +819,7 @@ public class ChatController(
             ThreadKey = key,
             SenderPlayerId = Me,
             Body = text,
+            Type = type,
         };
         db.ChatMessages.Add(entry);
         await db.SaveChangesAsync();
@@ -825,7 +854,9 @@ public class ChatController(
     public async Task<IActionResult> SendMessageForm(string chatThreadId)
     {
         var key = await ResolveThreadKeyAsync(chatThreadId);
-        var text = ExtractChatDataField(Request.Form["messageContents"].ToString());
+        if (!await IsThreadMemberAsync(key))
+            return Ok(new Dictionary<string, object?> { ["chatResult"] = ChatMembershipNotFound });
+        var (type, text) = ParseChatContents(Request.Form["messageContents"].ToString());
         if (string.IsNullOrWhiteSpace(text)) return Ok(new Dictionary<string, object?>
         {
             ["chatResult"] = ChatInvalidArguments,
@@ -838,6 +869,7 @@ public class ChatController(
             ThreadKey = key,
             SenderPlayerId = Me,
             Body = text,
+            Type = type,
         };
         db.ChatMessages.Add(entry);
         await db.SaveChangesAsync();
@@ -942,18 +974,25 @@ public class ChatController(
     /// <summary>Pull the <c>Data</c> field out of the watch's
     /// <c>messageContents</c> JSON: <c>{"Type":0,"Version":1,"Data":"hi"}</c>.
     /// Returns null/empty when the body isn't well-formed.</summary>
-    private static string ExtractChatDataField(string? messageContents)
+    private static (int Type, string Data) ParseChatContents(string? messageContents)
     {
-        if (string.IsNullOrWhiteSpace(messageContents)) return string.Empty;
+        if (string.IsNullOrWhiteSpace(messageContents)) return (0, string.Empty);
         try
         {
             using var doc = System.Text.Json.JsonDocument.Parse(messageContents);
             if (doc.RootElement.TryGetProperty("Data", out var data)
                 && data.ValueKind == System.Text.Json.JsonValueKind.String)
-                return data.GetString() ?? string.Empty;
+            {
+                // Text 0, PartyInvite 1, Photo 2. Losing it turned a shared
+                // photo into a text message holding an image name.
+                var type = doc.RootElement.TryGetProperty("Type", out var t)
+                           && t.ValueKind == System.Text.Json.JsonValueKind.Number
+                           && t.TryGetInt32(out var n) ? n : 0;
+                return (type, data.GetString() ?? string.Empty);
+            }
         }
-        catch { }
-        return string.Empty;
+        catch (System.Text.Json.JsonException) { }
+        return (0, string.Empty);
     }
 
     /// <summary>Add a player to an existing group chat. Idempotent —
@@ -1177,6 +1216,9 @@ public class ChatController(
         }
         else
         {
+            // Null = "not loaded": the client fetches the history itself when
+            // the thread is opened.
+            dto["messages"] = null;
             dto["latestMessage"] = latestMessage is not null
                 ? ToWireMessage(latestMessage, thread.Id)
                 : null;
@@ -1205,7 +1247,7 @@ public class ChatController(
         ["timeSent"] = c.SentAt,
         ["contents"] = JsonSerializer.Serialize(new
         {
-            Type = 0,
+            c.Type,
             Version = 1,
             Data = c.Body,
         }),

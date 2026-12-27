@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using DorkNet.Models.Notification;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Controllers.API.RoomKeys;
+using DorkNet.Server.Controllers.API.ProgressionEvents;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
@@ -31,7 +32,8 @@ namespace DorkNet.Server.Controllers.API.Store;
 public class StorefrontsBuyController(
     DorkNetDbContext db,
     LevelService level,
-    NotificationService notifications) : ControllerBase
+    NotificationService notifications,
+    IConfiguration config) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -71,11 +73,11 @@ public class StorefrontsBuyController(
         if (item is null) return NotFound(BalanceUpdateResponse(0, 2 /* CurrencyType */, null, null));
 
         var balance = await level.GetBalanceAsync(pid, req.CurrencyType);
-        if (balance < item.Price)
-        {
-            // Insufficient funds — return current balance, no item granted.
-            return Ok(BalanceUpdateResponse(balance, req.CurrencyType, null, null));
-        }
+        // A 200 here reads as "bought" whatever the body says, so a refusal has
+        // to fail the request. RequestedPrice is the price the tile showed.
+        if (req.RequestedPrice is long requested && requested != item.Price)
+            return Conflict(new { Error = "price_changed" });
+        if (balance < item.Price) return Conflict(new { Error = "insufficient_funds" });
 
         // Gift block (when present) means the BUYER spends the tokens but
         // the ITEM goes to Gift.ToPlayerId. Self-gifting is disallowed —
@@ -214,8 +216,8 @@ public class StorefrontsBuyController(
         var balance = await level.GetBalanceAsync(pid, req.CurrencyType);
         // Stale-price guard: the client sends the price its tile showed.
         if (req.RequestedPrice is long requested && requested != cost)
-            return Ok(BalanceUpdateResponse(balance, req.CurrencyType));
-        if (balance < cost) return Ok(BalanceUpdateResponse(balance, req.CurrencyType));
+            return Conflict(new { Error = "price_changed" });
+        if (balance < cost) return Conflict(new { Error = "insufficient_funds" });
 
         var newBalance = cost == 0
             ? balance
@@ -248,8 +250,8 @@ public class StorefrontsBuyController(
             .FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
         var cost = Math.Max(0, item?.Price ?? StoreService.StoreItemPrice);
         if (req.RequestedPrice is long requested && requested != cost)
-            return Ok(BalanceUpdateResponse(balance, req.CurrencyType));
-        if (balance < cost) return Ok(BalanceUpdateResponse(balance, req.CurrencyType));
+            return Conflict(new { Error = "price_changed" });
+        if (balance < cost) return Conflict(new { Error = "insufficient_funds" });
 
         var newBalance = cost == 0
             ? balance
@@ -273,7 +275,9 @@ public class StorefrontsBuyController(
             return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.DoesNotExist, null, await level.GetBalanceAsync(pid, 2)));
         if (key.CreatorPlayerId == pid)
             return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.PlayerAlreadyOwns, key, await level.GetBalanceAsync(pid, 2)));
-        if (requestedPrice != key.Price)
+        // A key priced in a room currency can't be had for the same number of
+        // tokens; it goes through PurchaseRoomKeyWithCurrency.
+        if (requestedPrice != key.Price || key.PurchaseCurrencyId is not null)
             return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.InvalidParameters, key, await level.GetBalanceAsync(pid, 2)));
 
         var existing = await db.RoomKeyPurchases
@@ -356,7 +360,9 @@ public class StorefrontsBuyController(
         if (await db.RoomKeyPurchases.AnyAsync(p => p.RoomKeyId == roomKeyRowId && p.PlayerId == pid))
             return Ok(RoomKeyCurrencyPurchaseResponse(
                 RoomKeyStatus.PlayerAlreadyOwns, key, pid, currency.PublicId, row));
-        if (req.RequestedPrice != key.Price)
+        // The buyer names the currency, so check it is the one the key is
+        // priced in: anyone can mint a currency of their own.
+        if (req.RequestedPrice != key.Price || key.PurchaseCurrencyId != currency.PublicId)
             return Ok(RoomKeyCurrencyPurchaseResponse(
                 RoomKeyStatus.InvalidParameters, key, pid, currency.PublicId, row));
 
@@ -562,18 +568,25 @@ public class StorefrontsBuyController(
         [FromQuery] int currencyType = 2)
     {
         var pid = Me;
-        var price = Math.Max(0, req.RequestedPrice);
+        // Price and XP come from the catalogue the sheet was built from. The
+        // client's figures only tell us whether its sheet is out of date.
+        var offer = ProgressionEventsController.BoostCatalogue(config, req.ProgressionEventId)
+            .FirstOrDefault(b => b.Id == req.PurchasableXpBoostId);
+        if (offer is null) return NotFound();
+        if (await ProgressionEventsController.BoostIsCoolingDownAsync(db, pid, req.ProgressionEventId, offer))
+            return Conflict(new { Error = "boost_on_cooldown" });
+        if (req.RequestedPrice != offer.Cost || req.ExpectedXp != offer.XpCap)
+            return Conflict(new { Error = "price_changed" });
+        var price = offer.Cost;
         var balance = await level.GetBalanceAsync(pid, currencyType);
-        if (balance < price) return Ok(XpBoostResponse(balance, currencyType, 0));
+        if (balance < price) return Conflict(new { Error = "insufficient_funds" });
 
         var newBalance = price == 0
             ? balance
             : await level.GrantCurrencyAsync(pid, currencyType, -price,
                 $"progressionEventXpBoost:{req.ProgressionEventId}");
 
-        // The client tells us how much XP the boost it just paid for is worth;
-        // clamped so a spoofed field can't mint arbitrary levels.
-        var xp = Math.Clamp(req.ExpectedXp, 0, 100_000);
+        var xp = offer.XpCap;
         if (xp > 0)
             await level.AwardXpAsync(pid, xp, $"progressionEventXpBoost:{req.ProgressionEventId}");
 
@@ -581,7 +594,7 @@ public class StorefrontsBuyController(
         // bought more than once — a blind Add threw
         // "UNIQUE constraint failed" and turned the second purchase into a 500
         // AFTER the currency had already been taken.
-        var progressKey = $"progressionEvent:{req.ProgressionEventId}:xpBoost:{req.PurchasableXpBoostId:N}";
+        var progressKey = ProgressionEventsController.BoostPurchaseKey(req.ProgressionEventId, offer.Id);
         var progress = await db.ObjectiveProgress
             .FirstOrDefaultAsync(o => o.PlayerId == pid && o.Key == progressKey);
         if (progress is null)
@@ -986,6 +999,8 @@ public class StorefrontsBuyController(
         i.CreatorPermission,
         i.GeneralPermission,
         IsAGInvention = i.IsAgInvention,
+        Accessibility = i.Accessibility ?? (i.IsPublished ? 1 : 0),
+        IsCertifiedInvention = false,
         i.Price,
         HideFromPlayer = false,
     };

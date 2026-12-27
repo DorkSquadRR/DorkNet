@@ -199,7 +199,16 @@ public class AccountsController(
 
     // Accounts.GetAccountByUsername
     [HttpGet("/account/v1/username/{username}")]
-    public async Task<IActionResult> GetAccountByUsername(string username)
+    public Task<IActionResult> GetAccountByUsername(string username) => AccountByUsernameAsync(username);
+
+    /// <summary>GET <c>account?username=X</c>, the 2023 client's exact-name
+    /// lookup (OPMAPIOEIFG.txt:5331): one account object, 404 when nobody has
+    /// the name.</summary>
+    [HttpGet("/account")]
+    public Task<IActionResult> GetAccountByUsernameQuery([FromQuery] string? username)
+        => AccountByUsernameAsync(username ?? string.Empty);
+
+    private async Task<IActionResult> AccountByUsernameAsync(string username)
     {
         var player = await playerService.GetByUsernameAsync(username);
         if (player is null) return NotFound();

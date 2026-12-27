@@ -393,10 +393,16 @@ public class AuthController(
         return Ok(ToCachedLogin(player, player.LastPlatform, player.LastPlatformId));
     }
 
+    /// <summary>POST <c>cachedlogin/migrate</c>: this device now identifies
+    /// itself with another platform id, so carry the remembered login over. The
+    /// client sends <c>legacyPlatformId</c> and <c>newPlatformId</c>
+    /// (LBNJFPOLCDL.txt:4445-4495) and ignores the body. Only the signed-in
+    /// player's own login moves, and only if it was under the old id: neither id
+    /// proves anything on its own.</summary>
     [HttpPost("/cachedlogin/migrate")]
     public async Task<IActionResult> MigrateCachedLogin(
-        [FromForm] int platform = 0,
-        [FromForm] string? platformId = null)
+        [FromForm] string? legacyPlatformId = null,
+        [FromForm] string? newPlatformId = null)
     {
         var auth = Request.Headers.Authorization.ToString();
         if (!auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
@@ -404,11 +410,15 @@ public class AuthController(
         var token = auth["Bearer ".Length..].Trim();
         var id = authService.ValidateToken(token);
         if (id is not long playerId) return Unauthorized();
-        await playerService.TagPlatformAsync(playerId, platform, platformId);
         var player = await playerService.GetByIdAsync(playerId);
-        return player is null
-            ? Unauthorized()
-            : Ok(ToCachedLogin(player, platform, platformId ?? string.Empty));
+        if (player is null) return Unauthorized();
+        if (!string.IsNullOrWhiteSpace(legacyPlatformId) && !string.IsNullOrWhiteSpace(newPlatformId)
+            && player.LastPlatformId == legacyPlatformId)
+        {
+            await playerService.TagPlatformAsync(playerId, platform: 0, newPlatformId);
+            player = await playerService.GetByIdAsync(playerId) ?? player;
+        }
+        return Ok(ToCachedLogin(player, player.LastPlatform, player.LastPlatformId));
     }
 
     [HttpPost("/connect/deviceauthorization")]

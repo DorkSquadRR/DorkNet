@@ -5,6 +5,7 @@ using System.Globalization;
 using System.Text.Json;
 using DorkNet.Models.Notification;
 using DorkNet.Server.Auth;
+using DorkNet.Server.Binding;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
@@ -91,14 +92,14 @@ public class PlayerEventsController(
     /// <summary>GET <c>api/playerevents/v1/search</c>. Query keys are
     /// <c>query</c>, <c>sort</c> and <c>scheduleFilter</c>
     /// (<c>CBKANFIOBCF_NestedType_IONCOJJGHNJ.txt:99,113,126</c>); the latter
-    /// two are enum ordinals (PJBLEKMMACM / BJBLPLKMLBE).</summary>
+    /// two are enums sent by name.</summary>
     [AllowAnonymous]
     [HttpGet("api/playerevents/v1/search")]
     public async Task<ActionResult> Search(
         [FromQuery] string? q = null,
         [FromQuery] string? query = null,
-        [FromQuery] int? sort = null,
-        [FromQuery] int? scheduleFilter = null,
+        [FromQuery] WireEventSort? sort = null,
+        [FromQuery] WireEventSchedule? scheduleFilter = null,
         [FromQuery] int skip = 0,
         [FromQuery] int take = 50)
     {
@@ -229,11 +230,15 @@ public class PlayerEventsController(
     /// </summary>
     [AllowAnonymous]
     [HttpGet("api/playerevents/v1/clubs")]
+    [HttpPost("api/playerevents/v1/clubs")]
     public async Task<ActionResult> ClubEvents([FromQuery] int take = 100)
     {
         take = Math.Clamp(take, 1, 200);
         var clubIds = new List<long>();
         foreach (var value in Request.Query["id"]) AddDelimitedIds(clubIds, value);
+        // The client switches to a POST form once the list gets long.
+        if (Request.HasFormContentType)
+            foreach (var value in (await Request.ReadFormAsync())["id"]) AddDelimitedIds(clubIds, value);
         var rows = await ClubEventsAsync(clubIds.Distinct().ToList(), 0, take);
         return Ok(await ToWireManyAsync(rows));
     }
@@ -666,32 +671,27 @@ public class PlayerEventsController(
 
     // ── Query shaping ────────────────────────────────────────────────────
 
-    /// <summary>'scheduleFilter' (BJBLPLKMLBE) is an enum ordinal. Only the
-    /// query-key literal survives in the ISIL — enums have no method bodies to
-    /// disassemble — so the member order below is UNVERIFIED. Ordinal 0 (and
-    /// absent) reproduces the previous behaviour exactly, and a wrong guess for
-    /// the others still returns a valid, non-empty event list rather than an
-    /// error.</summary>
+    /// <summary>The search panel's "happening now" / "upcoming" tabs. Without a
+    /// filter, everything that has not ended yet.</summary>
     private static IQueryable<PlayerEventEntity> ApplyScheduleFilter(
-        IQueryable<PlayerEventEntity> rows, int? scheduleFilter)
+        IQueryable<PlayerEventEntity> rows, WireEventSchedule? scheduleFilter)
     {
         var now = DateTime.UtcNow;
         return scheduleFilter switch
         {
-            1 => rows.Where(e => e.StartsAt <= now && e.EndsAt > now),
-            2 => rows.Where(e => e.EndsAt > now && e.StartsAt < now.AddDays(1)),
-            3 => rows.Where(e => e.EndsAt > now && e.StartsAt < now.AddDays(7)),
+            WireEventSchedule.Active => rows.Where(e => e.StartsAt <= now && e.EndsAt > now),
+            WireEventSchedule.Upcoming => rows.Where(e => e.StartsAt > now),
             _ => rows.Where(e => e.EndsAt > now),
         };
     }
 
-    /// <summary>'sort' (PJBLEKMMACM) — same UNVERIFIED-ordinal caveat as
-    /// <see cref="ApplyScheduleFilter"/>; 0/absent keeps soonest-first.</summary>
-    private static IQueryable<PlayerEventEntity> ApplySort(
-        IQueryable<PlayerEventEntity> rows, int? sort) => sort switch
+    /// <summary>Soonest first, or most attended first.</summary>
+    private IQueryable<PlayerEventEntity> ApplySort(
+        IQueryable<PlayerEventEntity> rows, WireEventSort? sort) => sort switch
     {
-        1 => rows.OrderByDescending(e => e.CreatedAt),
-        2 => rows.OrderBy(e => e.EndsAt),
+        WireEventSort.Attendance => rows
+            .OrderByDescending(e => db.PlayerEventResponses.Count(r => r.EventId == e.Id && r.Response != NotGoingResponse))
+            .ThenBy(e => e.StartsAt),
         _ => rows.OrderBy(e => e.StartsAt),
     };
 
@@ -741,7 +741,7 @@ public class PlayerEventsController(
 
     private async Task<List<long>> ClubRoomIdsAsync(IReadOnlyCollection<long> clubIds)
     {
-        var memberships = db.ClubMemberships.AsQueryable();
+        var memberships = db.ClubMemberships.Where(m => (m.Permissions & ClubService.NotAMember) == 0);
         if (clubIds.Count > 0)
         {
             var ids = clubIds.ToList();
@@ -841,7 +841,8 @@ public class PlayerEventsController(
         var imageName = await ReadStringFieldAsync("ImageName", "imageName");
         if (imageName is not null) extras.ImageName = Clamp(imageName.Trim(), 128);
 
-        if (await ReadIntFieldAsync("Accessibility", "accessibility") is int accessibility)
+        if (WireEnum.Parse<WireAccessibility>(
+                await ReadStringFieldAsync("Accessibility", "accessibility")) is int accessibility)
             extras.Accessibility = accessibility;
         if (await ReadBoolFieldAsync("IsMultiInstance", "isMultiInstance") is bool multi)
             extras.IsMultiInstance = multi;
@@ -1117,7 +1118,8 @@ public class PlayerEventsController(
     {
         var evt = await GetOwnedEventAsync(eventId);
         if (evt is null) return NotFound();
-        var value = await ReadIntFieldAsync("accessibility", "Accessibility", "value");
+        var value = WireEnum.Parse<WireAccessibility>(
+            await ReadStringFieldAsync("accessibility", "Accessibility", "value"));
         if (value is not int accessibility) return BadRequest("missing_accessibility");
         var extras = (await LoadExtrasAsync(new[] { evt }))[evt.Id];
         extras.Accessibility = accessibility;
@@ -1204,7 +1206,8 @@ public class PlayerEventsController(
         var clubId = await ReadLongFieldAsync("clubId", "ClubId", "value");
         if (clubId is long id && id > 0)
         {
-            if (!await db.ClubMemberships.AnyAsync(m => m.ClubId == id && m.PlayerId == Me))
+            if (!await db.ClubMemberships.AnyAsync(m => m.ClubId == id && m.PlayerId == Me
+                    && (m.Permissions & ClubService.NotAMember) == 0))
                 return Forbid();
             extras.ClubId = id;
         }

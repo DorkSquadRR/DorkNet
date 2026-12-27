@@ -91,8 +91,13 @@ public class VersionCheckController(
             buildId, platform, versionKey ?? "(unmapped)", status,
             status == VersionStatus_ValidForPlay ? "ValidForPlay" : "UpdateRequired");
 
-        // Wire shape verified against KMDHPCHFADM_NestedType_JFKEIPDCCHH.txt:
-        // single key "VersionStatus" (PascalCase, case-sensitive — LitJson).
-        return Ok(new { VersionStatus = status });
+        // 2023 reader GACOLGJKHBI: VersionStatus plus UpdateNotificationStage
+        // (MEHPMLBHDOJ: None 0, Silent 1, Warn 2, Prompt 3, Require 4). The
+        // 2020 client read only VersionStatus.
+        return Ok(new
+        {
+            VersionStatus = status,
+            UpdateNotificationStage = allowed ? 0 : 4,
+        });
     }
 }

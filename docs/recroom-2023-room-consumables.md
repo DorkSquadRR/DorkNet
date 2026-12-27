@@ -37,7 +37,7 @@ the wire (`roomConsumable` vs `roomconsumable`); ASP.NET matches both.
 | GET | `{0}/v1/roomConsumable/{id}` | single desc |
 | GET | `{0}/v1/roomConsumable/{id}/isOwned` | "do non-creators hold stock" (bare bool) |
 | POST | `{0}/v1/roomConsumable` | create (no id in body) / update (id in body); body = desc DTO |
-| DELETE | `{0}/v1/roomConsumable/{id}` | soft delete; response = bare status int |
+| DELETE | `{0}/v1/roomConsumable/{id}` | soft delete; response = `{Status, Consumable}` |
 | POST | `{0}/v1/roomconsumable/{id}/purchase/tokens` | buy one with tokens |
 | POST | `{0}/v1/roomconsumable/{id}/purchase/currency` | buy one with a room currency |
 | POST | `{0}/v1/roomConsumable/{id}/consume` | spend one unit |
@@ -103,7 +103,7 @@ Consume body is the bare code pair (`CFOBCEPBBHA`, formatter
 ## Responses
 
 Create/update (`GFKDAADENEE`): `{ "Status": 0, "Consumable": {…desc…} }`.
-Delete: bare status int (`0`).
+Delete: the same `{ "Status": 0, "Consumable": {…desc…} }`, with the deleted item.
 Consume (`BGHBAILNNJJ`, formatter `LPFAFIGAIOE`):
 `{ "Status": 0, "InventoryItem": {…inventory row…} }`.
 

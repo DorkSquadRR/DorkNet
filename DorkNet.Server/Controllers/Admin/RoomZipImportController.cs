@@ -178,6 +178,8 @@ public class RoomZipImportController(
         public int? MaxPlayers { get; set; }
         public bool? CloningAllowed { get; set; }
         public bool? DisableMicAutoMute { get; set; }
+        public bool? DisableRoomComments { get; set; }
+        public bool? EncryptVoiceChat { get; set; }
         public StatsDto? Stats { get; set; }
         public List<TagDto>? Tags { get; set; }
         public List<SubRoomDto>? SubRooms { get; set; }
@@ -1281,6 +1283,8 @@ public class RoomZipImportController(
                 RoomWarningMask = details.WarningMask ?? 0,
                 CustomRoomWarning = details.CustomWarning ?? string.Empty,
                 DisableMicAutoMute = details.DisableMicAutoMute ?? false,
+                DisableRoomComments = details.DisableRoomComments ?? false,
+                EncryptVoiceChat = details.EncryptVoiceChat ?? false,
                 LocationReplicationId = entryLocation,
                 TagsCsv = EnsureStudioTags(JoinTags(details.Tags), entries.ContainsKey(studioDetailsKey)),
                 CheerCount = details.Stats?.CheerCount ?? 0,
