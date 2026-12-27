@@ -5,7 +5,7 @@ Sideload-patches the **Meta Quest** build of Rec Room **2023.03.21**
 
 It is the Quest counterpart of `DorkNet.ClientMod` (the PC MelonLoader mod) plus
 `tools/patch-client.ps1` (the PC Photon byte-patch). Android/IL2CPP has no
-MelonLoader, so everything is done in **one injected native library**
+MelonLoader, so everything starts from **one injected native library**
 (`libdorknet.so`): it is added as a `DT_NEEDED` entry on `libmain.so` so the
 loader maps it before Unity, then it installs arm64 inline hooks at addresses
 resolved from the build's own `dump.cs`.
@@ -31,6 +31,7 @@ Photon shards with PC DorkNet players with no server-side version change.
 | hile-warning / unknown-DLL / file-hash / ToxMod callbacks | neutralised so a re-signed, hook-loaded client is not warned/quit | `ClientMod` AntiTamper/ToxMod/FileHash |
 | integrity report + quit funnels | **log only** — names any new rejection in logcat | — |
 | Oculus `ovr_*` platform calls | (no-Meta build only) pass the entitlement / user-proof / logged-in-user requests Meta refuses for the renamed app (including the SDK's second check on the inner native message), answering the logged-in user with the placeholder user id `1` | — |
+| `HTTPUpdateDelegator.Update`, `PageWrapper.Initialize`, `RemoteVideoPlayer.Awake` | run the **Video page** in the watch (next section), unless `WatchVideoPage = false` | `ClientMod` VideoWatchPage |
 | title-screen auto-login (`TitleScreenFlowModel`) | a headset with no remembered account opens the **sign-in page** instead of auto-creating an account (`AutoCreateAccount = true` restores Rec Room's behaviour) | — |
 
 ### Two builds, selected by `OculusAppId`
@@ -47,6 +48,31 @@ Photon shards with PC DorkNet players with no server-side version change.
   "remembered logins". **Never** add a server rule that accepts platform id `1`
   as an identity.
 
+### The Video page
+
+The watch page for Plex on Remote Video Players is the PC mod's own C# code:
+`mod/` compiles four files of `DorkNet.ClientMod` with .NET's NativeAOT into
+`libdorknet_mod.so`, a native library that needs no .NET on the headset. The
+rest of `mod/` replaces what MelonLoader provides on PC:
+
+- `Il2Cpp.cs`: the functions `libil2cpp.so` exports.
+- `Reflection.cs`: `Type`, `MethodInfo` and the like on top of those. The
+  shared code finds game types and methods by name with them, so it needs no
+  addresses.
+- `Game.cs`: arrays, strings and Android's fonts. `Web.cs`: requests through
+  the game's own HTTP client.
+- `Mod.cs`: what `libdorknet.so` calls, all on the game's main thread. After an
+  unexpected error the page turns itself off and the game goes on.
+
+A name missing from the game shows in the log as
+`off: this game version lacks ...`. There is no mpv on Quest: videos play in
+the game's own player.
+
+The same code also builds for Windows (`dotnet publish DorkNet.Quest/mod -r
+win-x64`), where IL2CPP exports the same functions from `GameAssembly.dll`. A
+small loader mod that calls the `dorknet_mod_*` functions can then test it in
+the PC game.
+
 ## Prerequisites
 
 - **Android NDK** r27c-class (`ANDROID_NDK`, or `ndk/<ver>` under
@@ -54,6 +80,8 @@ Photon shards with PC DorkNet players with no server-side version change.
 - **Android SDK build-tools** (`zipalign`, `apksigner`) — `ANDROID_SDK_ROOT`.
 - **apktool** `apktool.jar` (`APKTOOL_JAR`, or next to `ANDROID_SDK_ROOT`).
 - **JDK** (`keytool` for the debug keystore; apksigner needs a JRE).
+- **.NET 10 SDK** (`DOTNET_ROOT`, on `PATH`, or `--dotnet`) — compiles the
+  Video page, with the NDK's linker. Not needed with `WatchVideoPage = false`.
 - **Python 3** with **LIEF** (`pip install lief`) — the `DT_NEEDED` injection.
 - **[Il2CppDumper](https://github.com/Perfare/Il2CppDumper)** — to produce
   `dump.cs` for the target APK (see below).
@@ -112,8 +140,8 @@ The package contains game binaries from your store copy, so only share it with
 people who own the game.
 
 `build.py build` chains: resolve targets → generate headers → compile
-`libdorknet.so` → apktool decode → package rename + LAUNCHER + manifest →
-app name (`AppName`) → drop the library in + `DT_NEEDED` it onto `libmain.so` → apktool build →
+`libdorknet.so` and `libdorknet_mod.so` → apktool decode → package rename + LAUNCHER + manifest →
+app name (`AppName`) → drop the libraries in + `DT_NEEDED` `libdorknet.so` onto `libmain.so` → apktool build →
 zipalign → apksigner (v2+v3). Without `--keystore` it generates a fresh debug
 keystore in the work dir on first run. **Keep that keystore** and pass it with
 `--keystore` from then on — Meta ties tokens to app id + package
@@ -194,7 +222,9 @@ adb logcat -d -s DORKNET
 A healthy boot logs: `DorkNet.Quest hooks loaded`, `init: build 20230317/...`,
 every `armed <target>`, then `intercepted https://ns.rec.net/ -> https://ns.<host>/`,
 `unitytls verify: forcing 0x8 -> SUCCESS`, `[http<-] 200 ...`, and
-`photon appsettings: RT=... Voice=... Chat=...`.
+`photon appsettings: RT=... Voice=... Chat=...`. For the Video page it says
+`[plex] server: ...`, then, once signed in, `[plex] available on Remote Video
+Players` or `not available` for a player the server doesn't allow.
 
 | Symptom | Likely cause |
 | --- | --- |
@@ -206,6 +236,7 @@ every `armed <target>`, then `intercepted https://ns.rec.net/ -> https://ns.<hos
 | multiplayer never connects | Photon app ids not set in the cfg |
 | Quest and PC players never see each other's rooms | `PhotonRegion` differs from the PC ClientMod `PhotonCloudRegion` |
 | "Unable to load Oculus user account" | old build (before the GetLoggedInUser bypass), or a Meta build whose app id the account isn't entitled to |
+| `no Video page: ...`, or `[video] off after an error ...` | the page is off, the game is unaffected; the rest of the line says why |
 | game restarts while "creating a new account" | `AutoCreateAccount = true` on a server with sign-ups off — set it to `false` so the sign-in page opens |
 
 ## Layout
@@ -213,6 +244,7 @@ every `armed <target>`, then `intercepted https://ns.rec.net/ -> https://ns.<hos
 | Path | Purpose |
 | --- | --- |
 | `src/dorknet_quest.cpp` | all hooks + init |
+| `mod/` | the Video page: `libdorknet_mod.so`, with code from `DorkNet.ClientMod` |
 | `src/config.h` / `config.cpp` | compile-time defaults + runtime cfg loader |
 | `src/third_party/And64InlineHook/` | vendored arm64 inline hooker (MIT, © Rprop) |
 | `targets/spec.json` | target signatures (class header + method), build-independent |

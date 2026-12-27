@@ -20,7 +20,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
-using Il2CppInterop.Runtime.InteropTypes;
+using System.Text.Json.Nodes;
 
 namespace DorkNet.ClientMod;
 
@@ -89,7 +89,7 @@ internal static class VideoRoom
     }
 
     /// <summary>Whether we hold this video for the others.</summary>
-    public static bool Waiting(object gadget) => _hold is { } h && Pointer(h.Gadget) == Pointer(gadget);
+    public static bool Waiting(object gadget) => _hold is { } h && Game.Pointer(h.Gadget) == Game.Pointer(gadget);
 
     /// <summary>How many of the players who say are ready, once known.</summary>
     public static (int Ready, int Of)? WaitingFor(object gadget) =>
@@ -124,7 +124,7 @@ internal static class VideoRoom
         if (now >= h.NextAsk && !h.Asking)
         {
             (h.Asking, h.NextAsk) = (true, now + 1);
-            PlexPanel.Run(b, "room/ready", JsonSerializer.Serialize(new { VideoUrl = h.Url }), answer =>
+            PlexPanel.Run(b, "room/ready", new JsonObject { ["VideoUrl"] = h.Url }.ToJsonString(), answer =>
             {
                 h.Asking = false;
                 h.NoAnswer = answer is null;
@@ -178,15 +178,13 @@ internal static class VideoRoom
 
     private static void Scan(PlexPanel.Bindings b)
     {
-        var found = b.FindObjects.Invoke(null, new[] { b.PlayerIl2CppType });
         var now = new List<Watched>();
-        for (var i = 0; i < PlexPanel.Bindings.Count(found) && now.Count < MaxReported; i++)
+        foreach (var gadget in PlexPanel.VideoPlayers(b))
         {
-            if (PlexPanel.Bindings.Item(found, i) is not { } o) continue;
-            var gadget = PlexPanel.Bindings.As(o, b.PlayerType);
+            if (now.Count == MaxReported) break;
             var url = PlexPanel.VideoUrl(b, gadget);
             if (!url.StartsWith("plex/", StringComparison.Ordinal) || PlexPanel.Playback(b, gadget) == 0) continue;
-            var known = Playing.FirstOrDefault(w => Pointer(w.Gadget) == Pointer(gadget) && w.Url == url);
+            var known = Playing.FirstOrDefault(w => Game.Pointer(w.Gadget) == Game.Pointer(gadget) && w.Url == url);
             if (known is null) AskSoon(); // its tracks, before the first picture if possible
             now.Add(known ?? new Watched(gadget, url));
         }
@@ -214,18 +212,17 @@ internal static class VideoRoom
         _asking = true;
         _told = States(b);
         _nextReport = now + ReportSeconds;
-        var screens = Playing.Where(w => !b.IsNull(w.Gadget)).Select(w =>
-        {
-            return new
+        var screens = new JsonArray();
+        foreach (var w in Playing.Where(w => !b.IsNull(w.Gadget)))
+            screens.Add((JsonNode)new JsonObject
             {
-                VideoUrl = w.Url,
-                State = StateOf(b, w.Gadget),
-                Position = PlexPanel.Progress(b, w.Gadget)?.Position ?? 0,
-                w.Drift,
-                AnyFormat = MpvScreens.StateOf(w.Gadget) is not null,
-            };
-        }).ToList();
-        PlexPanel.Run(b, "room/report", JsonSerializer.Serialize(new { Screens = screens }), answer =>
+                ["VideoUrl"] = w.Url,
+                ["State"] = StateOf(b, w.Gadget),
+                ["Position"] = PlexPanel.Progress(b, w.Gadget)?.Position ?? 0,
+                ["Drift"] = w.Drift,
+                ["AnyFormat"] = MpvScreens.StateOf(w.Gadget) is not null,
+            });
+        PlexPanel.Run(b, "room/report", new JsonObject { ["Screens"] = screens }.ToJsonString(), answer =>
         {
             _asking = false;
             if (answer is not { } json)
@@ -241,6 +238,4 @@ internal static class VideoRoom
 
     private static Track? Read(JsonElement track) => track.ValueKind != JsonValueKind.Object ? null
         : new(track.GetProperty("Id").GetInt64(), track.GetProperty("Index") is { ValueKind: JsonValueKind.Number } i ? i.GetInt32() : null);
-
-    private static IntPtr Pointer(object o) => ((Il2CppObjectBase)o).Pointer;
 }

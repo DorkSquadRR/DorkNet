@@ -30,20 +30,19 @@
 //
 // All game and engine members go through reflection (this project never
 // references game assemblies) and are looked up in one place, Bindings.
+//
+// This file, VideoRoom, VideoWatchPage and WatchUi are also compiled into the
+// Quest build (DorkNet.Quest/mod), which has its own Type and MethodInfo that
+// talk to IL2CPP directly. What differs between the two is in Game and Web.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
-using System.Net;
-using System.Net.Http;
-using System.Net.Http.Headers;
 using System.Numerics;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
-using System.Threading.Tasks;
-using Il2CppInterop.Runtime.InteropTypes;
-using Il2CppInterop.Runtime.InteropTypes.Arrays;
+using System.Text.Json.Nodes;
 
 namespace DorkNet.ClientMod;
 
@@ -61,7 +60,6 @@ internal static class PlexPanel
 
     private static Bindings? _b;
     private static bool _off;
-    private static HttpClient? _http;
 
     // The game's API server, from its own requests.
     private static volatile string? _origin;
@@ -194,14 +192,26 @@ internal static class PlexPanel
         return null;
     }
 
+    // The game's video players, each from when it appears. Searching the scene
+    // for them takes 10 ms on a fast PC: a dropped frame in VR.
+    private static readonly List<object> Appeared = new();
+
+    /// <summary>Harmony postfix on RemoteVideoPlayer.Awake.</summary>
+    public static void PlayerAppeared_Postfix(object __instance) => Appeared.Add(__instance);
+
+    /// <summary>The video players in the room.</summary>
+    public static List<object> VideoPlayers(Bindings b)
+    {
+        Appeared.RemoveAll(b.IsNull);
+        return Appeared.Where(p => b.ActiveInScene.Invoke(b.ComponentGameObject.Invoke(p, null), null) is true)
+            .Select(p => Bindings.As(p, b.PlayerType)).ToList();
+    }
+
     private static void Scan(Bindings b)
     {
         _camera = null; // another one may have taken over
         Players.Clear();
-        var found = b.FindObjects.Invoke(null, new[] { b.PlayerIl2CppType });
-        var count = Bindings.Count(found);
-        for (var i = 0; i < count; i++)
-            if (Bindings.Item(found, i) is { } o) Players.Add(Bindings.As(o, b.PlayerType));
+        Players.AddRange(VideoPlayers(b));
         if (Players.Count == 0) Explain("no button: no Remote Video Player in this room");
     }
 
@@ -517,7 +527,7 @@ internal static class PlexPanel
         var player = _player;
         _shownUrl = VideoUrl(b, player);
         _shownPlayback = Playback(b, player);
-        var body = JsonSerializer.Serialize(new { State = _state, Action = Pending.Dequeue(), Playback = _shownPlayback, VideoUrl = _shownUrl });
+        var body = new JsonObject { ["State"] = _state, ["Action"] = Pending.Dequeue(), ["Playback"] = _shownPlayback, ["VideoUrl"] = _shownUrl }.ToJsonString();
         Run(b, "panel", body, answer =>
         {
             _busy = false;
@@ -573,14 +583,14 @@ internal static class PlexPanel
     /// runs back on it, with null when there was no usable answer. A
     /// <paramref name="body"/> makes it a POST.</summary>
     public static void Run(Bindings b, string path, string? body, Action<JsonElement?> done) => Send<JsonElement?>(b, path, body, done,
-        async content => JsonDocument.Parse(await content.ReadAsStringAsync().ConfigureAwait(false)).RootElement,
+        content => JsonDocument.Parse(content).RootElement,
         missing: path == "status" ? JsonDocument.Parse("{}").RootElement : null); // a server without this feature
 
     /// <summary>The same for a picture.</summary>
     public static void Fetch(Bindings b, string path, Action<byte[]?> done) =>
-        Send<byte[]?>(b, path, null, done, async content => await content.ReadAsByteArrayAsync().ConfigureAwait(false), missing: null);
+        Send<byte[]?>(b, path, null, done, content => content, missing: null);
 
-    private static void Send<T>(Bindings b, string path, string? body, Action<T?> done, Func<HttpContent, Task<T?>> read, T? missing)
+    private static void Send<T>(Bindings b, string path, string? body, Action<T?> done, Func<byte[], T?> read, T? missing)
     {
         var (origin, token) = (_origin, b.SessionToken());
         if (origin is null || token is null) // signed out meanwhile
@@ -588,35 +598,20 @@ internal static class PlexPanel
             Finished.Enqueue(() => done(default));
             return;
         }
-        var http = _http ??= CreateHttp();
         // Without what the player typed.
         var name = path.Split('?')[0];
-        Task.Run(async () =>
+        Web.Send(origin + "api/plex/v1/" + path, token, body, (status, content, problem) =>
         {
             T? answer = default;
             try
             {
-                using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, origin + "api/plex/v1/" + path);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-                if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
-                using var response = await http.SendAsync(request).ConfigureAwait(false);
-                if (response.IsSuccessStatusCode) answer = await read(response.Content).ConfigureAwait(false);
-                else if (missing is not null && response.StatusCode == HttpStatusCode.NotFound) answer = missing;
-                else Mod.Log.Warning($"[plex] {name}: the server answered {(int)response.StatusCode}");
+                if (status is >= 200 and < 300) answer = read(content);
+                else if (missing is not null && status == 404) answer = missing;
+                else Mod.Log.Warning($"[plex] {name}: {problem ?? $"the server answered {status}"}");
             }
-            catch (Exception ex)
-            {
-                Mod.Log.Warning($"[plex] {name}: {ex.Message}");
-            }
+            catch (Exception ex) { Mod.Log.Warning($"[plex] {name}: {ex.Message}"); }
             Finished.Enqueue(() => done(answer));
         });
-    }
-
-    private static HttpClient CreateHttp()
-    {
-        var handler = new HttpClientHandler { AllowAutoRedirect = false }; // the session goes to its own server only
-        if (Mod.Cfg.EnableTlsTrustBypass) handler.ServerCertificateCustomValidationCallback = (_, _, _, _) => true;
-        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(20) };
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────
@@ -786,7 +781,7 @@ internal static class PlexPanel
                 _texture = b.NewTexture.Invoke(new[] { 2, 2, Enum.ToObject(b.TextureFormat, rgba32), true });
                 b.SetMainTexture.Invoke(_material, new[] { _texture });
             }
-            b.LoadImage.Invoke(null, new[] { _texture, new Il2CppStructArray<byte>(image) });
+            b.LoadImage.Invoke(null, new[] { _texture, Game.Bytes(image) });
         }
 
         public void Layer(Bindings b, int layer)
@@ -831,7 +826,7 @@ internal static class PlexPanel
         private const BindingFlags Declared = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
 
         private readonly Func<string, Type?> _resolve;
-        private object? _playerIl2Cpp, _rendererIl2Cpp, _meshIl2Cpp, _colliderIl2Cpp, _shader;
+        private object? _rendererIl2Cpp, _meshIl2Cpp, _colliderIl2Cpp, _shader;
 
         public List<string> Missing { get; } = new();
 
@@ -844,7 +839,7 @@ internal static class PlexPanel
         // Engine
         public readonly Type RendererType, MeshType, ColliderType, PrimitiveType, TextureFormat;
         public readonly MethodInfo Time, MainCamera, AllCameras, TargetTexture, ScreenRay, MousePosition, MouseDown, VrActive, RayOrigin, RayDirection;
-        public readonly MethodInfo FindObjects, Destroy, SetName, ComponentGameObject, ComponentTransform, GameObjectTransform;
+        public readonly MethodInfo ActiveInScene, Destroy, SetName, ComponentGameObject, ComponentTransform, GameObjectTransform;
         public readonly MethodInfo CreatePrimitive, GetComponent, ChildComponents, SetActive, GetLayer, SetLayer;
         public readonly MethodInfo GetPosition, SetPosition, GetRotation, SetRotation, SetScale;
         public readonly MethodInfo RendererBounds, SetMaterial, BoundsCenter, BoundsExtents;
@@ -911,7 +906,6 @@ internal static class PlexPanel
             RayDirection = M(ray, "get_direction");
 
             var unityObject = T("UnityEngine.Object");
-            FindObjects = M(unityObject, "FindObjectsOfType", "Type");
             Destroy = M(unityObject, "Destroy", "Object");
             SetName = M(unityObject, "set_name", "String");
             _objectEquals = M(unityObject, "op_Equality", "Object", "Object");
@@ -919,6 +913,7 @@ internal static class PlexPanel
             ComponentGameObject = M(component, "get_gameObject");
             ComponentTransform = M(component, "get_transform");
             var gameObject = T("UnityEngine.GameObject");
+            ActiveInScene = M(gameObject, "get_activeInHierarchy");
             PrimitiveType = T("UnityEngine.PrimitiveType");
             CreatePrimitive = M(gameObject, "CreatePrimitive", "PrimitiveType");
             GetComponent = M(gameObject, "GetComponent", "Type");
@@ -965,7 +960,6 @@ internal static class PlexPanel
             NewColor = C(T("UnityEngine.Color"), "Single", "Single", "Single", "Single");
         }
 
-        public object PlayerIl2CppType => _playerIl2Cpp ??= Il2CppTypeOf(PlayerType);
         public object RendererIl2CppType => _rendererIl2Cpp ??= Il2CppTypeOf(RendererType);
         public object MeshIl2CppType => _meshIl2Cpp ??= Il2CppTypeOf(MeshType);
         public object ColliderIl2CppType => _colliderIl2Cpp ??= Il2CppTypeOf(ColliderType);
@@ -987,9 +981,8 @@ internal static class PlexPanel
             try
             {
                 // The buffer is pooled, so it can be longer than the token.
-                if (_tokenBytes.Invoke(token, null) is not Il2CppStructArray<byte> buffer) return null;
-                var bytes = new byte[Math.Clamp((int)_tokenLength.Invoke(token, null)!, 0, buffer.Length)];
-                for (var i = 0; i < bytes.Length; i++) bytes[i] = buffer[i];
+                if (_tokenBytes.Invoke(token, null) is not { } buffer) return null;
+                var bytes = Game.Bytes(buffer, (int)_tokenLength.Invoke(token, null)!);
                 return bytes.Length == 0 ? null : Encoding.UTF8.GetString(bytes);
             }
             finally { _clearToken.Invoke(token, null); }
@@ -1000,7 +993,7 @@ internal static class PlexPanel
 
         /// <summary>The same object seen as a more specific wrapper type.</summary>
         public static object As(object o, Type type) =>
-            type.IsInstanceOfType(o) ? o : Activator.CreateInstance(type, ((Il2CppObjectBase)o).Pointer)!;
+            Game.As(o, type);
 
         /// <summary>Unlit, see-through and drawn for both eyes; the first is
         /// in any build that uses sprites.</summary>
@@ -1012,21 +1005,11 @@ internal static class PlexPanel
             throw new InvalidOperationException("no usable shader in this build");
         }
 
-        public static int Count(object? array) => array?.GetType().GetProperty("Length")?.GetValue(array) as int? ?? 0;
+        public static int Count(object? array) => array is null ? 0 : Game.Count(array);
 
-        public static object? Item(object? array, int i) =>
-            array?.GetType().GetMethod("get_Item", new[] { typeof(int) })?.Invoke(array, new object[] { i });
+        public static object? Item(object? array, int i) => array is null ? null : Game.Item(array, i);
 
-        protected static object Il2CppTypeOf(Type type)
-        {
-            foreach (var m in typeof(Il2CppInterop.Runtime.Il2CppType).GetMethods(BindingFlags.Public | BindingFlags.Static))
-            {
-                var ps = m.GetParameters();
-                if (m.Name != "From" || m.IsGenericMethodDefinition || ps.Length != 1 || ps[0].ParameterType != typeof(Type)) continue;
-                if (m.Invoke(null, new object[] { type }) is { } found) return found;
-            }
-            throw new InvalidOperationException($"no il2cpp type for {type.Name}");
-        }
+        protected static object Il2CppTypeOf(Type type) => Game.TypeOf(type);
 
         // Null-tolerant, so one missing member doesn't hide the rest.
         protected static Type ParameterType(MethodInfo? m) => m?.GetParameters()[0].ParameterType!;

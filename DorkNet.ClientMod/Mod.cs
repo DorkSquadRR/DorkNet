@@ -262,7 +262,9 @@ public class Mod : MelonMod
         if (Cfg.PlexPanel || Cfg.WatchVideoPage || Cfg.MpvPlayer)
         {
             _plexPanelArmed = TryPatchByName("BestHTTP.HTTPRequest", "Send",
-                                             prefix: nameof(PlexPanel.HttpSend_Prefix));
+                                             prefix: nameof(PlexPanel.HttpSend_Prefix))
+                              && TryPatchByName("RecRoom.Core.Creation.Videos.RemoteVideoPlayer", "Awake",
+                                                postfix: nameof(PlexPanel.PlayerAppeared_Postfix));
         }
 
         // The watch page for them.

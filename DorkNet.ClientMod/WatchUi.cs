@@ -20,9 +20,6 @@ using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Text;
-using Il2CppInterop.Runtime;
-using Il2CppInterop.Runtime.InteropTypes;
-using Il2CppInterop.Runtime.InteropTypes.Arrays;
 
 namespace DorkNet.ClientMod;
 
@@ -40,7 +37,7 @@ internal sealed class WatchUi : PlexPanel.Bindings
     private object? _workbench;
 
     private readonly MethodInfo _getName, _dontDestroy, _destroyNow, _instantiate, _load;
-    private readonly MethodInfo _componentsIn, _addComponent, _activeSelf, _activeInScene, _il2CppType, _typeName;
+    private readonly MethodInfo _componentsIn, _addComponent, _activeSelf, _il2CppType, _typeName;
     private readonly MethodInfo _parent, _setParent, _child, _childCount, _setIndex, _index;
     private readonly MethodInfo _anchorMin, _anchorMax, _pivot, _anchored, _getAnchored, _sizeDelta, _rect, _rectWidth, _rectHeight;
     private readonly MethodInfo _newFontAsset, _spareFonts, _rightToLeft;
@@ -84,7 +81,6 @@ internal sealed class WatchUi : PlexPanel.Bindings
         _componentsIn = M(_gameObjectType, "GetComponentsInChildren", "Type", "Boolean");
         _addComponent = M(_gameObjectType, "AddComponent", "Type");
         _activeSelf = M(_gameObjectType, "get_activeSelf");
-        _activeInScene = M(_gameObjectType, "get_activeInHierarchy");
         var il2CppObject = T("Il2CppSystem.Object");
         _il2CppType = M(il2CppObject, "GetIl2CppType");
         _typeName = M(T("Il2CppSystem.Reflection.MemberInfo"), "get_Name");
@@ -270,9 +266,7 @@ internal sealed class WatchUi : PlexPanel.Bindings
     /// address, so Back returns to each one.</summary>
     public void Open(object from, object route, string key, string data)
     {
-        var routes = Activator.CreateInstance(_newAddress.GetParameters()[0].ParameterType, 1L)!;
-        routes.GetType().GetMethod("set_Item", new[] { typeof(int), route.GetType() })!.Invoke(routes, new[] { 0, route });
-        var address = _newAddress.Invoke(new[] { routes });
+        var address = _newAddress.Invoke(new[] { Game.ArrayOf(_newAddress.GetParameters()[0].ParameterType, route) });
         Put(_addressData.Invoke(address, null)!, key, _toObject.Invoke(null, new object[] { data })!);
         _goTo.Invoke(null, new[] { Go(from), address, false });
     }
@@ -287,15 +281,14 @@ internal sealed class WatchUi : PlexPanel.Bindings
         var data = _addressData.Invoke(address, null)!;
         if (!Has(data, key)) return "";
         // As the plain object it's stored as, ToString would give its type.
-        return data.GetType().GetMethod("get_Item")!.Invoke(data, new object[] { key }) is { } value
-            ? IL2CPP.Il2CppStringToManaged(Pointer(value)) : "";
+        return Game.Method(data, "get_Item")!.Invoke(data, new object[] { key }) is { } value ? Game.Text(value) : "";
     }
 
     private object NewGuid(Guid id) => _parseGuid.Invoke(null, new object[] { id.ToString() })!;
     private object NewId(Guid id) => _newId.Invoke(new[] { NewGuid(id) });
 
     private static bool Has(object dictionary, object key) =>
-        dictionary.GetType().GetMethod("ContainsKey")!.Invoke(dictionary, new[] { key }) is true;
+        Game.Method(dictionary, "ContainsKey")!.Invoke(dictionary, new[] { key }) is true;
 
     /// <summary>Adds an entry. IL2CPP only contains the generic methods the
     /// game itself uses, and these do the same for a new key.</summary>
@@ -305,7 +298,7 @@ internal sealed class WatchUi : PlexPanel.Bindings
         foreach (var name in new[] { "set_Item", "Add", "TryAdd" })
             try
             {
-                dictionary.GetType().GetMethod(name)?.Invoke(dictionary, new[] { key, value });
+                Game.Method(dictionary, name)?.Invoke(dictionary, new[] { key, value });
                 if (Has(dictionary, key)) return;
             }
             catch (TargetInvocationException ex) { problem ??= ex.InnerException; }
@@ -322,7 +315,7 @@ internal sealed class WatchUi : PlexPanel.Bindings
     /// <summary>Whether a page is the one on show. The ones Back leads to
     /// stay active; the game only turns their canvas off.</summary>
     public bool Showing(object page) =>
-        _activeInScene.Invoke(Go(page), null) is true
+        ActiveInScene.Invoke(Go(page), null) is true
         && (Part(Parent(page), _wrapperType) is not { } wrapper
             || _wrapperCanvas.Invoke(wrapper, null) is not { } canvas || IsNull(canvas)
             || _isOn.Invoke(canvas, null) is true);
@@ -460,32 +453,23 @@ internal sealed class WatchUi : PlexPanel.Bindings
         _setText.Invoke(label, new object[] { text });
     }
 
-    // The game's fonts have few letters beyond Latin and Cyrillic ones, but
-    // Windows has them all.
-    private static readonly (char From, char To, string File)[] Fonts =
-    {
-        ('\u0370', '\u08FF', "segoeui.ttf"), ('\uFB1D', '\uFDFF', "segoeui.ttf"), ('\uFE70', '\uFEFC', "segoeui.ttf"),
-        ('\u0E00', '\u0E7F', "LeelawUI.ttf"),
-        ('\u1100', '\u11FF', "malgun.ttf"), ('\uAC00', '\uD7AF', "malgun.ttf"),
-        ('\u3000', '\u30FF', "YuGothM.ttc"), ('\u3400', '\u9FFF', "YuGothM.ttc"), ('\u3400', '\u9FFF', "msyh.ttc"),
-        ('\uFF00', '\uFFEF', "YuGothM.ttc"),
-    };
     private readonly HashSet<string> _fontsAdded = new();
 
-    /// <summary>Lets the game fall back to Windows' font for these letters.</summary>
+    /// <summary>The game's fonts have few letters beyond Latin and Cyrillic
+    /// ones; lets it fall back to the system's font for the others.</summary>
     private void AddFonts(string text)
     {
-        foreach (var (from, to, file) in Fonts)
+        foreach (var (from, to, file) in Game.Fonts)
         {
             if (_fontsAdded.Contains(file) || !text.Any(c => c >= from && c <= to)) continue;
             _fontsAdded.Add(file);
-            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), file);
+            var path = Path.Combine(Game.FontFolder, file);
             if (!File.Exists(path)) continue;
             try
             {
                 var fallbacks = _spareFonts.Invoke(null, null)!;
                 var font = _newFontAsset.Invoke(null, new[] { _newFont.Invoke(new object[] { path }) })!;
-                fallbacks.GetType().GetMethod("Add")!.Invoke(fallbacks, new[] { font });
+                Game.Method(fallbacks, "Add")!.Invoke(fallbacks, new[] { font });
             }
             catch (Exception ex) { Mod.Log.Warning($"[watch] can't use {file}: {(ex.InnerException ?? ex).Message}"); }
         }
@@ -603,7 +587,7 @@ internal sealed class WatchUi : PlexPanel.Bindings
         for (var i = 0; i < coverage.Length; i++)
             (pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], pixels[i * 4 + 3]) = (255, 255, 255, coverage[i]);
         var texture = NewTexture.Invoke(new[] { size, size, Enum.ToObject(TextureFormat, rgba32), false });
-        _loadPixels.Invoke(texture, new object[] { new Il2CppStructArray<byte>(pixels) });
+        _loadPixels.Invoke(texture, new object[] { Game.Bytes(pixels) });
         _upload.Invoke(texture, null);
         _dontDestroy.Invoke(null, new[] { texture });
         var sprite = _newSprite.Invoke(null, new[] { texture, _newRect.Invoke(new object[] { 0f, 0f, (float)size, (float)size }), V2(new(0.5f)) })!;
@@ -617,7 +601,7 @@ internal sealed class WatchUi : PlexPanel.Bindings
     {
         const int rgb24 = 3;
         var texture = NewTexture.Invoke(new[] { 2, 2, Enum.ToObject(TextureFormat, rgb24), false });
-        LoadImage.Invoke(null, new[] { texture, new Il2CppStructArray<byte>(image) });
+        LoadImage.Invoke(null, new[] { texture, Game.Bytes(image) });
         _showPicture.Invoke(PartBelow(node, _pictureType), new[] { texture });
         return texture;
     }
@@ -720,5 +704,5 @@ internal sealed class WatchUi : PlexPanel.Bindings
     private object V2(Vector2 v) => _newVector2.Invoke(new object[] { v.X, v.Y });
     private static object Value(MethodInfo setter, int value) => Enum.ToObject(ParameterType(setter), value);
     public static bool Same(object a, object b) => Pointer(a) == Pointer(b);
-    private static IntPtr Pointer(object o) => ((Il2CppObjectBase)o).Pointer;
+    private static IntPtr Pointer(object o) => Game.Pointer(o);
 }

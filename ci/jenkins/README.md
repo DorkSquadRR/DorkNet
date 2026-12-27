@@ -65,7 +65,9 @@ Resolve a table for another build locally with `build.py build --dump-cs`.
   - `DorkNet.ClientMod/`, `tools/build_pc.py` and `tools/patch_metadata.py`
     (plus its tests, `tools/test_patch_metadata.py`, which every PC build runs
     first) rebuild PC;
-  - `DorkNet.Quest/` rebuilds Quest;
+  - `DorkNet.Quest/` rebuilds Quest, and so do the four `DorkNet.ClientMod/`
+    files compiled into it (`PlexPanel.cs`, `VideoRoom.cs`,
+    `VideoWatchPage.cs`, `WatchUi.cs`);
   - Markdown files (`.md`, `.markdown`) never count; server, docs and CI-only pushes (including
     the `Jenkinsfile` and `ci/`) build nothing. Run those manually.
 

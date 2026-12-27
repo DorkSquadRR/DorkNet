@@ -4,7 +4,7 @@
 # (the Jenkinsfile at the repo root). Jenkins itself stays on the stock image.
 #
 #   PC      Python + .NET SDK          tools/build_pc.py
-#   Quest   Python/LIEF + JDK + Android NDK, build-tools, apktool
+#   Quest   Python/LIEF + JDK + Android NDK, build-tools, apktool, .NET SDK
 #                                      DorkNet.Quest/scripts/build.py
 #   Builds  restic + rclone            stock builds restored from the restic
 #                                      archive on the FTP (archive-restore.sh)

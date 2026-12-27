@@ -25,6 +25,7 @@ using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace DorkNet.ClientMod;
 
@@ -176,9 +177,7 @@ internal static class VideoWatchPage
     {
         _owns = ui.OwnsRoom();
         Players.Clear();
-        var found = ui.FindObjects.Invoke(null, new[] { ui.PlayerIl2CppType });
-        for (var i = 0; i < PlexPanel.Bindings.Count(found); i++)
-            if (PlexPanel.Bindings.Item(found, i) is { } o) Players.Add(PlexPanel.Bindings.As(o, ui.PlayerType));
+        Players.AddRange(PlexPanel.VideoPlayers(ui));
         if (_player is not null && !ui.IsNull(_player) && Players.FirstOrDefault(p => WatchUi.Same(p, _player)) is { } same)
             _player = same;
         else _player = null;
@@ -238,7 +237,7 @@ internal static class VideoWatchPage
         Titles[url] = null;
         // Only the server's own links: others are none of its business.
         if (url.StartsWith("plex/", StringComparison.Ordinal))
-            Ask(ui, "nowplaying", JsonSerializer.Serialize(new { VideoUrl = url }),
+            Ask(ui, "nowplaying", new JsonObject { ["VideoUrl"] = url }.ToJsonString(),
                 answer => Titles[url] = answer?.GetProperty("Title").GetString());
         return "Another video";
     }
@@ -1201,7 +1200,7 @@ internal static class VideoWatchPage
         private void AskRoom(float now, string url)
         {
             _asking = true;
-            Ask(_ui, "room/view", JsonSerializer.Serialize(new { VideoUrl = url }), answer =>
+            Ask(_ui, "room/view", new JsonObject { ["VideoUrl"] = url }.ToJsonString(), answer =>
             {
                 _asking = false;
                 // Not our room after all, or a server without this.
@@ -1269,7 +1268,7 @@ internal static class VideoWatchPage
         // ── Choices for the room ──
 
         private void Choose(string kind, long? id) =>
-            Ask(_ui, "room/choose", JsonSerializer.Serialize(new { VideoUrl = _roomFor, Kind = kind, Track = id }), answer =>
+            Ask(_ui, "room/choose", new JsonObject { ["VideoUrl"] = _roomFor, ["Kind"] = kind, ["Track"] = id }.ToJsonString(), answer =>
             {
                 if (answer is null) Say(_ui, "The server didn't take that. Try again.");
                 Answered();
@@ -1287,7 +1286,7 @@ internal static class VideoWatchPage
         private void Convert(int kbps)
         {
             var (player, url) = (_player, _roomFor);
-            Ask(_ui, "room/quality", JsonSerializer.Serialize(new { VideoUrl = url, Kbps = kbps }), answer =>
+            Ask(_ui, "room/quality", new JsonObject { ["VideoUrl"] = url, ["Kbps"] = kbps }.ToJsonString(), answer =>
             {
                 Answered();
                 if (player is null || _ui.IsNull(player) || PlexPanel.VideoUrl(_ui, player) != url) return;

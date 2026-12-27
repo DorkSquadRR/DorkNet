@@ -253,7 +253,8 @@ over, ±30 seconds, play, pause and stop. For Plex titles it also has
   Conversions carry only the usual sound track, and only subtitles that Plex
   has as separate files.
 - **In this room**: whether each player is in sync, how far behind or ahead
-  they are, or still loading. Players without the PC mod show as unknown.
+  they are, or still loading. Players without the PC mod, also those on
+  Quest, show as unknown.
   **Sync everyone** pauses until all of them are at the same picture.
 
 **A title starts for everyone at once.** After a pick, the room waits at the
@@ -269,6 +270,11 @@ The mod side is on by default, and the library shows only once the server says
 the player may use it. In `dorknet-clientmod.json`, `"PlexPanel": false` turns
 off the button by the screen and `"WatchVideoPage": false` the page in the
 watch. Server setup: [`docs/deploy.md`](docs/deploy.md#plex-on-remote-video-players).
+
+**On Quest** the patched client has the same page in the watch, without the
+button by the screen. Videos play in the game's own player there: Plex
+converts them, subtitles and other sound tracks aren't shown, and Stats for
+nerds has nothing to show. See [`DorkNet.Quest`](DorkNet.Quest/README.md).
 
 **Any format, with mpv (optional).** The game's own player only opens what
 Windows can decode, so the server has Plex convert most titles for it. With

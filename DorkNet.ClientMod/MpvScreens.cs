@@ -194,13 +194,8 @@ internal static class MpvScreens
     /// <summary>Starts what should be playing nearby.</summary>
     private static void Scan(Bindings b)
     {
-        var found = b.FindObjects.Invoke(null, new[] { b.PlayerIl2CppType });
-        var gadgets = new List<object>();
-        for (var i = 0; i < Bindings.Count(found); i++)
-            if (Bindings.Item(found, i) is { } o) gadgets.Add(Bindings.As(o, b.PlayerType));
-
         var ear = Ear(b);
-        foreach (var gadget in gadgets.OrderBy(g => Vector3.Distance(ear, b.Position(b.ComponentTransform.Invoke(g, null)!))))
+        foreach (var gadget in PlexPanel.VideoPlayers(b).OrderBy(g => Vector3.Distance(ear, b.Position(b.ComponentTransform.Invoke(g, null)!))))
         {
             if (Screens.Count >= MaxPlaying) return;
             var key = Pointer(gadget);
