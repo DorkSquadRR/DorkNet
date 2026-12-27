@@ -59,10 +59,15 @@ that outer check.
 
 ## Navigation
 
+![Overview: server checks, players online, reports, live rooms and admin activity](images/admin/overview.png)
+
 A menu on the left lists every page, with counts for players online, bans,
 live rooms, open reports and server problems. On a phone it opens from the
 menu button. The search box at the top (`Ctrl K`, or `/` outside a field)
-finds players, rooms, pages and single settings.
+finds players, rooms, pages and single settings, and acts on a player by
+name.
+
+![Typing "kick fern" in the search box offers to kick that player](images/admin/search.png)
 
 | Group | Page | Route | What it does |
 |---|---|---|---|
@@ -91,6 +96,12 @@ Filters, tabs and sorting live in the address, so a view can be bookmarked.
 Addresses from earlier versions (`/content?tab=tips`, `/players?tab=bans`,
 `/logs`, …) redirect to the page that replaced them; the list is in
 `admin-ui/src/App.tsx`.
+
+More pictures: [Reports](images/admin/reports.png),
+[Players](images/admin/players.png), [one player](images/admin/player.png),
+[Store](images/admin/store.png), [Health](images/admin/health.png),
+[Settings](images/admin/settings.png), [dark theme](images/admin/overview-dark.png),
+[phone](images/admin/phone.png). They show made-up players.
 
 The build refers to its files relatively, so it also works under a path
 prefix. `StaticHostExtensions.IndexFor` rewrites those references for
