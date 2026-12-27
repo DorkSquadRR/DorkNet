@@ -211,13 +211,13 @@ public static class RequestTracingExtensions
 
     // Property/field names whose values must never reach logs or the admin
     // player-log tab. Covers JSON ("password":"…") and form (password=…)
-    // bodies, case-insensitively. The closing quote in the JSON pattern
-    // anchors on the whole key, so "passwordHash" is matched but
-    // "password_confirmed_at"-style siblings of a listed key are not partial-
-    // matched. Add new keys here as new credential-bearing endpoints land.
+    // bodies, case-insensitively. Anything ENDING in password, token or secret
+    // counts (newPassword, refresh_token, login_token); the end of the key is
+    // anchored, so "password_confirmed_at" is not matched. Add new keys here
+    // as new credential-bearing endpoints land.
     private const string SecretKeys =
-        "password|passwd|pwd|passwordhash|token|accesstoken|refreshtoken|idtoken|" +
-        "secret|clientsecret|apikey|api_key|authorization|deviceauth|sessionkey";
+        @"[\w-]*(?:password|passwd|token|secret)|pwd|passwordhash|" +
+        "apikey|api_key|authorization|deviceauth|device_code|sessionkey|pin";
 
     private static string DescribeAuthPresence(HttpRequest request)
     {
@@ -229,7 +229,7 @@ public static class RequestTracingExtensions
     }
 
     private static readonly Regex JsonSecretRegex = new(
-        "(\"(?:" + SecretKeys + ")\"\\s*:\\s*)\"(?:[^\"\\\\]|\\\\.)*\"",
+        "(\"(?:" + SecretKeys + ")\"\\s*:\\s*)(?:\"(?:[^\"\\\\]|\\\\.)*\"|-?\\d+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex FormSecretRegex = new(
@@ -240,7 +240,7 @@ public static class RequestTracingExtensions
     /// response body so they never land in the request-trace log or the
     /// player-log store. Returns the input unchanged when there's nothing
     /// to redact; null/empty pass through untouched.</summary>
-    private static string? RedactSecrets(string? body)
+    public static string? RedactSecrets(string? body)
     {
         if (string.IsNullOrEmpty(body)) return body;
         if (body.IndexOf('"') < 0 && body.IndexOf('=') < 0) return body;
