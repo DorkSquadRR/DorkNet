@@ -73,9 +73,10 @@ public sealed class PlexController(PlexAccounts accounts) : ControllerBase
     [HttpGet("libraries")]
     public async Task<IActionResult> Libraries(CancellationToken ct)
     {
-        var (all, items) = await accounts.LibrariesAsync(ct);
+        var (server, all, items) = await accounts.LibrariesAsync(ct);
         return Ok(new
         {
+            Server = server,
             All = all,
             Items = items.Select(i => new { Id = i.Section.Id.ToString(CultureInfo.InvariantCulture), i.Section.Title, i.Section.Type, i.Shared }),
         });

@@ -20,8 +20,8 @@ export interface PlexStatus {
 export interface PlexSignIn { id: string; url: string; expiresAt: string }
 export interface PlexServer { id: string; name: string; owned: boolean }
 export interface PlexLibrary { id: string; title: string; type: 'movie' | 'show'; shared: boolean }
-// `all` also covers libraries added later.
-export interface PlexLibraries { all: boolean; items: PlexLibrary[] }
+// `all` also covers libraries added later; `server` is whose they are.
+export interface PlexLibraries { server: string; all: boolean; items: PlexLibrary[] }
 export interface PlexUser { id: string; name: string; hasPin: boolean }
 
 export const startSignIn = () => api<PlexSignIn>('/plex/sign-in', { method: 'POST', timeoutMs: PLEX_WAIT });

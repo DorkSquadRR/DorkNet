@@ -66,7 +66,7 @@ export function Plex() {
             </Panel>
             <Servers key={round} current={data.server?.id ?? null} onChange={reload} onSignedIn={signedIn} />
             {data.server && <>
-              <Libraries key={`l${round}-${data.server.id}`} server={data.server.id} onChange={reload} />
+              <Libraries key={`l${round}-${data.server.id}`} onChange={reload} />
               <Watcher key={`w${round}-${data.server.id}`} current={data.watcher} onChange={reload} onSignedIn={signedIn} />
             </>}
           </>}
@@ -171,10 +171,10 @@ function SignIn({ label, onDone }: { label: string; onDone: () => Promise<void> 
     let over = false;
     let asking = false;
     let timer = 0;
-    let asked = 0;
+    let asked = performance.now();
     const stop = (why: string | null) => { over = true; setAttempt(null); setError(why); };
     const ask = async () => {
-      if (over || asking || Date.now() - asked < CHECK_GAP) return;
+      if (over || asking) return;
       window.clearTimeout(timer);
       asking = true;
       try {
@@ -196,13 +196,13 @@ function SignIn({ label, onDone }: { label: string; onDone: () => Promise<void> 
         setUnsure(true);
       } finally {
         asking = false;
-        asked = Date.now();
+        asked = performance.now();
       }
       timer = window.setTimeout(ask, CHECK_EVERY);
     };
     // Browsers slow down the clock of a tab in the background, which this one
     // is while someone signs in, so ask as soon as they're back.
-    const back = () => { if (!document.hidden) void ask(); };
+    const back = () => { if (!document.hidden && performance.now() - asked >= CHECK_GAP) void ask(); };
     document.addEventListener('visibilitychange', back);
     timer = window.setTimeout(ask, CHECK_EVERY);
     return () => { over = true; window.clearTimeout(timer); document.removeEventListener('visibilitychange', back); };
@@ -324,7 +324,7 @@ function kindOf(l: PlexLibrary) {
   return l.title.toLowerCase().includes(kind.toLowerCase()) ? null : <span className="text-[13px] text-ink-400"> {kind}</span>;
 }
 
-function Libraries({ server, onChange }: { server: string; onChange: () => Promise<void> }) {
+function Libraries({ onChange }: { onChange: () => Promise<void> }) {
   const name = useId();
   const { data, error, refresh } = useLive<PlexLibraries>('/plex/libraries', 0, PLEX_WAIT);
   const { busy, error: failed, clear, run } = useChange(async () => { await Promise.all([refresh(), onChange()]); });
@@ -336,7 +336,7 @@ function Libraries({ server, onChange }: { server: string; onChange: () => Promi
   const change = (next: { all: boolean; ids: string[] }) => { setDraft(next); clear(); };
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (now && !none && await run(() => shareLibraries(server, now.all ? null : now.ids), 'Libraries saved.')) setDraft(null);
+    if (data && now && !none && await run(() => shareLibraries(data.server, now.all ? null : now.ids), 'Libraries saved.')) setDraft(null);
   };
   return (
     <Panel title="Libraries" aside="What players can browse">

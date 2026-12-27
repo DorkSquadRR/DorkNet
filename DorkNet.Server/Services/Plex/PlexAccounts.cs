@@ -127,10 +127,11 @@ public sealed partial class PlexAccounts(
         await SaveAsync(row, adminId, "plex_server", server.Name, ct);
     }
 
-    public async Task<(bool All, IReadOnlyList<(PlexSection Section, bool Shared)> Items)> LibrariesAsync(CancellationToken ct)
+    public async Task<(string Server, bool All, IReadOnlyList<(PlexSection Section, bool Shared)> Items)> LibrariesAsync(CancellationToken ct)
     {
-        var shared = (connections.Current ?? throw NoServer()).Shared;
-        return (shared is null, (await plex.GetAllSectionsAsync(ct)).Select(s => (s, shared?.Invoke(s) ?? true)).ToList());
+        var server = connections.Current ?? throw NoServer();
+        var shared = server.Shared;
+        return (server.Library, shared is null, (await plex.GetAllSectionsAsync(ct)).Select(s => (s, shared?.Invoke(s) ?? true)).ToList());
     }
 
     /// <param name="ids">Null for all, also ones added later.</param>

@@ -59,12 +59,11 @@ public sealed partial class PlexTests
         Assert.Equal(["1 Films movie True", "9 Home Videos movie True"], libraries.GetProperty("Items").EnumerateArray()
             .Select(l => $"{l.GetProperty("Id").GetString()} {l.GetProperty("Title").GetString()} {l.GetProperty("Type").GetString()} {l.GetProperty("Shared").GetBoolean()}"));
         Assert.Equal(2, (await (await Library()).Content.ReadFromJsonAsync<JsonElement>()).GetArrayLength());
-        Assert.Equal(HttpStatusCode.NoContent, (await admin.Send(HttpMethod.Put, "libraries", new { Ids = new[] { "1", "77" } })).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await admin.Send(HttpMethod.Put, "libraries", new { Ids = new[] { "1", "77" }, Server = libraries.GetProperty("Server").GetString() })).StatusCode);
         Assert.Equal("Films", Assert.Single((await (await Library()).Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray()).GetProperty("Title").GetString());
         await admin.Fails("none-selected", HttpMethod.Put, "libraries", new { Ids = Array.Empty<string>() });
         // Read before another admin changed the server: the same ids, other libraries.
         await admin.Fails("server-changed", HttpMethod.Put, "libraries", new { Ids = new[] { "9" }, Server = "srv-other" });
-        Assert.Equal(HttpStatusCode.NoContent, (await admin.Send(HttpMethod.Put, "libraries", new { Ids = new[] { "1" }, Server = FakeTv.Main })).StatusCode);
         libraries = await admin.Json(HttpMethod.Get, "libraries");
         Assert.False(libraries.GetProperty("All").GetBoolean());
         Assert.Equal([true, false], libraries.GetProperty("Items").EnumerateArray().Select(l => l.GetProperty("Shared").GetBoolean()));
