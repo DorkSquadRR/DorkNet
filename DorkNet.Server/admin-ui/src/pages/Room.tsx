@@ -1,33 +1,37 @@
-import { Tabs, TabPanel, useTabParam } from '../components/Tabs';
-import { useId, useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { api } from '../lib/api';
-import type { Player, RoomDetail, RoomInstance, RoomRoleGrant } from '../lib/types';
-import { profileImageUrl } from '../lib/types';
-import { useApi } from '../lib/useApi';
-import { PageHeader } from '../components/PageHeader';
-import { Empty } from '../components/Empty';
-import { Modal } from '../components/Modal';
+import { api, post } from '../lib/api';
+import { announceChange, useChanges } from '../lib/changes';
+import { absoluteTime, num, relativeTime, shortDate } from '../lib/format';
+import { plural } from '../lib/ops';
+import { RoomPicture } from '../components/RoomPicture';
+import type { Instance, RoomDetail, RoomRoleGrant } from '../lib/types';
+import { useLive } from '../lib/useLive';
 import { Confirm } from '../components/Confirm';
-import { PlayerAvatar } from '../components/PlayerAvatar';
+import { Empty } from '../components/Empty';
+import { LiveRoomsTable } from '../components/LiveRooms';
+import { Modal } from '../components/Modal';
+import { Loading, LoadError, Panel } from '../components/Panel';
+import { PlayerCell } from '../components/PlayerAvatar';
+import { PlayerPicker, type PickedPlayer } from '../components/PlayerPicker';
+import { PurgeRoomDialog } from '../components/PurgeRoom';
+import { SwitchRow } from '../components/settings/Fields';
+import { TabPanel, Tabs, useTabParam } from '../components/Tabs';
 import { useToast } from '../components/Toast';
-import { ArrowLeft, RefreshCw, Trash } from '../components/Icons';
 
-// Unified per-room admin view. One screen replaces what used to be
-// scattered across Rooms / RR Originals / Instances / individual edit
-// modals: general info edit, owner / co-owner / mod / host
-// management, live photon instances, recent visitors, danger zone.
+// Everything about one room: what players see, who runs it, who is inside,
+// its sub-rooms, scores and visitors.
 
 type Tab = 'general' | 'roles' | 'subrooms' | 'instances' | 'leaderboards' | 'visitors' | 'danger';
 
 const roomTabs = [
-  { key: 'general', label: 'General' },
-  { key: 'roles', label: 'Roles & ownership' },
+  { key: 'general', label: 'Details' },
+  { key: 'roles', label: 'Owner and helpers' },
   { key: 'subrooms', label: 'Sub-rooms' },
-  { key: 'instances', label: 'Live instances' },
+  { key: 'instances', label: 'Live now' },
   { key: 'leaderboards', label: 'Leaderboards' },
-  { key: 'visitors', label: 'Recent visitors' },
-  { key: 'danger', label: 'Danger zone' },
+  { key: 'visitors', label: 'Visitors' },
+  { key: 'danger', label: 'Archive or delete' },
 ] as const;
 
 const ROLE_LABEL: Record<0 | 1 | 2, string> = {
@@ -44,49 +48,35 @@ const ACCESSIBILITY: Record<number, string> = {
 
 export function Room() {
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const roomId = Number(id);
-  const { data: room, loading, error, refresh } = useApi<RoomDetail>(`/rooms/${roomId}`);
+  return Number.isSafeInteger(roomId) && roomId > 0
+    ? <RoomPage key={roomId} roomId={roomId} />
+    : <Empty title="No such room" cta={<Link to="/rooms" className="btn-secondary">All rooms</Link>} />;
+}
+
+function RoomPage({ roomId }: { roomId: number }) {
+  const navigate = useNavigate();
+  const { data: room, error, refresh } = useLive<RoomDetail>(`/rooms/${roomId}`);
+  useChanges(refresh);
   const [tab, setTab] = useTabParam<Tab>('general', roomTabs.map(t => t.key));
   const idBase = useId();
-
-  if (Number.isNaN(roomId) || roomId <= 0) {
-    return (
-      <div>
-        <PageHeader title="Room" />
-        <Empty title="Invalid room id" />
-      </div>
-    );
-  }
-
   return (
     <div>
-      <PageHeader
-        title={room?.name ?? `Room #${roomId}`}
-        blurb={room?.description || undefined}
-        actions={<>
-          <Link to="/rooms" className="btn-ghost text-xs"><ArrowLeft /> Back to rooms</Link>
-          <button onClick={refresh} className="btn-secondary text-xs" disabled={loading}>
-            <RefreshCw className={loading ? 'animate-spin' : ''} /> Refresh
-          </button>
-        </>}
-      />
-
-      {error && <div className="card px-4 py-3 text-sm text-danger mb-4">{error}</div>}
-      {loading && !room && <div className="text-sm text-ink-400">Loading…</div>}
-
+      <nav aria-label="Where you are" className="mb-2.5 text-[13px] text-ink-400"><Link to="/rooms" className="link">All rooms</Link><span className="mx-2">/</span>{room?.name ?? `#${roomId}`}</nav>
+      {error && <LoadError what="this room" error={error} onRetry={refresh} className="mb-3.5" />}
+      {!room && !error && <Loading what="this room" />}
       {room && (
         <>
-          <RoomHeaderCard room={room} />
-          <Tabs label="Room sections" className="mt-4" tabs={roomTabs} active={tab} onChange={setTab} idBase={idBase} />
+          <RoomHeader room={room} />
+          <Tabs label="Room sections" tabs={roomTabs} active={tab} onChange={setTab} idBase={idBase} />
           <TabPanel idBase={idBase} active={tab}>
             {tab === 'general' && <GeneralTab room={room} onSaved={refresh} />}
             {tab === 'roles' && <RolesTab room={room} onChanged={refresh} />}
             {tab === 'subrooms' && <SubRoomsTab roomId={room.id} roomCapacity={room.maxCapacity} />}
-            {tab === 'instances' && <InstancesTab roomId={room.id} />}
+            {tab === 'instances' && <LiveTab roomId={room.id} />}
             {tab === 'leaderboards' && <LeaderboardsTab roomId={room.id} />}
             {tab === 'visitors' && <VisitorsTab roomId={room.id} />}
-            {tab === 'danger' && <DangerTab room={room} onAfter={() => navigate('/rooms')} />}
+            {tab === 'danger' && <DangerTab room={room} onDeleted={() => navigate('/rooms', { replace: true })} />}
           </TabPanel>
         </>
       )}
@@ -94,60 +84,26 @@ export function Room() {
   );
 }
 
-// ── Header card ──────────────────────────────────────────────────────
-
-function RoomHeaderCard({ room }: { room: RoomDetail }) {
-  const img = profileImageUrl(room.imageName || null, 192);
+function RoomHeader({ room }: { room: RoomDetail }) {
   const tags = room.tagsCsv.split(',').map(s => s.trim()).filter(Boolean);
+  const kind = room.isDormRoom ? 'Dorm' : room.owner.id === 1 ? 'Rec Room original' : 'Made by a player';
   return (
-    <div className="card p-4 flex flex-col sm:flex-row gap-4 items-start">
-      <div className="size-24 rounded-lg overflow-hidden bg-ink-800 flex-shrink-0 flex items-center justify-center">
-        {img
-          ? <img src={img} alt={room.name} className="size-full object-cover" />
-          : <div className="text-ink-500 text-xs">no image</div>}
+    <section aria-label="Room" className="card mb-3 flex flex-wrap items-start gap-x-[18px] gap-y-3 px-4 py-4 sm:px-[18px]">
+      <RoomPicture name={room.imageName} width={264} className="h-[84px] w-[132px] rounded-md" />
+      <div className="min-w-0 flex-1 basis-64">
+        <h1 className="!text-[26px]">{room.name}</h1>
+        <div className="mt-0.5 text-ink-400">
+          {kind}{room.owner.id !== 1 && <>, owned by <Link to={`/players/${room.owner.id}`} className="font-medium text-ink-50 hover:underline">{room.owner.displayName || room.owner.username || `#${room.owner.id}`}</Link></>}. {ACCESSIBILITY[room.accessibility] ?? `Access ${room.accessibility}`}.
+          {room.state === 1 && <span className="badge-junior ml-2">Archived</span>}
+        </div>
+        {tags.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5">{tags.map(t => <span key={t} className="badge-neutral">#{t}</span>)}</div>}
       </div>
-      <div className="flex-1 min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-lg font-semibold text-ink-50">{room.name}</h2>
-          {room.isDormRoom && <span className="badge-neutral">Dorm</span>}
-          {!room.isDormRoom && room.isAGRoom && room.owner.id === 1 && <span className="badge-admin">RR Original</span>}
-          {!room.isDormRoom && room.owner.id !== 1 && <span className="badge-neutral">Custom</span>}
-          {room.state === 1 && <span className="badge-banned">Archived</span>}
-        </div>
-        <div className="text-xs text-ink-400 mt-1">
-          #{room.id}, {ACCESSIBILITY[room.accessibility] ?? `Access ${room.accessibility}`}, {room.cloningAllowed ? 'Cloning allowed' : 'No cloning'}
-        </div>
-        <div className="mt-2 flex flex-wrap gap-3 text-xs">
-          <StatPill label="Cheers" value={room.cheerCount} />
-          <StatPill label="Visits" value={room.visitCount} />
-          <StatPill label="Visitors" value={room.visitorCount} />
-          <StatPill label="Scenes" value={room.sceneCount} />
-          <StatPill label="Blobs" value={room.blobCount} />
-          <StatPill label="Hot" value={room.hotScore.toFixed(1)} />
-        </div>
-        {tags.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1">
-            {tags.map(t => <span key={t} className="badge-neutral text-xs">#{t}</span>)}
-          </div>
-        )}
-      </div>
-      <div className="text-xs text-ink-400 sm:text-right space-y-1">
-        <div>
-          Owner: <Link to={`/players?focus=${room.owner.id}`} className="text-ink-200 hover:text-brand-200">@{room.owner.username || `#${room.owner.id}`}</Link>
-        </div>
-        <div>Created {new Date(room.createdAt).toLocaleDateString()}</div>
-        <div>Updated {new Date(room.updatedAt).toLocaleDateString()}</div>
-      </div>
-    </div>
-  );
-}
-
-function StatPill({ label, value }: { label: string; value: number | string }) {
-  return (
-    <span className="inline-flex items-center gap-1 rounded-md bg-ink-900 px-2 py-1 ring-1 ring-inset ring-ink-800">
-      <span className="text-ink-400">{label}</span>
-      <span className="text-ink-100 font-medium tabular-nums">{value}</span>
-    </span>
+      <dl className="grid grid-cols-3 gap-x-6 gap-y-1.5 text-[13px]">
+        {([['Visits', num(room.visitCount)], ['Visitors', num(room.visitorCount)], ['Cheers', num(room.cheerCount)], ['Room number', room.id], ['Made', shortDate(room.createdAt)], ['Changed', shortDate(room.updatedAt)]] as const).map(([label, value]) => (
+          <div key={label}><dt className="text-ink-400">{label}</dt><dd className="font-semibold">{value}</dd></div>
+        ))}
+      </dl>
+    </section>
   );
 }
 
@@ -195,7 +151,7 @@ function GeneralTab({ room, onSaved }: { room: RoomDetail; onSaved: () => void }
           MaxCapacity: Number.isFinite(cap) ? cap : undefined,
         },
       });
-      toast.push('Saved', 'success');
+      toast.push(`${room.name} is saved.`, 'success');
       onSaved();
     } catch (e) {
       toast.push((e as Error).message, 'error');
@@ -204,95 +160,29 @@ function GeneralTab({ room, onSaved }: { room: RoomDetail; onSaved: () => void }
     }
   };
 
+  const field = (label: string, input: React.ReactNode, hint?: string) => (
+    <label className="block"><span className="label mb-1 block">{label}</span>{input}{hint && <span className="mt-1 block text-[13px] text-ink-400">{hint}</span>}</label>
+  );
   return (
-    <div className="card p-4 space-y-3 max-w-2xl">
-      <label className="flex flex-col gap-1">
-        <span className="label">Description</span>
-        <textarea
-          value={description}
-          onChange={e => setDescription(e.target.value)}
-          className="input min-h-[80px]"
-          maxLength={2000}
-        />
-      </label>
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <label className="flex flex-col gap-1">
-          <span className="label">Accessibility</span>
-          <select
-            value={accessibility}
-            onChange={e => setAccessibility(Number(e.target.value))}
-            className="input"
-          >
-            <option value={0}>Private</option>
-            <option value={1}>Public</option>
-            <option value={2}>Friends only</option>
+    <form onSubmit={e => { e.preventDefault(); void save(); }} className="card max-w-[880px] space-y-4 p-4 sm:px-[18px]">
+      {field('Description', <textarea value={description} onChange={e => setDescription(e.target.value)} className="input min-h-[80px]" maxLength={2000} />)}
+      <div className="grid gap-4 sm:grid-cols-2">
+        {field('Who can join', (
+          <select value={accessibility} onChange={e => setAccessibility(Number(e.target.value))} className="input">
+            {Object.entries(ACCESSIBILITY).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="label">Hot score</span>
-          <input
-            type="number"
-            step="0.1"
-            value={hotScore}
-            onChange={e => setHotScore(e.target.value)}
-            className="input tabular-nums"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="label">Max players (capacity)</span>
-          <input
-            type="number"
-            min={1}
-            max={80}
-            value={maxCapacity}
-            onChange={e => setMaxCapacity(e.target.value)}
-            className="input tabular-nums"
-          />
-          <span className="text-xs text-ink-500">
-            Advertised cap on the 2020 client (not hard-enforced yet). 1–80.
-          </span>
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="label">Tags (comma-separated)</span>
-          <input
-            value={tagsCsv}
-            onChange={e => setTagsCsv(e.target.value)}
-            placeholder="featured, recroomoriginal"
-            className="input"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="label">Image blob name</span>
-          <input
-            value={imageName}
-            onChange={e => setImageName(e.target.value)}
-            placeholder="img_p1_xxxxxxxxxxxx.jpg"
-            className="input font-mono text-xs"
-          />
-        </label>
+        ))}
+        {field('Players that fit', <input type="number" min={1} max={80} value={maxCapacity} onChange={e => setMaxCapacity(e.target.value)} className="input" />, '1 to 80. Each sub-room has its own limit too.')}
+        {field('Tags', <input value={tagsCsv} onChange={e => setTagsCsv(e.target.value)} placeholder="featured,recroomoriginal" className="input" />, 'With commas between them.')}
+        {field('Hot score', <input type="number" step="0.1" value={hotScore} onChange={e => setHotScore(e.target.value)} className="input" />, 'Higher shows earlier in the Hot list.')}
+        {field('Picture file', <input value={imageName} onChange={e => setImageName(e.target.value)} placeholder="img_p1_xxxxxxxxxxxx.jpg" className="input font-mono text-xs" />)}
       </div>
-      <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={cloningAllowed}
-          onChange={e => setCloningAllowed(e.target.checked)}
-        />
-        <span>Cloning allowed</span>
-      </label>
-      <label className="flex items-center gap-2 text-sm" title="What the client reads as IsRRO. On: load the baked scene from the client's assets and consult the client's built-in per-original table (which forbids creation in Rec Royale). Off: treat as a custom room — roles and blob decide. Flip a CLONE of an original off to test editable Rec Royale.">
-        <input
-          type="checkbox"
-          checked={isAGRoom}
-          onChange={e => setIsAGRoom(e.target.checked)}
-        />
-        <span>Rec Room Original (IsRRO) — baked scene + client creation table</span>
-      </label>
-      <div className="flex gap-2 pt-2 border-t border-ink-800">
-        <button onClick={save} disabled={busy} className="btn-primary text-xs">
-          {busy ? 'Saving…' : 'Save changes'}
-        </button>
+      <div className="divide-y divide-ink-800 border-y border-ink-800">
+        <SwitchRow title="Players can copy this room" checked={cloningAllowed} onChange={setCloningAllowed} />
+        <SwitchRow title="Rec Room original" hint="The game loads its built-in version of the room and its own rules about building there. Turn it off to treat a copy of an original as an ordinary room." code="IsRRO" checked={isAGRoom} onChange={setIsAGRoom} />
       </div>
-    </div>
+      <button type="submit" disabled={busy} className="btn-primary">{busy ? 'Saving…' : 'Save'}</button>
+    </form>
   );
 }
 
@@ -312,7 +202,7 @@ function RolesTab({ room, onChanged }: { room: RoomDetail; onChanged: () => void
   const remove = async (g: RoomRoleGrant) => {
     try {
       await api(`/rooms/${room.id}/roles/${g.playerId}/${g.role}`, { method: 'DELETE' });
-      toast.push(`Removed ${ROLE_LABEL[g.role]} grant for @${g.player.username}`, 'success');
+      toast.push(`${g.player.displayName || g.player.username} is no longer a ${ROLE_LABEL[g.role].toLowerCase()}.`, 'success');
       onChanged();
     } catch (e) {
       toast.push((e as Error).message, 'error');
@@ -320,244 +210,111 @@ function RolesTab({ room, onChanged }: { room: RoomDetail; onChanged: () => void
   };
 
   return (
-    <div className="space-y-4">
-      <div className="card p-4">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <div className="label">Owner</div>
-            <PlayerRow player={room.owner} />
-          </div>
-          <button onClick={() => setTransferOpen(true)} className="btn-secondary text-xs">Transfer ownership</button>
-        </div>
-      </div>
-
+    <div className="grid max-w-[880px] gap-3.5">
+      <Panel title="Owner" aside={<button type="button" onClick={() => setTransferOpen(true)} className="btn-secondary btn-sm">Give to someone else…</button>}>
+        <PlayerCell id={room.owner.id} username={room.owner.username} name={room.owner.displayName || room.owner.username} image={room.owner.profileImageName} />
+      </Panel>
       {([0, 1, 2] as const).map(role => (
-        <div key={role} className="card overflow-hidden">
-          <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-ink-800">
-            <h3 className="text-sm font-semibold text-ink-50">{ROLE_LABEL[role]}s</h3>
-            <button onClick={() => setAddingRole(role)} className="btn-secondary text-xs">Add</button>
-          </div>
-          {byRole[role].length === 0
-            ? <div className="px-4 py-4 text-xs text-ink-400">No {ROLE_LABEL[role].toLowerCase()} grants.</div>
-            : <ul className="divide-y divide-ink-800">
-                {byRole[role].map(g => (
-                  <li key={g.id} className="flex items-center justify-between gap-2 px-4 py-2.5">
-                    <PlayerRow player={g.player} />
-                    <div className="flex items-center gap-2">
-                      {!g.accepted && <span className="badge-neutral">Pending</span>}
-                      <span className="text-xs text-ink-500">{new Date(g.grantedAt).toLocaleDateString()}</span>
-                      <button onClick={() => remove(g)} className="btn-ghost text-xs text-danger"><Trash /> Revoke</button>
-                    </div>
-                  </li>
-                ))}
-              </ul>}
-        </div>
+        <Panel key={role} title={`${ROLE_LABEL[role]}s`} aside={<button type="button" onClick={() => setAddingRole(role)} className="btn-secondary btn-sm">Add…</button>}>
+          {byRole[role].length === 0 && <p className="text-ink-400">None.</p>}
+          <ul className="divide-y divide-ink-800">
+            {byRole[role].map(g => (
+              <li key={g.id} className="flex items-center justify-between gap-3 py-2">
+                <PlayerCell id={g.player.id} username={g.player.username} name={g.player.displayName || g.player.username} image={g.player.profileImageName} note={`since ${shortDate(g.grantedAt)}`} />
+                <span className="flex items-center gap-2">
+                  {!g.accepted && <span className="badge-neutral">Invited</span>}
+                  <button type="button" onClick={() => remove(g)} className="btn-secondary btn-sm" aria-label={`Remove ${g.player.username} as ${ROLE_LABEL[role].toLowerCase()}`}>Remove</button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
       ))}
-
-      {addingRole !== null && (
-        <AddRoleModal
-          roomId={room.id}
-          role={addingRole}
-          onClose={() => setAddingRole(null)}
-          onAdded={() => { setAddingRole(null); onChanged(); }}
-        />
-      )}
-      {transferOpen && (
-        <TransferOwnerModal
-          room={room}
-          onClose={() => setTransferOpen(false)}
-          onTransferred={() => { setTransferOpen(false); onChanged(); }}
-        />
-      )}
+      {addingRole !== null && <AddRoleDialog roomId={room.id} role={addingRole} onClose={() => setAddingRole(null)} onAdded={onChanged} />}
+      {transferOpen && <TransferDialog room={room} onClose={() => setTransferOpen(false)} onDone={onChanged} />}
     </div>
   );
 }
 
-function PlayerRow({ player }: { player: { id: number; username: string; displayName: string; profileImageName: string | null } }) {
-  const img = profileImageUrl(player.profileImageName, 64);
-  return (
-    <Link to={`/players?focus=${player.id}`} className="flex items-center gap-2 min-w-0 hover:text-brand-100">
-      <div className="size-7 rounded-md overflow-hidden bg-ink-800 flex-shrink-0">
-        {img && <img src={img} alt="" className="size-full object-cover" />}
-      </div>
-      <div className="min-w-0">
-        <div className="text-sm text-ink-50 truncate">@{player.username || `#${player.id}`}</div>
-        {player.displayName && player.displayName !== player.username &&
-          <div className="text-xs text-ink-400 truncate">{player.displayName}</div>}
-      </div>
-    </Link>
-  );
-}
-
-function AddRoleModal({ roomId, role, onClose, onAdded }: {
-  roomId: number; role: 0 | 1 | 2; onClose: () => void; onAdded: () => void;
-}) {
-  const { data: players, loading: playersLoading, error: playersError } = useApi<Player[]>('/players?take=500');
-  const [playerQuery, setPlayerQuery] = useState('');
-  const [selectedPlayerId, setSelectedPlayerId] = useState('');
+function AddRoleDialog({ roomId, role, onClose, onAdded }: { roomId: number; role: 0 | 1 | 2; onClose: () => void; onAdded: () => void }) {
+  const toast = useToast();
+  const [player, setPlayer] = useState<PickedPlayer | null>(null);
   const [accepted, setAccepted] = useState(true);
   const [busy, setBusy] = useState(false);
-  const toast = useToast();
-
-  const matchingPlayers = useMemo(() => {
-    const q = playerQuery.trim().toLowerCase();
-    const source = players ?? [];
-    if (!q) return source;
-    return source.filter(p =>
-      p.id.toString().includes(q) ||
-      p.username.toLowerCase().includes(q) ||
-      (p.displayName ?? '').toLowerCase().includes(q)
-    );
-  }, [playerQuery, players]);
-
-  const selectedPlayer = useMemo(
-    () => (players ?? []).find(p => p.id === Number(selectedPlayerId)) ?? null,
-    [players, selectedPlayerId]
-  );
-
-  const playerLabel = (p: Player) => {
-    const handle = p.username ? `@${p.username}` : `#${p.id}`;
-    return p.displayName && p.displayName !== p.username
-      ? `${handle} - ${p.displayName} - #${p.id}`
-      : `${handle} - #${p.id}`;
-  };
-
-  const submit = async () => {
-    const pid = Number(selectedPlayerId);
-    if (!Number.isFinite(pid) || pid <= 0) {
-      toast.push('Select a player', 'error');
-      return;
-    }
+  const [error, setError] = useState<string | null>(null);
+  const add = async () => {
     setBusy(true);
+    setError(null);
     try {
-      await api(`/rooms/${roomId}/roles`, {
-        method: 'POST',
-        body: { PlayerId: pid, Role: role, Accepted: accepted },
-      });
-      toast.push(`Granted ${ROLE_LABEL[role]} to ${selectedPlayer ? playerLabel(selectedPlayer) : `#${pid}`}`, 'success');
+      await post(`/rooms/${roomId}/roles`, { PlayerId: player!.id, Role: role, Accepted: accepted });
+      toast.push(`${player!.name} is ${accepted ? '' : 'invited as '}a ${ROLE_LABEL[role].toLowerCase()} now.`, 'success');
       onAdded();
+      onClose();
     } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
+      setError((e as Error).message);
       setBusy(false);
     }
   };
-
   return (
-    <Modal
-      open
-      onClose={onClose}
-      title={`Add ${ROLE_LABEL[role].toLowerCase()}`}
-      footer={<>
-        <button onClick={onClose} className="btn-ghost text-xs" disabled={busy}>Cancel</button>
-        <button onClick={submit} className="btn-primary text-xs" disabled={busy || !selectedPlayerId}>
-          {busy ? 'Adding…' : 'Add'}
-        </button>
-      </>}
-    >
-      <div className="space-y-3 text-sm">
-        <label className="flex flex-col gap-1">
-          <span className="label">Search players</span>
-          <input
-            value={playerQuery}
-            onChange={e => setPlayerQuery(e.target.value)}
-            className="input"
-            placeholder="Username, display name, or id"
-            autoFocus
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="label">Player</span>
-          <select
-            value={selectedPlayerId}
-            onChange={e => setSelectedPlayerId(e.target.value)}
-            className="input"
-            disabled={playersLoading}
-          >
-            <option value="">{playersLoading ? 'Loading players…' : 'Select a player'}</option>
-            {matchingPlayers.map(p => (
-              <option key={p.id} value={p.id}>{playerLabel(p)}</option>
-            ))}
-          </select>
-        </label>
-        {playersError && <div className="text-xs text-danger">{playersError}</div>}
-        {selectedPlayer && (
-          <div className="flex items-center gap-2 rounded-md border border-ink-800 bg-ink-900/50 px-2.5 py-2">
-            <PlayerAvatar
-              name={selectedPlayer.profileImageName}
-              displayName={selectedPlayer.displayName || selectedPlayer.username}
-              size={32}
-            />
-            <div className="min-w-0">
-              <div className="truncate text-ink-100">{selectedPlayer.username ? `@${selectedPlayer.username}` : `#${selectedPlayer.id}`}</div>
-              <div className="truncate text-xs text-ink-400">{selectedPlayer.displayName || `Player #${selectedPlayer.id}`}</div>
-            </div>
-          </div>
-        )}
-        <label className="flex items-center gap-2 text-xs">
-          <input type="checkbox" checked={accepted} onChange={e => setAccepted(e.target.checked)} />
-          <span>Mark as accepted (otherwise shows as pending invite)</span>
-        </label>
+    <Modal title={`Add a ${ROLE_LABEL[role].toLowerCase()}`} open onClose={onClose} size="sm" footer={<>
+      <button type="button" onClick={onClose} className="btn-secondary" disabled={busy}>Cancel</button>
+      <button type="button" onClick={add} className="btn-primary" disabled={busy || !player}>{busy ? 'Adding…' : 'Add'}</button>
+    </>}>
+      <div className="min-h-[220px] space-y-4">
+        {error && <p role="alert" className="rounded-md bg-[rgb(var(--danger-tint))] px-3 py-2 text-[13.5px] text-danger">{error}</p>}
+        <Chosen player={player} onChange={setPlayer} label="Who?" />
+        <label className="flex items-start gap-2.5"><input type="checkbox" className="mt-0.5" checked={!accepted} onChange={e => setAccepted(!e.target.checked)} /> <span>Only invite them<span className="block text-[13px] text-ink-400">They have to accept in the game first.</span></span></label>
       </div>
     </Modal>
   );
 }
 
-function TransferOwnerModal({ room, onClose, onTransferred }: {
-  room: RoomDetail; onClose: () => void; onTransferred: () => void;
-}) {
-  const [pid, setPid] = useState('');
-  const [confirm, setConfirm] = useState('');
-  const [busy, setBusy] = useState(false);
+function Chosen({ player, onChange, label }: { player: PickedPlayer | null; onChange: (p: PickedPlayer | null) => void; label: string }) {
+  return (
+    <div>
+      <span className="label mb-1 block">{label}</span>
+      {player
+        ? <div className="flex items-center justify-between gap-3"><PlayerCell id={player.id} username={player.username} name={player.name} image={player.image} /><button type="button" className="btn-secondary btn-sm" onClick={() => onChange(null)}>Choose another</button></div>
+        : <PlayerPicker label={label} autoFocus onPick={onChange} />}
+    </div>
+  );
+}
+
+function TransferDialog({ room, onClose, onDone }: { room: RoomDetail; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
-
-  const ready = pid && confirm === room.name && !busy;
-
-  const submit = async () => {
-    if (!ready) return;
+  const [player, setPlayer] = useState<PickedPlayer | null>(null);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const transfer = async () => {
     setBusy(true);
+    setError(null);
     try {
-      await api(`/rooms/${room.id}/owner`, {
-        method: 'POST',
-        body: { NewCreatorPlayerId: Number(pid) },
-      });
-      toast.push(`Ownership transferred to #${pid}`, 'success');
-      onTransferred();
+      await post(`/rooms/${room.id}/owner`, { NewCreatorPlayerId: player!.id });
+      toast.push(`${player!.name} owns ${room.name} now.`, 'success');
+      onDone();
+      onClose();
     } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
+      setError((e as Error).message);
       setBusy(false);
     }
   };
-
   return (
-    <Modal
-      open
-      onClose={onClose}
-      title="Transfer ownership"
-      footer={<>
-        <button onClick={onClose} className="btn-ghost text-xs" disabled={busy}>Cancel</button>
-        <button onClick={submit} className="btn-danger text-xs" disabled={!ready}>
-          {busy ? 'Transferring…' : 'Transfer'}
-        </button>
-      </>}
-    >
-      <div className="space-y-3 text-sm">
-        <p>Reassign the room's creator. The previous owner (@{room.owner.username}) keeps a Co-owner grant automatically so they don't lose access.</p>
-        <label className="flex flex-col gap-1">
-          <span className="label">New owner player id</span>
-          <input value={pid} onChange={e => setPid(e.target.value)} className="input font-mono" placeholder="1362428" />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="label">Type the room name to confirm</span>
-          <input value={confirm} onChange={e => setConfirm(e.target.value)} className="input font-mono" placeholder={room.name} />
-        </label>
+    <Modal title={`Give ${room.name} to someone else`} open onClose={onClose} size="sm" footer={<>
+      <button type="button" onClick={onClose} className="btn-secondary" disabled={busy}>Cancel</button>
+      <button type="button" onClick={transfer} className="btn-danger" disabled={busy || !player || name !== room.name}>{busy ? 'Working…' : 'Change the owner'}</button>
+    </>}>
+      <div className="min-h-[220px] space-y-4">
+        {error && <p role="alert" className="rounded-md bg-[rgb(var(--danger-tint))] px-3 py-2 text-[13.5px] text-danger">{error}</p>}
+        <Chosen player={player} onChange={setPlayer} label="New owner" />
+        <p className="text-ink-200">{room.owner.displayName || room.owner.username} stays on as a co-owner.</p>
+        <label className="block"><span className="label mb-1 block">Type <b>{room.name}</b> to confirm</span><input value={name} onChange={e => setName(e.target.value)} className="input" autoComplete="off" spellCheck={false} /></label>
       </div>
     </Modal>
   );
 }
 
-// ── Instances tab — live photon matches in this room ────────────────────
+// ── Sub-rooms ────────────────────────────────────────────────────────
 
 interface SubRoom {
   id: string;
@@ -585,11 +342,12 @@ interface SubRoom {
 // own.
 function SubRoomsTab({ roomId, roomCapacity }: { roomId: number; roomCapacity: number }) {
   const toast = useToast();
-  const { data, loading, error, refresh } = useApi<SubRoom[]>(`/rooms/${roomId}/subrooms`);
+  const { data, error, refresh } = useLive<SubRoom[]>(`/rooms/${roomId}/subrooms`);
   const [edits, setEdits] = useState<Record<number, string>>({});
   const [saving, setSaving] = useState<number | null>(null);
   const [blobBusy, setBlobBusy] = useState<number | null>(null);
-  const [resetArmed, setResetArmed] = useState<number | null>(null);
+  const [resetting, setResetting] = useState<SubRoom | null>(null);
+  const [uploading, setUploading] = useState<SubRoom | null>(null);
 
   // Baked Rec Room Originals ship with no data blob, so the client never
   // runs its room-data path there (no Maker Pen, no CV2 chips, no saves).
@@ -599,8 +357,7 @@ function SubRoomsTab({ roomId, roomCapacity }: { roomId: number; roomCapacity: n
   // the server rewrites it for this room (activity id, 2023 version clamp,
   // drops output log / sub-room id / unknown fields; "basics" keeps only the
   // game-role + game-rule objects and strips circuits).
-  const [uploadMode, setUploadMode] = useState<'full' | 'basics'>('basics');
-  const uploadBlob = async (sub: SubRoom, file: File) => {
+  const uploadBlob = async (sub: SubRoom, file: File, uploadMode: 'full' | 'basics') => {
     setBlobBusy(sub.subRoomId);
     try {
       const fd = new FormData();
@@ -609,32 +366,19 @@ function SubRoomsTab({ roomId, roomCapacity }: { roomId: number; roomCapacity: n
         `/rooms/${roomId}/subrooms/${sub.subRoomId}/blob/upload?mode=${uploadMode}`,
         { method: 'POST', formData: fd, timeoutMs: 120000 },
       );
-      toast.push(
-        `Uploaded ${res.dataBlobName}: ${res.summary.viewsKept}/${res.summary.viewsIn} objects kept, version ${res.summary.versionIn} to ${res.summary.versionOut}`,
-        'success',
-      );
+      toast.push(`Uploaded. ${res.summary.viewsKept} of ${res.summary.viewsIn} objects kept.`, 'success');
       refresh();
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
     } finally {
       setBlobBusy(null);
     }
   };
 
   const setBlob = async (sub: SubRoom, action: 'enable' | 'reset') => {
+    const name = sub.name || `Sub-room ${sub.subRoomId}`;
     setBlobBusy(sub.subRoomId);
     try {
-      const res = await api<{ effectiveBlobName: string; changed: boolean }>(
-        `/rooms/${roomId}/subrooms/${sub.subRoomId}/blob/${action}`,
-        { method: 'POST' },
-      );
-      toast.push(
-        action === 'enable'
-          ? `${sub.name || `Sub-room ${sub.subRoomId}`} now loads ${res.effectiveBlobName}`
-          : `${sub.name || `Sub-room ${sub.subRoomId}`} reset to the baked scene (no blob)`,
-        'success',
-      );
-      setResetArmed(null);
+      await post(`/rooms/${roomId}/subrooms/${sub.subRoomId}/blob/${action}`);
+      toast.push(action === 'enable' ? `Players can build in ${name} now.` : `${name} is back to the original.`, 'success');
       refresh();
     } catch (e) {
       toast.push((e as Error).message, 'error');
@@ -647,7 +391,7 @@ function SubRoomsTab({ roomId, roomCapacity }: { roomId: number; roomCapacity: n
     const raw = edits[sub.subRoomId];
     const value = Number(raw);
     if (!Number.isInteger(value) || value < 1 || value > 80) {
-      toast.push('Max players must be a whole number between 1 and 80', 'error');
+      toast.push('Enter a whole number from 1 to 80.', 'error');
       return;
     }
     setSaving(sub.subRoomId);
@@ -656,7 +400,7 @@ function SubRoomsTab({ roomId, roomCapacity }: { roomId: number; roomCapacity: n
         method: 'PUT',
         body: { MaxPlayers: value },
       });
-      toast.push(`${sub.name || `Sub-room ${sub.subRoomId}`} capped at ${value}`, 'success');
+      toast.push(`${sub.name || `Sub-room ${sub.subRoomId}`} fits ${value} players now.`, 'success');
       setEdits(prev => {
         const next = { ...prev };
         delete next[sub.subRoomId];
@@ -671,260 +415,105 @@ function SubRoomsTab({ roomId, roomCapacity }: { roomId: number; roomCapacity: n
   };
 
   return (
-    <div className="card overflow-hidden">
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-ink-800">
-        <div className="text-xs text-ink-400">
-          Room advertises <span className="text-ink-200 font-medium">{roomCapacity}</span> — each
-          sub-room caps itself separately
-        </div>
-        <button onClick={refresh} className="btn-secondary text-xs" disabled={loading}>
-          <RefreshCw className={loading ? 'animate-spin' : ''} /> Refresh
-        </button>
-      </div>
-      {error && <div className="px-4 py-3 text-sm text-danger">{error}</div>}
-      {data && data.length === 0 && <Empty title="No sub-rooms" />}
-      {data && data.length > 0 && (
-        <ul className="divide-y divide-ink-800">
-          {data.map(sub => {
-            const pending = edits[sub.subRoomId];
-            const dirty = pending !== undefined && Number(pending) !== sub.maxPlayers;
-            return (
-              <li key={sub.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm font-medium text-ink-50">{sub.name || '(unnamed)'}</span>
-                    <span className="badge-neutral">SubRoom {sub.subRoomId}</span>
-                    {sub.isSandbox && <span className="badge-neutral">Sandbox</span>}
-                    {!sub.canMatchmakeInto && <span className="badge-banned">No matchmaking</span>}
+    <Panel title="Sub-rooms" aside={`The room itself fits ${roomCapacity}. Each sub-room has its own limit.`} className="max-w-[1080px]">
+      {error && <LoadError what="the sub-rooms" error={error} onRetry={refresh} />}
+      {!data && !error && <Loading what="sub-rooms" />}
+      {data?.length === 0 && <Empty title="No sub-rooms" />}
+      <ul className="divide-y divide-ink-800">
+        {data?.map(sub => {
+          const pending = edits[sub.subRoomId];
+          const dirty = pending !== undefined && Number(pending) !== sub.maxPlayers;
+          const name = sub.name || `Sub-room ${sub.subRoomId}`;
+          const working = blobBusy === sub.subRoomId;
+          return (
+            <li key={sub.id} className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 py-3.5">
+              <div className="min-w-0 flex-1 basis-72">
+                <div className="flex flex-wrap items-center gap-2">
+                  <b>{name}</b><span className="text-[13px] text-ink-400">Number {sub.subRoomId}</span>
+                  {sub.isSandbox && <span className="badge-neutral">Sandbox</span>}
+                  {!sub.canMatchmakeInto && <span className="badge-junior">Only through the room</span>}
+                </div>
+                <div className="mt-0.5 break-all text-[13px] text-ink-400">
+                  {sub.effectiveBlobName
+                    ? <>Saved version <span className="font-mono text-xs">{sub.effectiveBlobName}</span></>
+                    : sub.isBakedOriginal ? 'As it comes with the game: no Maker Pen, chips or saving' : 'Nothing saved yet'}
+                </div>
+                {sub.isBakedOriginal && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    {!sub.dataBlobName
+                      ? <button type="button" onClick={() => setBlob(sub, 'enable')} disabled={working} className="btn-secondary btn-sm">{working ? 'Working…' : 'Allow building here'}</button>
+                      : <button type="button" onClick={() => setResetting(sub)} disabled={working} className="btn-secondary btn-sm">Back to the original…</button>}
+                    <button type="button" onClick={() => setUploading(sub)} disabled={working} className="btn-secondary btn-sm">Upload a saved version…</button>
                   </div>
-                  <div className="text-xs text-ink-500 font-mono truncate mt-0.5">
-                    {sub.effectiveBlobName
-                      ? sub.effectiveBlobName
-                      : sub.isBakedOriginal
-                        ? 'no data blob — baked scene only (no Maker Pen / chips)'
-                        : '(synthetic default blob)'}
-                  </div>
-                  {sub.isBakedOriginal && (
-                    <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                      <label className="text-xs text-ink-400">Upload save</label>
-                      <select
-                        value={uploadMode}
-                        onChange={e => setUploadMode(e.target.value as 'full' | 'basics')}
-                        className="input text-xs py-0.5 w-40"
-                        title="basics = keep only the game-role and game-rule objects and strip circuits (a newer CircuitsV2 graph is rejected by the 2023 client); full = keep every object"
-                      >
-                        <option value="basics">basics (roles + game rule)</option>
-                        <option value="full">full (every object)</option>
-                      </select>
-                      <input
-                        type="file"
-                        accept=".binpb,.room,.dat,.bin"
-                        disabled={blobBusy === sub.subRoomId}
-                        onChange={e => {
-                          const f = e.target.files?.[0];
-                          if (f) uploadBlob(sub, f);
-                          e.target.value = '';
-                        }}
-                        className="text-xs"
-                      />
-                    </div>
-                  )}
-                  {sub.isBakedOriginal && (
-                    <div className="flex items-center gap-2 mt-1.5">
-                      {!sub.dataBlobName ? (
-                        <button
-                          onClick={() => setBlob(sub, 'enable')}
-                          disabled={blobBusy === sub.subRoomId}
-                          className="btn-secondary text-xs"
-                          title="Serve a room data blob for this baked sub-room so Maker Pen, CV2 chips and saves work. The first in-game save replaces it with a real upload."
-                        >
-                          {blobBusy === sub.subRoomId ? 'Enabling…' : 'Enable Maker Pen blob'}
-                        </button>
-                      ) : resetArmed === sub.subRoomId ? (
-                        <>
-                          <span className="text-xs text-danger">Drops the blob pointer; saved blobs stay restorable.</span>
-                          <button
-                            onClick={() => setBlob(sub, 'reset')}
-                            disabled={blobBusy === sub.subRoomId}
-                            className="btn-danger text-xs"
-                          >
-                            {blobBusy === sub.subRoomId ? 'Resetting…' : 'Confirm reset'}
-                          </button>
-                          <button onClick={() => setResetArmed(null)} className="btn-secondary text-xs">Cancel</button>
-                        </>
-                      ) : (
-                        <button
-                          onClick={() => setResetArmed(sub.subRoomId)}
-                          className="btn-secondary text-xs"
-                          title="Go back to the baked scene with no data blob (escape hatch if a save broke the room)."
-                        >
-                          Reset to baked scene
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <label className="text-xs text-ink-400">Max players</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={80}
-                    value={pending ?? String(sub.maxPlayers)}
-                    onChange={e => setEdits(prev => ({ ...prev, [sub.subRoomId]: e.target.value }))}
-                    className="input w-20 text-sm"
-                  />
-                  <button
-                    onClick={() => save(sub)}
-                    disabled={!dirty || saving === sub.subRoomId || sub.isVirtual}
-                    className="btn-primary text-xs"
-                    title={sub.isVirtual ? 'This room has no sub-room row yet — enable the blob first' : undefined}
-                  >
-                    {saving === sub.subRoomId ? 'Saving…' : 'Save'}
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-function InstancesTab({ roomId }: { roomId: number }) {
-  const toast = useToast();
-  const { data, loading, error, refresh } = useApi<RoomInstance[]>(`/rooms/${roomId}/instances`);
-  const [pullInto, setPullInto] = useState<RoomInstance | null>(null);
-  const [closing, setClosing] = useState<RoomInstance | null>(null);
-
-  const close = async (inst: RoomInstance) => {
-    try {
-      const res = await api<{ kicked: number[] }>(
-        `/rooms/${roomId}/instances/${inst.roomInstanceId}/close`,
-        { method: 'POST', body: { Reason: 'Instance closed by admin' } },
-      );
-      toast.push(`Closed instance — kicked ${res.kicked.length}`, 'success');
-      refresh();
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    }
-  };
-
-  return (
-    <div className="card overflow-hidden">
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-ink-800">
-        <div className="text-xs text-ink-400">{data ? `${data.length} active` : ''}</div>
-        <button onClick={refresh} className="btn-secondary text-xs" disabled={loading}>
-          <RefreshCw className={loading ? 'animate-spin' : ''} /> Refresh
-        </button>
-      </div>
-      {error && <div className="px-4 py-3 text-sm text-danger">{error}</div>}
-      {data && data.length === 0 && <Empty title="No active instances" />}
-      {data && data.length > 0 && (
-        <ul className="divide-y divide-ink-800">
-          {data.map(inst => (
-            <li key={inst.roomInstanceId} className="px-4 py-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="text-sm font-medium text-ink-50">Instance #{inst.roomInstanceId}</span>
-                  <span className="badge-neutral">SubRoom {inst.subRoomId}</span>
-                  {inst.isPrivate && <span className="badge-banned">Private</span>}
-                  <span className="text-xs text-ink-500 font-mono truncate">{inst.photonRegionId}/{inst.photonRoomId}</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  <button onClick={() => setPullInto(inst)} className="btn-secondary text-xs">Pull player in</button>
-                  <button onClick={() => setClosing(inst)} className="btn-ghost text-xs text-danger">
-                    <Trash /> Close
-                  </button>
-                </div>
+                )}
               </div>
-              <div className="flex flex-wrap gap-2">
-                {inst.participants.map(p => (
-                  <Link
-                    key={p.id}
-                    to={`/players?focus=${p.id}`}
-                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs ring-1 ring-inset ${
-                      p.isMaster
-                        ? 'bg-brand-500/15 text-brand-100 ring-brand-500/30'
-                        : 'bg-ink-900 text-ink-200 ring-ink-800 hover:bg-ink-800'
-                    }`}
-                  >
-                    {p.isMaster && <span className="text-xs font-semibold  text-brand-300">Master</span>}
-                    <span>@{p.username}</span>
-                  </Link>
-                ))}
-                {inst.participants.length === 0 && <span className="text-xs text-ink-500">empty</span>}
-              </div>
+              <form className="flex items-end gap-2" onSubmit={e => { e.preventDefault(); void save(sub); }}>
+                <label className="block"><span className="label mb-1 block">Players that fit</span>
+                  <input type="number" min={1} max={80} value={pending ?? String(sub.maxPlayers)} onChange={e => setEdits(prev => ({ ...prev, [sub.subRoomId]: e.target.value }))} className="input !w-24" aria-label={`Players that fit in ${name}`} /></label>
+                <button type="submit" disabled={!dirty || saving === sub.subRoomId || sub.isVirtual} className="btn-secondary" title={sub.isVirtual ? 'Allow building here first' : undefined}>{saving === sub.subRoomId ? 'Saving…' : 'Save'}</button>
+              </form>
             </li>
-          ))}
-        </ul>
-      )}
-
-      {pullInto && (
-        <PullPlayerModal
-          roomId={roomId}
-          instance={pullInto}
-          onClose={() => setPullInto(null)}
-          onPulled={() => { setPullInto(null); refresh(); }}
-        />
-      )}
+          );
+        })}
+      </ul>
       <Confirm
-        open={closing !== null}
-        onClose={() => setClosing(null)}
-        title="Close instance"
-        body={<>Kick all {closing?.participants.length ?? 0} player(s) out of instance <span className="font-mono text-ink-100">#{closing?.roomInstanceId}</span>? The Photon room dies once it's empty.</>}
-        confirmLabel="Close instance"
+        open={!!resetting}
+        onClose={() => setResetting(null)}
+        title={`${resetting?.name || 'Sub-room'}: back to the original`}
+        body="It loads the way it comes with the game again, without what players built. Saved versions are kept and can be put back."
+        confirmLabel="Use the original"
         destructive
-        onConfirm={() => { if (closing) close(closing); }}
+        onConfirm={() => setBlob(resetting!, 'reset')}
       />
-    </div>
+      {uploading && <UploadDialog name={uploading.name || `Sub-room ${uploading.subRoomId}`} onClose={() => setUploading(null)} onUpload={(file, mode) => uploadBlob(uploading, file, mode)} />}
+    </Panel>
   );
 }
 
-function PullPlayerModal({ roomId, instance, onClose, onPulled }: {
-  roomId: number; instance: RoomInstance; onClose: () => void; onPulled: () => void;
-}) {
-  const [pidStr, setPidStr] = useState('');
+function UploadDialog({ name, onClose, onUpload }: { name: string; onClose: () => void; onUpload: (file: File, mode: 'full' | 'basics') => Promise<void> }) {
+  const [file, setFile] = useState<File | null>(null);
+  const [mode, setMode] = useState<'full' | 'basics'>('basics');
   const [busy, setBusy] = useState(false);
-  const toast = useToast();
-
-  const submit = async () => {
-    const pid = Number(pidStr);
-    if (!Number.isFinite(pid) || pid <= 0) { toast.push('Enter a numeric player id', 'error'); return; }
+  const [error, setError] = useState<string | null>(null);
+  const upload = async () => {
     setBusy(true);
-    try {
-      await api(`/rooms/${roomId}/instances/${instance.roomInstanceId}/pull`, {
-        method: 'POST',
-        body: { PlayerId: pid },
-      });
-      toast.push(`Pulled #${pid} into instance`, 'success');
-      onPulled();
-    } catch (e) { toast.push((e as Error).message, 'error'); }
-    finally { setBusy(false); }
+    setError(null);
+    try { await onUpload(file!, mode); onClose(); }
+    catch (e) { setError((e as Error).message); setBusy(false); }
   };
-
   return (
-    <Modal
-      open
-      onClose={onClose}
-      title={`Pull a player into instance #${instance.roomInstanceId}`}
-      footer={<>
-        <button onClick={onClose} className="btn-ghost text-xs" disabled={busy}>Cancel</button>
-        <button onClick={submit} className="btn-primary text-xs" disabled={busy}>{busy ? 'Pulling…' : 'Pull in'}</button>
-      </>}
-    >
-      <div className="space-y-3 text-sm">
-        <p className="text-xs text-ink-400">
-          Re-points the target player's presence at this exact Photon shard ({instance.photonRegionId}/{instance.photonRoomId})
-          and pushes a SubscriptionUpdateGameSession so their watch joins the same instance the existing participants are in.
-        </p>
-        <label className="flex flex-col gap-1">
-          <span className="label">Player id</span>
-          <input value={pidStr} onChange={e => setPidStr(e.target.value)} className="input font-mono" placeholder="1362428" autoFocus />
-        </label>
+    <Modal title={`Upload a saved version for ${name}`} open size="sm" onClose={onClose} footer={<>
+      <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
+      <button type="button" className="btn-primary" onClick={upload} disabled={busy || !file}>{busy ? 'Uploading…' : 'Upload'}</button>
+    </>}>
+      <div className="space-y-4">
+        {error && <p role="alert" className="rounded-md bg-[rgb(var(--danger-tint))] px-3 py-2 text-[13.5px] text-danger">{error}</p>}
+        <label className="block"><span className="label mb-1 block">Save file from any version of the game</span>
+          <input type="file" accept=".binpb,.room,.dat,.bin" onChange={e => setFile(e.target.files?.[0] ?? null)} className="input" /></label>
+        <fieldset className="space-y-2.5">
+          <legend className="label mb-1">What to keep</legend>
+          {([['basics', 'Roles and game rules only', 'Safest: circuits from newer clients stop this one from loading the room.'], ['full', 'Everything', 'Every object and circuit in the file.']] as const).map(([key, label, hint]) => (
+            <label key={key} className="flex items-start gap-2.5"><input type="radio" name="keep" className="mt-0.5" checked={mode === key} onChange={() => setMode(key)} /><span>{label}<span className="block text-[13px] text-ink-400">{hint}</span></span></label>
+          ))}
+        </fieldset>
       </div>
     </Modal>
+  );
+}
+
+// ── Live now ─────────────────────────────────────────────────────────
+
+function LiveTab({ roomId }: { roomId: number }) {
+  const { data, error, refresh } = useLive<Instance[]>('/instances', 10_000);
+  useChanges(refresh);
+  const here = data?.filter(i => i.roomId === roomId);
+  return (
+    <Panel flush title="Live now" aside="Updates by itself">
+      {error && <div className="px-4 pb-4"><LoadError what="who is inside" error={error} onRetry={refresh} /></div>}
+      {!here && !error && <Loading what="rooms" />}
+      {here?.length === 0 && <Empty title="Nobody is in this room" />}
+      {here && here.length > 0 && <LiveRoomsTable rooms={here} />}
+    </Panel>
   );
 }
 
@@ -977,136 +566,83 @@ function formatChannelValue(v: number | null | undefined, fmt: string) {
 
 function LeaderboardsTab({ roomId }: { roomId: number }) {
   const toast = useToast();
-  const lb = useApi<RoomLeaderboardRow[]>(`/rooms/${roomId}/leaderboards`);
-  const orphans = useApi<OrphanRow[]>(`/leaderboards/orphans?roomId=${roomId}`);
-  const [addOpen, setAddOpen] = useState(false);
-  const [adoptChannel, setAdoptChannel] = useState<number | null>(null);
+  const lb = useLive<RoomLeaderboardRow[]>(`/rooms/${roomId}/leaderboards`);
+  const orphans = useLive<OrphanRow[]>(`/leaderboards/orphans?roomId=${roomId}`);
+  const [adding, setAdding] = useState<{ channel?: number } | null>(null);
+  const [removing, setRemoving] = useState<RoomLeaderboardRow | null>(null);
   const [expanded, setExpanded] = useState<number | null>(null);
-
-  const refresh = () => { lb.refresh(); orphans.refresh(); };
+  const refresh = () => { void lb.refresh(); void orphans.refresh(); };
 
   return (
-    <div className="space-y-4">
-      <div className="card overflow-hidden">
-        <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-ink-800">
-          <h3 className="text-sm font-semibold text-ink-50">Channels mapped to this room</h3>
-          <button onClick={() => setAddOpen(true)} className="btn-secondary text-xs">Register channel</button>
-        </div>
-        {lb.error && <div className="px-4 py-3 text-sm text-danger">{lb.error}</div>}
-        {lb.data && lb.data.length === 0 && (
-          <Empty title="No leaderboards yet — register a channel id, or adopt one from the orphan list below" />
-        )}
-        {lb.data && lb.data.length > 0 && (
-          <ul className="divide-y divide-ink-800">
-            {lb.data.map(c => (
-              <li key={c.channel}>
-                <div className="flex items-center justify-between gap-2 px-4 py-2.5">
-                  <button
-                    onClick={() => setExpanded(expanded === c.channel ? null : c.channel)}
-                    className="text-left min-w-0 flex-1 hover:text-brand-100"
-                  >
-                    <div className="text-sm text-ink-50 truncate">{c.name}</div>
-                    <div className="text-xs text-ink-400 tabular-nums">
-                      Channel #{c.channel}, {c.entryCount} {c.entryCount === 1 ? 'entry' : 'entries'}, {c.lowerIsBetter ? 'lower is better' : 'higher is better'}
-                    </div>
-                  </button>
-                  <div className="flex items-center gap-3">
-                    <div className="text-right">
-                      <div className="text-xs text-ink-500">Best</div>
-                      <div className="text-sm tabular-nums text-ink-100">{formatChannelValue(c.bestValue, c.valueFormat)}</div>
-                    </div>
-                    <button onClick={() => setExpanded(expanded === c.channel ? null : c.channel)} className="btn-ghost text-xs">
-                      {expanded === c.channel ? 'Hide' : 'View'}
-                    </button>
-                    <button
-                      onClick={async () => {
-                        if (!confirm(`Unregister channel #${c.channel}? Scores stay, but it stops appearing under this room.`)) return;
-                        try {
-                          await api(`/leaderboards/meta/${c.channel}?roomId=${roomId}`, { method: 'DELETE' });
-                          toast.push('Unregistered', 'success');
-                          refresh();
-                        } catch (e) { toast.push((e as Error).message, 'error'); }
-                      }}
-                      className="btn-ghost text-xs text-danger"
-                    >
-                      <Trash />
-                    </button>
-                  </div>
+    <div className="grid max-w-[880px] gap-3.5">
+      <Panel title="Leaderboards" aside={<button type="button" onClick={() => setAdding({})} className="btn-secondary btn-sm">Add one…</button>}>
+        {lb.error && <LoadError what="the leaderboards" error={lb.error} onRetry={lb.refresh} />}
+        {!lb.data && !lb.error && <Loading what="leaderboards" />}
+        {lb.data?.length === 0 && <Empty title="No leaderboards yet" blurb="Add one by its channel number, or name one of the channels below." />}
+        <ul className="divide-y divide-ink-800">
+          {lb.data?.map(c => (
+            <li key={c.channel} className="py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <b>{c.name}</b>
+                  <div className="text-[13px] text-ink-400">Channel {c.channel}, {plural(c.entryCount, 'score')}, {c.lowerIsBetter ? 'lowest wins' : 'highest wins'}. Best: {formatChannelValue(c.bestValue, c.valueFormat)}</div>
                 </div>
-                {expanded === c.channel && (
-                  <ChannelEntriesPanel roomId={roomId} channel={c.channel} />
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      <div className="card overflow-hidden">
-        <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-b border-ink-800">
-          <h3 className="text-sm font-semibold text-ink-50">Unmapped channels with score data</h3>
-          <div className="text-xs text-ink-400">
-            {orphans.data ? `${orphans.data.length} orphan${orphans.data.length === 1 ? '' : 's'}` : ''}
-          </div>
-        </div>
-        <div className="px-4 py-2.5 text-xs text-ink-400 border-b border-ink-800">
-          Play a stat-reporting game mode (Stunt Runner course, Paintball, etc.) and its channel id will appear here.
-          Adopt the channel to attach it to this room and give it a name.
-        </div>
-        {orphans.data && orphans.data.length === 0 && <Empty title="No orphan channels — every channel with score rows is mapped" />}
-        {orphans.data && orphans.data.length > 0 && (
-          <ul className="divide-y divide-ink-800">
-            {orphans.data.map(o => (
-              <li key={o.channel} className="flex items-center justify-between gap-2 px-4 py-2.5">
-                <div>
-                  <div className="text-sm text-ink-50">Channel #{o.channel}</div>
-                  <div className="text-xs text-ink-400 tabular-nums">{o.entryCount} entries, last update {new Date(o.lastSeen).toLocaleString()}</div>
-                </div>
-                <button onClick={() => setAdoptChannel(o.channel)} className="btn-secondary text-xs">Adopt for this room</button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      {(addOpen || adoptChannel !== null) && (
-        <RegisterChannelModal
-          roomId={roomId}
-          initialChannel={adoptChannel ?? undefined}
-          onClose={() => { setAddOpen(false); setAdoptChannel(null); }}
-          onSaved={() => { setAddOpen(false); setAdoptChannel(null); refresh(); }}
-        />
-      )}
+                <span className="flex gap-1.5">
+                  <button type="button" onClick={() => setExpanded(expanded === c.channel ? null : c.channel)} aria-expanded={expanded === c.channel} className="btn-secondary btn-sm">{expanded === c.channel ? 'Hide scores' : 'Show scores'}</button>
+                  <button type="button" onClick={() => setRemoving(c)} className="btn-secondary btn-sm" aria-label={`Remove ${c.name}`}>Remove…</button>
+                </span>
+              </div>
+              {expanded === c.channel && <Scores roomId={roomId} channel={c.channel} />}
+            </li>
+          ))}
+        </ul>
+      </Panel>
+      <Panel title="Scores without a name">
+        <p className="mb-1 text-[13px] text-ink-400">Games send scores to numbered channels. After someone plays, new channels show up here so you can name them.</p>
+        {orphans.error && <LoadError what="these scores" error={orphans.error} onRetry={orphans.refresh} />}
+        {orphans.data?.length === 0 && <p className="py-2 text-ink-400">None right now.</p>}
+        <ul className="divide-y divide-ink-800">
+          {orphans.data?.map(o => (
+            <li key={o.channel} className="flex items-center justify-between gap-3 py-2.5">
+              <div><b>Channel {o.channel}</b><div className="text-[13px] text-ink-400">{plural(o.entryCount, 'score')}, the last one {relativeTime(o.lastSeen)}</div></div>
+              <button type="button" onClick={() => setAdding({ channel: o.channel })} className="btn-secondary btn-sm">Name it…</button>
+            </li>
+          ))}
+        </ul>
+      </Panel>
+      {adding && <RegisterChannelModal roomId={roomId} initialChannel={adding.channel} onClose={() => setAdding(null)} onSaved={() => { setAdding(null); refresh(); }} />}
+      <Confirm
+        open={!!removing}
+        onClose={() => setRemoving(null)}
+        title={`Remove ${removing?.name}`}
+        body="It stops showing for this room. The scores are kept, so you can add it again."
+        confirmLabel="Remove"
+        onConfirm={async () => {
+          try { await api(`/leaderboards/meta/${removing!.channel}?roomId=${roomId}`, { method: 'DELETE' }); toast.push(`${removing!.name} is removed.`, 'success'); }
+          catch (e) { toast.push((e as Error).message, 'error'); }
+          refresh();
+        }}
+      />
     </div>
   );
 }
 
-function ChannelEntriesPanel({ roomId, channel }: { roomId: number; channel: number }) {
-  const { data, loading, error } = useApi<ChannelEntries>(`/leaderboards/${channel}?roomId=${roomId}&take=25`);
-  if (loading && !data) return <div className="px-6 py-3 text-xs text-ink-400 bg-ink-900/40">Loading…</div>;
-  if (error) return <div className="px-6 py-3 text-xs text-danger bg-ink-900/40">{error}</div>;
-  if (!data) return null;
-  if (data.entries.length === 0) return <div className="px-6 py-3 text-xs text-ink-400 bg-ink-900/40">No entries yet.</div>;
+function Scores({ roomId, channel }: { roomId: number; channel: number }) {
+  const { data, error, refresh } = useLive<ChannelEntries>(`/leaderboards/${channel}?roomId=${roomId}&take=25`);
+  if (error) return <LoadError what="the scores" error={error} onRetry={refresh} className="mt-2" />;
+  if (!data) return <Loading what="scores" />;
+  if (data.entries.length === 0) return <p className="py-3 text-ink-400">No scores yet.</p>;
   return (
-    <div className="bg-ink-900/40 border-t border-ink-800">
-      <table className="w-full text-xs">
-        <thead className="text-xs text-ink-400">
-          <tr>
-            <th className="text-left font-medium px-4 py-1.5 w-10">#</th>
-            <th className="text-left font-medium px-4 py-1.5">Player</th>
-            <th className="text-right font-medium px-4 py-1.5">Value</th>
-            <th className="text-right font-medium px-4 py-1.5">Updated</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-ink-800/60">
+    <div className="table-scroll mt-2">
+      <table className="data">
+        <thead><tr><th>Place</th><th>Player</th><th className="num">Score</th><th className="num">When</th></tr></thead>
+        <tbody>
           {data.entries.map(e => (
             <tr key={e.id}>
-              <td className="px-4 py-1.5 text-ink-300 tabular-nums">{e.rank}</td>
-              <td className="px-4 py-1.5">
-                <Link to={`/players?focus=${e.playerId}`} className="text-ink-100 hover:text-brand-200">@{e.username ?? `#${e.playerId}`}</Link>
-              </td>
-              <td className="px-4 py-1.5 text-right tabular-nums text-ink-100">{formatChannelValue(e.value, data.valueFormat)}</td>
-              <td className="px-4 py-1.5 text-right text-ink-500">{new Date(e.updatedAt).toLocaleString()}</td>
+              <td>{e.rank}</td>
+              <td><Link to={`/players/${e.playerId}`} className="font-medium hover:underline">{e.displayName || e.username || `#${e.playerId}`}</Link></td>
+              <td className="num">{formatChannelValue(e.value, data.valueFormat)}</td>
+              <td className="num text-ink-400" title={absoluteTime(e.updatedAt)}>{relativeTime(e.updatedAt)}</td>
             </tr>
           ))}
         </tbody>
@@ -1127,15 +663,15 @@ function RegisterChannelModal({ roomId, initialChannel, onClose, onSaved }: {
 
   const submit = async () => {
     const ch = Number(channel);
-    if (!Number.isInteger(ch) || ch <= 0) { toast.push('Channel must be a positive integer', 'error'); return; }
-    if (!name.trim()) { toast.push('Name required', 'error'); return; }
+    if (!Number.isInteger(ch) || ch <= 0) { toast.push('Enter a channel number above 0.', 'error'); return; }
+    if (!name.trim()) { toast.push('Give it a name.', 'error'); return; }
     setBusy(true);
     try {
       await api(`/leaderboards/meta`, {
         method: 'POST',
         body: { Channel: ch, RoomId: roomId, Name: name.trim(), LowerIsBetter: lowerIsBetter, ValueFormat: valueFormat },
       });
-      toast.push(`Channel #${ch} mapped to this room`, 'success');
+      toast.push(`${name.trim()} is added.`, 'success');
       onSaved();
     } catch (e) { toast.push((e as Error).message, 'error'); }
     finally { setBusy(false); }
@@ -1145,39 +681,39 @@ function RegisterChannelModal({ roomId, initialChannel, onClose, onSaved }: {
     <Modal
       open
       onClose={onClose}
-      title={initialChannel !== undefined ? `Adopt channel #${initialChannel}` : 'Register leaderboard channel'}
+      title={initialChannel !== undefined ? `Name channel ${initialChannel}` : 'Add a leaderboard'}
       footer={<>
-        <button onClick={onClose} className="btn-ghost text-xs" disabled={busy}>Cancel</button>
-        <button onClick={submit} className="btn-primary text-xs" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+        <button onClick={onClose} className="btn-ghost" disabled={busy}>Cancel</button>
+        <button onClick={submit} className="btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
       </>}
     >
       <div className="space-y-3 text-sm">
         <label className="flex flex-col gap-1">
-          <span className="label">Channel id</span>
+          <span className="label">Channel number</span>
           <input
             value={channel}
             onChange={e => setChannel(e.target.value)}
             className="input font-mono"
             placeholder="7"
             disabled={initialChannel !== undefined}
-            autoFocus={initialChannel === undefined}
+            data-autofocus={initialChannel === undefined || undefined}
           />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="label">Display name</span>
-          <input value={name} onChange={e => setName(e.target.value)} className="input" placeholder="Stunt Runner — Forest Loop" autoFocus={initialChannel !== undefined} />
+          <span className="label">Name</span>
+          <input value={name} onChange={e => setName(e.target.value)} className="input" placeholder="Forest Loop" data-autofocus={initialChannel !== undefined || undefined} />
         </label>
         <label className="flex flex-col gap-1">
-          <span className="label">Value format</span>
+          <span className="label">What the scores are</span>
           <select value={valueFormat} onChange={e => setValueFormat(e.target.value as 'count' | 'time-ms' | 'score')} className="input">
-            <option value="count">Count (e.g. wins)</option>
-            <option value="time-ms">Time in milliseconds</option>
-            <option value="score">Score (points)</option>
+            <option value="count">A count, such as wins</option>
+            <option value="time-ms">A time</option>
+            <option value="score">Points</option>
           </select>
         </label>
         <label className="flex items-center gap-2 text-xs">
           <input type="checkbox" checked={lowerIsBetter} onChange={e => setLowerIsBetter(e.target.checked)} />
-          <span>Lower value wins (race times, lap times, etc.)</span>
+          <span>The lowest wins, as in a race</span>
         </label>
       </div>
     </Modal>
@@ -1196,165 +732,72 @@ interface VisitorRow {
 }
 
 function VisitorsTab({ roomId }: { roomId: number }) {
-  const { data, loading, error, refresh } = useApi<VisitorRow[]>(`/rooms/${roomId}/visitors`);
+  const { data, error, refresh } = useLive<VisitorRow[]>(`/rooms/${roomId}/visitors`, 30_000);
   return (
-    <div className="card overflow-hidden">
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-ink-800">
-        <div className="text-xs text-ink-400">{data ? `${data.length} recent visitors` : ''}</div>
-        <button onClick={refresh} className="btn-ghost text-xs" disabled={loading}>
-          <RefreshCw className={loading ? 'animate-spin' : ''} /> Refresh
-        </button>
-      </div>
-      {error && <div className="px-4 py-3 text-sm text-danger">{error}</div>}
-      {data && data.length === 0 && <Empty title="No visitors yet" />}
+    <Panel flush title="Latest visitors" className="max-w-[880px]">
+      {error && <div className="px-4 pb-4"><LoadError what="the visitors" error={error} onRetry={refresh} /></div>}
+      {!data && !error && <Loading what="visitors" />}
+      {data?.length === 0 && <Empty title="No visitors yet" />}
       {data && data.length > 0 && (
-        <div className="table-scroll"><table className="w-full text-sm min-w-[520px]">
-          <thead className="text-xs text-ink-400 bg-ink-900/50 border-b border-ink-800">
-            <tr>
-              <th className="text-left font-medium px-4 py-2.5">Player</th>
-              <th className="text-right font-medium px-4 py-2.5">Visits</th>
-              <th className="text-right font-medium px-4 py-2.5">First</th>
-              <th className="text-right font-medium px-4 py-2.5">Last</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-ink-800">
-            {data.map(v => (
-              <tr key={v.playerId} className="table-row-hover">
-                <td className="px-4 py-2 text-ink-50">
-                  <Link to={`/players?focus=${v.playerId}`} className="hover:text-brand-200">@{v.username}</Link>
-                </td>
-                <td className="px-4 py-2 text-right tabular-nums">{v.visitCount}</td>
-                <td className="px-4 py-2 text-right text-xs text-ink-400">{new Date(v.firstVisitAt).toLocaleDateString()}</td>
-                <td className="px-4 py-2 text-right text-xs text-ink-400">{new Date(v.lastVisitAt).toLocaleDateString()}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
+        <div className="table-scroll">
+          <table className="data min-w-[520px]">
+            <thead><tr><th>Player</th><th className="num">Visits</th><th className="num">First</th><th className="num">Latest</th></tr></thead>
+            <tbody>
+              {data.map(v => (
+                <tr key={v.playerId} className="table-row-hover">
+                  <td><PlayerCell id={v.playerId} username={v.username} name={v.displayName || v.username} /></td>
+                  <td className="num">{num(v.visitCount)}</td>
+                  <td className="num">{shortDate(v.firstVisitAt)}</td>
+                  <td className="num" title={absoluteTime(v.lastVisitAt)}>{relativeTime(v.lastVisitAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
-    </div>
+    </Panel>
   );
 }
 
-// ── Danger zone — archive / purge ────────────────────────────────────────
+// ── Archive or delete ────────────────────────────────────────────────
 
-function DangerTab({ room, onAfter }: { room: RoomDetail; onAfter: () => void }) {
+function DangerTab({ room, onDeleted }: { room: RoomDetail; onDeleted: () => void }) {
   const toast = useToast();
-  const [archiveOpen, setArchiveOpen] = useState(false);
-  const [purgeOpen, setPurgeOpen] = useState(false);
-  const [confirm1, setConfirm1] = useState('');
-  const [confirm2, setConfirm2] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  // Anything not owned by the system seed account (id 1) can be purged —
-  // including dorms. Purging a dorm wipes its contents but the player's dorm
-  // regenerates on next join; the two typed-name confirmations are the guard.
-  const isCustom = room.owner.id !== 1;
-  const isArchived = room.state === 1;
-  const purgeReady = confirm1 === room.name && confirm2 === room.name && !busy;
-
-  const archive = async () => {
+  const [archiving, setArchiving] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const archived = room.state === 1;
+  const setArchived = async (on: boolean) => {
     try {
-      await api(`/rooms/${room.id}`, { method: 'DELETE', body: { Reason: 'admin' } });
-      toast.push(`Archived ${room.name}`, 'success');
-      onAfter();
+      if (on) await api(`/rooms/${room.id}`, { method: 'DELETE', body: { Reason: 'admin' } });
+      else await post(`/rooms/${room.id}/restore`);
+      toast.push(on ? `${room.name} is archived.` : `${room.name} is back.`, 'success');
     } catch (e) {
       toast.push((e as Error).message, 'error');
     }
+    announceChange();
   };
-
-  const restore = async () => {
-    try {
-      await api(`/rooms/${room.id}/restore`, { method: 'POST' });
-      toast.push(`Restored ${room.name}`, 'success');
-      onAfter();
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    }
-  };
-
-  const purge = async () => {
-    if (!purgeReady) return;
-    setBusy(true);
-    try {
-      const res = await api<{ deleted: number; blobs: number; scenes: number }>(
-        `/rooms/${room.id}/purge`,
-        { method: 'POST', body: { Reason: 'admin', ConfirmName1: confirm1, ConfirmName2: confirm2 } },
-      );
-      toast.push(`Purged ${room.name} (${res.blobs} blobs, ${res.scenes} scenes)`, 'success');
-      onAfter();
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   return (
-    <div className="space-y-3 max-w-2xl">
-      <div className="card p-4">
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-ink-50">{isArchived ? 'Restore' : 'Archive'}</h3>
-            <p className="text-xs text-ink-400 mt-1">
-              {isArchived
-                ? 'This room is archived (State=1). Restore sets State=0 (Active) so it shows up in browse/search again.'
-                : 'Soft delete — sets State=Archived. The room stops appearing in browse/search but stays restorable.'}
-            </p>
-          </div>
-          {isArchived ? (
-            <button onClick={restore} className="btn-secondary text-xs" disabled={busy}>
-              Restore
-            </button>
-          ) : (
-            <button onClick={() => setArchiveOpen(true)} className="btn-secondary text-xs text-danger">
-              <Trash /> Archive
-            </button>
-          )}
+    <div className="grid max-w-[880px] gap-3.5">
+      <Panel title={archived ? 'Restore' : 'Archive'}>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="min-w-0 flex-1 basis-72 text-ink-400">{archived ? "Players can't find this room. Restoring brings it back as it was." : 'Players stop finding the room. Nothing is deleted, and you can restore it here.'}</p>
+          {archived
+            ? <button type="button" onClick={() => setArchived(false)} className="btn-secondary">Restore</button>
+            : <button type="button" onClick={() => setArchiving(true)} className="btn-warn">Archive…</button>}
         </div>
-      </div>
-      {isCustom && (
-        <div className="card p-4 border-danger/40">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold text-danger">Purge permanently</h3>
-              <p className="text-xs text-ink-400 mt-1">
-                Hard delete — drops the row, every scene, every per-room
-                <code className="font-mono mx-1">.room</code> blob, and the thumbnail.
-                The name frees up so a re-import works. Irreversible.
-              </p>
-              <div className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-xs text-danger mt-3">
-                Type the room name <span className="font-mono text-ink-100">{room.name}</span> in BOTH inputs. Case-sensitive.
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
-                <input value={confirm1} onChange={e => setConfirm1(e.target.value)} className="input font-mono" placeholder="confirm (1 of 2)" />
-                <input value={confirm2} onChange={e => setConfirm2(e.target.value)} className="input font-mono" placeholder="confirm (2 of 2)" />
-              </div>
-            </div>
-            <button onClick={() => setPurgeOpen(true)} disabled={!purgeReady} className="btn-danger text-xs">
-              {busy ? 'Purging…' : 'Purge permanently'}
-            </button>
+      </Panel>
+      {/* The server refuses this for the originals it owns. A deleted dorm
+          comes back empty the next time its player joins. */}
+      {room.owner.id !== 1 && (
+        <Panel title="Delete for good">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="min-w-0 flex-1 basis-72 text-ink-400">{room.isDormRoom ? 'Everything in this dorm is gone. The player gets a fresh one the next time they join.' : "The room, every saved version and its picture are gone. This can't be undone."}</p>
+            <button type="button" onClick={() => setPurging(true)} className="btn-warn">Delete…</button>
           </div>
-        </div>
+        </Panel>
       )}
-
-      <Confirm
-        open={archiveOpen}
-        onClose={() => setArchiveOpen(false)}
-        title="Archive room"
-        body={<>Set <span className="font-medium text-ink-50">{room.name}</span> to State=Archived?</>}
-        confirmLabel="Archive"
-        destructive
-        onConfirm={archive}
-      />
-      <Confirm
-        open={purgeOpen}
-        onClose={() => setPurgeOpen(false)}
-        title="Purge room permanently"
-        body={<>This is irreversible. Continue?</>}
-        confirmLabel="Yes, purge"
-        destructive
-        onConfirm={purge}
-      />
+      <Confirm open={archiving} onClose={() => setArchiving(false)} title={`Archive ${room.name}`} body="Players won't find it any more. You can restore it here." confirmLabel="Archive" destructive onConfirm={() => setArchived(true)} />
+      {purging && <PurgeRoomDialog room={room} onClose={() => setPurging(false)} onDeleted={onDeleted} />}
     </div>
   );
 }

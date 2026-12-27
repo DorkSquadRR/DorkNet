@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
@@ -19,7 +20,7 @@ namespace DorkNet.Server.Controllers.Admin;
 [Route("api/admin/v1")]
 [Authorize]
 [AdminOnly]
-public class AdminOperationsController(
+public partial class AdminOperationsController(
     DorkNetDbContext db,
     PlayerPresenceService presence,
     ServerHealthService health) : ControllerBase
@@ -625,12 +626,13 @@ public class AdminOperationsController(
     [HttpGet("activity")]
     public async Task<ActionResult> Activity(
         [FromQuery] long? before = null, [FromQuery] long? adminId = null, [FromQuery] string? target = null,
-        [FromQuery] int take = 50, CancellationToken ct = default)
+        [FromQuery] string? action = null, [FromQuery] int take = 50, CancellationToken ct = default)
     {
         take = Math.Clamp(take, 1, 200);
         var query = db.AdminActions.AsNoTracking().AsQueryable();
         if (before is long last) query = query.Where(a => a.Id < last);
         if (adminId is long admin) query = query.Where(a => a.AdminPlayerId == admin);
+        if (!string.IsNullOrEmpty(action)) query = query.Where(a => a.Action == action);
         if (target is "player" or "room" or "report")
             query = query.Where(a => a.TargetType == target);
         else if (target == "server")
@@ -642,14 +644,19 @@ public class AdminOperationsController(
         var reportIds = rows.Where(r => r.TargetType == "report").Select(r => r.TargetId).ToList();
         var reported = await db.Reports.Where(r => reportIds.Contains(r.Id)).ToDictionaryAsync(r => r.Id, r => r.TargetPlayerId, ct);
         var names = await NamesAsync(rows.Select(r => r.AdminPlayerId)
-            .Concat(rows.Where(r => r.TargetType == "player").Select(r => r.TargetId)).Concat(reported.Values), ct);
-        var rooms = await RoomNamesAsync(rows.Where(r => r.TargetType == "room").Select(r => r.TargetId), ct);
+            .Concat(rows.Where(r => r.TargetType == "player").Select(r => r.TargetId)).Concat(reported.Values)
+            .Concat(Mentioned(rows, PlayerMention())), ct);
+        var rooms = await RoomNamesAsync(rows.Where(r => r.TargetType == "room").Select(r => r.TargetId)
+            .Concat(Mentioned(rows, RoomMention())), ct);
         var admins = await db.AdminActions.Select(a => a.AdminPlayerId).Distinct().ToListAsync(ct);
         var adminNames = await NamesAsync(admins, ct);
         return Ok(new
         {
             More = more,
             Admins = adminNames.Select(a => new { Id = a.Key, Name = a.Value }).OrderBy(a => a.Name),
+            // By id, for the players and rooms a reason mentions ("player=12 room=4").
+            PlayerNames = names,
+            RoomNames = rooms,
             Items = rows.Select(r => new
             {
                 r.Id, At = Utc(r.Timestamp), AdminId = r.AdminPlayerId, AdminName = names.GetValueOrDefault(r.AdminPlayerId),
@@ -667,6 +674,15 @@ public class AdminOperationsController(
             }),
         });
     }
+
+    [GeneratedRegex(@"\b(?:player|from|to|recipient)=(\d{1,18})\b")]
+    private static partial Regex PlayerMention();
+
+    [GeneratedRegex(@"\broom=(\d{1,18})\b")]
+    private static partial Regex RoomMention();
+
+    private static IEnumerable<long> Mentioned(IEnumerable<AdminActionEntity> rows, Regex mention) =>
+        rows.SelectMany(r => mention.Matches(r.Reason ?? "")).Select(m => long.Parse(m.Groups[1].Value));
 
     // ── Search ───────────────────────────────────────────────────────────────
 

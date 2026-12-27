@@ -25,13 +25,13 @@ export function Confirm({ title, body, confirmLabel = 'Confirm', destructive, op
       onClose={onClose}
       size="sm"
       footer={<>
-        <button onClick={onClose} className="btn-ghost text-xs" disabled={busy}>Cancel</button>
-        <button onClick={run} className={(destructive ? 'btn-danger' : 'btn-primary') + ' text-xs'} disabled={busy}>
+        <button type="button" onClick={onClose} className="btn-secondary" disabled={busy} data-autofocus>Cancel</button>
+        <button type="button" onClick={run} className={destructive ? 'btn-danger' : 'btn-primary'} disabled={busy}>
           {busy ? 'Working…' : confirmLabel}
         </button>
       </>}
     >
-      <div className="text-sm text-ink-200">{body}</div>
+      <div className="text-ink-200">{body}</div>
     </Modal>
   );
 }

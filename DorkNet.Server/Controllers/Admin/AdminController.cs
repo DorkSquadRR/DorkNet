@@ -94,7 +94,7 @@ public class AdminController(
             p.LastSeenAt,
             p.CreatedAt,
             p.Level,
-            p.XP,
+            Xp = p.XP,
             p.ProfileImageName,
             Online = playerPresence.IsRecentlyActive(p.Id),
         }));
@@ -133,7 +133,7 @@ public class AdminController(
             p.LastSeenAt,
             p.CreatedAt,
             p.Level,
-            p.XP,
+            Xp = p.XP,
             p.ProfileImageName,
             Online = playerPresence.IsRecentlyActive(p.Id),
             Balances = balances,
@@ -409,7 +409,10 @@ public class AdminController(
                 r.IsAGRoom,
                 r.IsDormRoom,
                 r.CreatorPlayerId,
+                CreatorName = db.Players.Where(p => p.Id == r.CreatorPlayerId)
+                    .Select(p => p.DisplayName != "" ? p.DisplayName : p.Username).FirstOrDefault(),
                 r.State,
+                r.VisitCount,
                 BlobCount = db.RoomDataBlobs.Count(b => b.RoomId == r.Id),
             })
             .ToListAsync();
@@ -2904,7 +2907,7 @@ public class AdminController(
         // redundant blank-account push ("Orphan player account (0)").
         await notifications.AccountChanged(p);
 
-        return Ok(new { p.Id, p.Level, p.XP });
+        return Ok(new { p.Id, p.Level, Xp = p.XP });
     }
 
     /// <summary>Insert one <see cref="CheerEntity"/> row per cheer Type
@@ -3123,7 +3126,7 @@ public class AdminController(
     public sealed record SendGiftRequest(
         string? AvatarItemGuid,
         int? AvatarItemType,    // 0 = Outfit, 1 = HairDye (per RecNet.Avatars+AvatarItemType)
-        int? CurrencyType,      // 1 = Tokens, 2 = Coins (0 = none)
+        int? CurrencyType,      // 1 = Laser Tag tickets, 2 = Tokens (0 = none)
         int? Currency,
         int? Xp,
         int? Level,

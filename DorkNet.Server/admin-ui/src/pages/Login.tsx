@@ -113,7 +113,7 @@ export function Login() {
   const ssoHref = `/api/auth/external/login?returnUrl=${encodeURIComponent(`/login?sso=1&to=${encodeURIComponent(from)}`)}`;
 
   return (
-    <div className="flex min-h-full items-center justify-center bg-ink-850 px-4 py-12">
+    <div className="flex min-h-full items-center justify-center bg-page px-4 py-12">
       <div className="w-full max-w-sm">
         <div className="mb-6 flex items-center gap-2.5">
           <BrandMark className="size-9" />
@@ -152,7 +152,7 @@ export function Login() {
           </button>
           {sso && (
             <>
-              <div className="flex items-center gap-3 text-xs text-ink-500">
+              <div className="flex items-center gap-3 text-xs text-ink-400">
                 <span className="h-px flex-1 bg-ink-800" />or<span className="h-px flex-1 bg-ink-800" />
               </div>
               <a href={ssoHref} className="btn-secondary text-center">Sign in with {sso.provider}</a>

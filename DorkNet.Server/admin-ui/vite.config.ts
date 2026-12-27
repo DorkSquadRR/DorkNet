@@ -14,7 +14,8 @@ export default defineConfig({
   // would skip the /__dn/admin/ prefix and 404 on the wrong server
   // host. Still works fine for the subdomain case
   // (`admin.<apex>/...`) since `./assets/...` resolves against the
-  // document URL in both shapes.
+  // document URL in both shapes. For deeper addresses (`/players/12`)
+  // the server rewrites `./` in StaticHostExtensions.IndexFor.
   base: './',
   resolve: {
     alias: {

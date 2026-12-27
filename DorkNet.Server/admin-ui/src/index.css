@@ -5,125 +5,167 @@
 /* Theme palette as RGB channels, consumed by tailwind.config.js. Light is
    the default; index.html sets data-theme before first paint from the
    saved choice or the OS preference (see src/lib/theme.ts). The ink scale
-   is ordered by contrast: 950 = page background, 50 = strongest text. */
+   is ordered by contrast: 950 = panel background, 50 = strongest text.
+   Panels sit on `page` and need no border to stand out from it. */
 @layer base {
   :root {
     color-scheme: light;
+    --page: 236 238 243;
     --ink-950: 255 255 255;
-    --ink-900: 250 249 253;
-    --ink-850: 244 242 249;
-    --ink-800: 223 219 233;
-    --ink-700: 208 201 223;
-    --ink-600: 151 140 169;
-    --ink-500: 104 95 121;
-    --ink-400: 96 89 112;
-    --ink-300: 85 73 102;
-    --ink-200: 69 56 84;
-    --ink-100: 53 41 71;
-    --ink-50: 41 32 61;
-    --bar: 255 255 255;
-    --sel: 234 224 255;
-    --brand-50: 55 21 118;
-    --brand-100: 70 30 145;
-    --brand-200: 87 38 171;
-    --brand-300: 96 41 191;
-    --brand-400: 82 35 167;
-    --brand-500: 99 50 198;
-    --brand-600: 80 34 165;
-    --brand-700: 184 155 233;
-    --brand-800: 218 195 255;
-    --brand-900: 234 224 255;
+    --ink-900: 249 249 252;
+    --ink-850: 243 244 248;
+    --ink-800: 226 228 236;
+    --ink-700: 197 200 214;
+    --ink-600: 138 141 160;
+    --ink-500: 93 96 114;
+    --ink-400: 93 96 114;
+    --ink-300: 73 76 95;
+    --ink-200: 54 56 74;
+    --ink-100: 38 39 53;
+    --ink-50: 26 27 37;
+    --sel: 245 242 253;
+    --tint: 236 232 251;
+    --tint-text: 63 42 163;
+    --brand-50: 46 30 122;
+    --brand-100: 54 35 142;
+    --brand-200: 63 42 163;
+    --brand-300: 90 63 208;
+    --brand-400: 76 51 184;
+    --brand-500: 90 63 208;
+    --brand-600: 76 51 184;
+    --brand-700: 184 172 238;
+    --brand-800: 216 208 247;
+    --brand-900: 236 232 251;
     --on-brand: 255 255 255;
-    --success: 18 101 69;
-    --warn: 133 73 0;
-    --danger: 170 32 70;
+    --success: 11 122 53;
+    --warn: 138 82 0;
+    --warn-tint: 253 240 216;
+    --danger: 179 38 30;
+    --danger-tint: 252 233 231;
     --on-danger: 255 255 255;
+    --side: 33 28 58;
+    --side-on: 53 45 92;
+    --bulk: 58 42 134;
+    --chart: 106 76 226;
+    --chart-before: 163 166 181;
+    --chart-track: 221 214 247;
   }
   [data-theme='dark'] {
     color-scheme: dark;
-    --ink-950: 35 29 52;
-    --ink-900: 40 33 59;
-    --ink-850: 26 21 41;
-    --ink-800: 73 65 91;
-    --ink-700: 96 86 113;
-    --ink-600: 132 120 149;
-    --ink-500: 178 169 199;
-    --ink-400: 197 189 215;
-    --ink-300: 214 206 230;
-    --ink-200: 228 221 240;
-    --ink-100: 238 232 251;
-    --ink-50: 248 245 255;
-    --bar: 35 29 52;
-    --sel: 70 49 109;
-    --brand-50: 247 241 255;
-    --brand-100: 234 223 255;
-    --brand-200: 218 195 255;
-    --brand-300: 197 166 255;
-    --brand-400: 214 188 255;
-    --brand-500: 197 166 255;
-    --brand-600: 178 138 239;
-    --brand-700: 117 78 186;
-    --brand-800: 81 55 121;
-    --brand-900: 57 38 82;
-    --on-brand: 33 22 55;
-    --success: 136 227 189;
-    --warn: 255 199 136;
-    --danger: 255 156 185;
-    --on-danger: 41 12 22;
+    --page: 19 18 27;
+    --ink-950: 30 27 43;
+    --ink-900: 35 32 50;
+    --ink-850: 41 37 58;
+    --ink-800: 53 49 71;
+    --ink-700: 84 79 108;
+    --ink-600: 124 119 150;
+    --ink-500: 170 167 189;
+    --ink-400: 170 167 189;
+    --ink-300: 193 190 210;
+    --ink-200: 214 211 228;
+    --ink-100: 231 229 241;
+    --ink-50: 243 242 249;
+    --sel: 45 38 74;
+    --tint: 62 51 112;
+    --tint-text: 222 214 255;
+    --brand-50: 240 236 255;
+    --brand-100: 226 219 255;
+    --brand-200: 207 196 255;
+    --brand-300: 184 170 255;
+    --brand-400: 125 101 230;
+    --brand-500: 112 87 219;
+    --brand-600: 98 74 201;
+    --brand-700: 90 74 160;
+    --brand-800: 72 60 128;
+    --brand-900: 55 46 98;
+    --on-brand: 255 255 255;
+    --success: 98 212 144;
+    --warn: 245 190 105;
+    --warn-tint: 62 47 24;
+    --danger: 255 146 137;
+    --danger-tint: 72 33 36;
+    --on-danger: 45 10 8;
+    --side: 24 20 41;
+    --side-on: 55 46 98;
+    --bulk: 62 51 112;
+    --chart: 157 134 247;
+    --chart-before: 118 114 140;
+    --chart-track: 62 54 98;
   }
 
-  html, body, #root { height: 100%; }
+  html { @apply bg-page; }
   body {
-    @apply bg-ink-950 font-sans text-ink-50;
+    @apply bg-page font-sans text-ink-50;
     font-size: 14px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
   }
+  h1 { font-size: 22px; line-height: 1.25; font-weight: 800; letter-spacing: -0.01em; }
+  h2 { font-size: 15px; line-height: 1.35; font-weight: 700; }
+  h3 { font-size: 14px; line-height: 1.4; font-weight: 700; }
   ::selection { background-color: rgb(var(--brand-500) / 0.3); }
+  :focus-visible { outline: 2px solid rgb(var(--brand-300)); outline-offset: 2px; }
 }
 
 @layer components {
-  /* Flat containers: a hairline border on the page colour, no shadow. */
-  .card {
-    @apply rounded-md border border-ink-800 bg-ink-950;
-  }
+  /* A panel: white on the grey page, no border or shadow. */
+  .card { @apply rounded-lg bg-ink-950; }
   .btn {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-transparent px-3 py-2 text-sm font-semibold
-           transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50
-           disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex h-[34px] items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent
+           px-3 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50;
   }
   .btn-primary  { @apply btn bg-brand-500 text-[rgb(var(--on-brand))] hover:bg-brand-400; }
-  .btn-secondary{ @apply btn border-ink-700 bg-ink-950 text-ink-100 hover:bg-ink-850; }
+  .btn-secondary{ @apply btn border-ink-700 bg-ink-950 text-ink-50 hover:bg-ink-850; }
   .btn-danger   { @apply btn bg-danger text-[rgb(var(--on-danger))] hover:bg-danger/90; }
-  .btn-ghost    { @apply btn bg-transparent text-ink-200 hover:bg-ink-850; }
+  /* For a button that leads to something harmful, but isn't the last step. */
+  .btn-warn     { @apply btn border-danger/40 bg-ink-950 text-danger hover:bg-ink-850; }
+  .btn-ghost    { @apply btn bg-transparent text-ink-100 hover:bg-ink-850; }
+  .btn-sm       { height: 28px; padding-inline: 10px; font-size: 13px; }
   .input {
-    @apply w-full rounded-lg border border-ink-700 bg-ink-950 px-2.5 py-2 text-sm text-ink-50
-           placeholder:text-ink-500 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/25;
+    @apply h-[34px] w-full rounded-md border border-ink-700 bg-ink-950 px-2.5 text-sm text-ink-50
+           placeholder:text-ink-500 focus:border-brand-300 focus:outline-none focus:ring-2 focus:ring-brand-300/30;
   }
-  .label {
-    @apply text-[13px] font-medium text-ink-300;
-  }
-  /* Status is coloured text, not a filled pill. */
-  .badge {
-    @apply inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium;
-  }
-  .badge-online  { @apply badge text-success; }
-  .badge-banned  { @apply badge text-danger; }
-  .badge-admin   { @apply badge text-brand-300; }
-  .badge-junior  { @apply badge text-warn; }
-  .badge-neutral { @apply badge text-ink-400; }
+  textarea.input { @apply h-auto py-2; }
+  .label { @apply text-[13px] font-medium text-ink-300; }
+  .link { @apply text-[13px] font-semibold text-brand-300 hover:underline; }
 
-  .table-row-hover { @apply transition-colors hover:bg-ink-850; }
+  /* A short fact beside a name: "3 reports", "Admin". */
+  .badge { @apply inline-block whitespace-nowrap rounded px-2 py-px text-[12.5px] font-semibold; }
+  .badge-neutral { @apply badge bg-ink-850 text-ink-200; }
+  .badge-admin   { @apply badge bg-tint text-tint-text; }
+  .badge-online  { @apply badge bg-ink-850 text-success; }
+  .badge-junior  { @apply badge text-warn; background: rgb(var(--warn-tint)); }
+  .badge-banned  { @apply badge text-danger; background: rgb(var(--danger-tint)); }
 
-  /* Wrap any wide data table in <div class="table-scroll"> so it
-     scrolls horizontally on narrow viewports instead of forcing the
-     whole layout wider than the screen. Pair with `whitespace-nowrap`
-     on cells that should never wrap (usernames, timestamps). */
-  .table-scroll { @apply overflow-x-auto -mx-px; }
+  /* A state, told by shape and word as well as colour. */
+  .status { @apply inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold; }
+  .status::before { content: ''; @apply size-[9px] shrink-0 rounded-full; background: currentColor; }
+  .status-ok { @apply text-success; }
+  .status-warn { @apply text-warn; }
+  .status-warn::before { width: 8px; height: 8px; border-radius: 1px; transform: rotate(45deg); }
+  .status-bad { @apply text-danger; }
+  .status-bad::before { border-radius: 1px; }
+  .status-off { @apply text-ink-400; }
+  .status-off::before { background: none; border: 2px solid rgb(var(--ink-600)); }
+
+  /* Data tables. Wrap them in .table-scroll so a phone scrolls the table
+     and not the page. (Relative, so hidden labels inside scroll with it.) */
+  .table-scroll { @apply relative overflow-x-auto; }
+  .data { @apply w-full border-collapse text-left; }
+  .data th { @apply whitespace-nowrap border-b border-ink-800 px-2.5 py-2 text-[13px] font-semibold text-ink-400; }
+  .data td { @apply border-b border-ink-800 px-2.5 py-2 align-middle; }
+  .data tr:last-child td { border-bottom: 0; }
+  .data :is(th, td):first-child { @apply pl-4 sm:pl-[18px]; }
+  .data :is(th, td):last-child { @apply pr-4 sm:pr-[18px]; }
+  .data .num { @apply text-right; }
+  .data :is(input[type='checkbox'], .switch) { @apply align-middle; }
+  .table-row-hover { @apply transition-colors hover:bg-ink-900; }
 
   /* On/off switch. Use <Switch> from components/Switch.tsx. */
   .switch {
     @apply relative inline-flex h-[22px] w-10 shrink-0 cursor-pointer items-center rounded-full bg-ink-600 transition-colors
-           focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/50 disabled:cursor-not-allowed disabled:opacity-50;
+           disabled:cursor-not-allowed disabled:opacity-50;
   }
   .switch[aria-checked='true'] { @apply bg-brand-500; }
   .switch::after {
@@ -131,152 +173,19 @@
     @apply absolute left-[3px] size-4 rounded-full bg-white transition-transform;
   }
   .switch[aria-checked='true']::after { transform: translateX(18px); }
+
+  kbd { @apply rounded bg-ink-850 px-[7px] py-[3px] font-sans text-xs font-semibold text-ink-400; }
 }
+
+input[type='checkbox'], input[type='radio'] { width: 17px; height: 17px; flex: none; accent-color: rgb(var(--brand-500)); }
+
+.workspace { overflow-wrap: anywhere; }
+.workspace :is(input, select, textarea) { max-width: 100%; }
+/* No specificity, so utilities still win. */
+:where(.workspace .grid > *, .workspace .flex > *) { min-width: 0; }
+:where(.workspace) :is(button, a[class*='btn-']) { flex-shrink: 0; }
+.workspace :is(td, th) { overflow-wrap: normal; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
-}
-
-:root { --display: 'Archivo Black', Inter, system-ui, sans-serif; }
-:focus-visible { outline: 3px solid rgb(var(--brand-300)); outline-offset: -3px; }
-body h1, .wordmark span:first-of-type, .room-banner, .membership > span {
-  font: 400 30px/1.2 var(--display);
-  letter-spacing: -.04em;
-}
-.workspace h2 { font: 400 19px/1.35 var(--display); letter-spacing: -.03em; }
-.workspace > div { max-width: 1440px; margin-inline: auto; }
-.workspace :is(input, select, textarea) { min-width: 0; max-width: 100%; }
-.workspace table { font-size: 13px; }
-.workspace thead { background: rgb(var(--ink-850)); }
-.workspace th { font-weight: 600; }
-.workspace :is(th, td) { padding-block: .625rem; }
-.top-menu, .menu-links, .menu-links a { display: flex; align-items: center; }
-.top-menu {
-  height: 68px;
-  gap: clamp(16px, 2vw, 36px);
-  padding-inline: 2vw;
-}
-.wordmark {
-  order: -2;
-  display: grid;
-  grid-template-columns: 36px auto;
-  column-gap: 8px;
-  align-items: center;
-}
-.wordmark img { grid-row: span 2; width: 36px; height: 36px; }
-.wordmark span:first-of-type { font-size: 22px; }
-.wordmark span:last-child { margin: 0; font-size: 11px; }
-.top-menu input { background: rgb(var(--ink-850)); border: none; border-radius: 24px; }
-.menu-links { height: 100%; gap: clamp(14px, 1.55vw, 28px); font-weight: 600; }
-.top-menu .menu-links { order: -1; }
-.menu-links a { height: 100%; gap: 6px; position: relative; }
-.menu-links a:hover, .menu-links [aria-current] { color: rgb(var(--brand-300)); }
-.menu-links [aria-current]::after {
-  content: '';
-  position: absolute;
-  inset: auto 0 0;
-  height: 4px;
-  background: currentColor;
-  border-radius: 4px;
-}
-.sub-menu { height: 50px; background: rgb(var(--ink-850)); padding-inline: 2vw; }
-.report-count { background: rgb(var(--sel)); color: rgb(var(--brand-300)); padding: 1px 7px; border-radius: 15px; font-size: 12px; }
-
-.scene-0 { --tone: #ffc5a6; --scene: url('./room-0.svg'); }
-.scene-1 { --tone: #a6e6d5; --scene: url('./room-1.svg'); }
-.scene-2 { --tone: #dac3ff; --scene: url('./room-2.svg'); }
-.scene-none { --tone: #dfdbe9; --scene: none; }
-.room-banner {
-  display: flex;
-  align-items: center;
-  position: relative;
-  isolation: isolate;
-  gap: 14px;
-  height: 58px;
-  padding-inline: 18px;
-  margin-bottom: 5px;
-  border-radius: 9px;
-  overflow: hidden;
-  color: #29203d;
-  font-size: 21px;
-  background: var(--tone) var(--scene) right center / auto 100% no-repeat;
-}
-.room-banner.compact { height: 38px; font-size: 17px; }
-.room-banner img {
-  position: absolute;
-  inset: 0 0 0 auto;
-  width: 55%;
-  height: 100%;
-  object-fit: cover;
-  background: var(--tone);
-  z-index: -1;
-  mask-image: linear-gradient(to right, transparent, black 38%);
-}
-.room-banner > :not(img) { background: var(--tone); box-shadow: 0 0 0 7px var(--tone); }
-.room-banner small, .room-banner b {
-  flex-shrink: 0;
-  font: 500 14px/1.5 Inter, sans-serif;
-  letter-spacing: normal;
-}
-.room-banner b { border-radius: 22px; padding: 2px 10px; background: #fffd; box-shadow: none; font-weight: 700; }
-[data-theme=dark] .room-banner { filter: brightness(.79) saturate(.8); }
-
-.membership {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  padding: 20px 24px;
-  min-height: 128px;
-  border-radius: 13px;
-  color: white;
-  background: radial-gradient(circle at 100% 50%, transparent 43px, #d9f9ae 44px 60px, transparent 61px 69px, #bc99ff 70px 86px, transparent 87px 95px, #8854e4 96px 112px, transparent 113px), #6332c6;
-}
-.membership > span {
-  flex: none;
-  width: 72px;
-  line-height: 72px;
-  text-align: center;
-  font-size: 40px;
-  background: #d9f9ae;
-  color: #35215a;
-  border-radius: 50%;
-  transform: rotate(-8deg);
-}
-.membership > div { background: #6332c6; box-shadow: 0 0 12px 4px #6332c6; }
-.membership h1 { font-size: 27px; }
-.membership div span, .membership a { color: white; }
-.membership a { text-decoration: underline; }
-.member-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 16px 0 10px; }
-.member-actions button { padding: 9px 5px; }
-.member-details { display: grid; grid-template-columns: 36% minmax(0,1fr); }
-.member-details > * { padding: 11px; }
-.member-details > :nth-child(4n), .member-details > :nth-child(4n-1) { background: rgb(var(--ink-950)); }
-[role=dialog] .member-details { --ink-950: var(--ink-850); }
-
-@media (max-width: 1023px) {
-  body h1 { font-size: 25px; }
-  .room-banner { font-size: 18px; padding-inline: 10px; gap: 10px; background-size: 135px 100%; }
-  .room-banner b, .room-banner small { font-size: 12px; }
-  .room-banner b { padding-inline: 6px; }
-  .membership { padding: 14px; gap: 12px; background-position: 64px center; background-repeat: no-repeat; }
-  .membership > span { width: 52px; line-height: 52px; font-size: 30px; }
-  .membership h1 { font-size: 22px; }
-  .member-actions { grid-template-columns: repeat(2, 1fr); }
-}
-
-.mobile-brand { font: 18px var(--display); letter-spacing: -.04em; }
-.workspace { overflow-wrap: anywhere; }
-/* No specificity, so utilities and the button rule below still win. */
-:where(.workspace .grid > *, .workspace .flex > *) { min-width: 0; }
-.workspace :is(button, a[class*='btn-']) { min-width: fit-content; overflow-wrap: normal; }
-.workspace .switch { min-width: 40px; }
-@media (max-width: 639px) {
-  [role=tablist] button { padding-inline: 7px; font-size: 13px; }
-  .workspace .card { padding-inline: 14px; }
-  .workspace td, .workspace th { overflow-wrap: normal; }
-}
-
-@media (max-width: 1199px) {
-  .top-menu { display: none; }
-  .sub-menu { height: 44px; padding-inline: 16px; overflow-x: auto; scrollbar-width: none; white-space: nowrap; font-size: 13px; }
 }

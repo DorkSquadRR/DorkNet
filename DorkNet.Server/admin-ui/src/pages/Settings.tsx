@@ -1,1301 +1,226 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router';
-import { api, get } from '../lib/api';
+import { get, post } from '../lib/api';
+import { absoluteTime, relativeTime } from '../lib/format';
+import {
+  defaultCircuitLimits, defaultGameConfig,
+  type BaseRooms, type CircuitLimits, type Doors, type GameConfig, type PlayMenuTags, type RewardOptions, type ServerSettings, type SignInSettings, type Weekly,
+} from '../lib/settings';
+import { Confirm } from '../components/Confirm';
 import { PageHeader } from '../components/PageHeader';
+import { LoadError, Loading } from '../components/Panel';
+import { SwitchRow } from '../components/settings/Fields';
+import { CircuitSettings, GameSettings } from '../components/settings/Game';
+import { BaseRoomSettings, DoorSettings, PlayMenuSettings } from '../components/settings/PlayMenu';
+import { SignInInfo } from '../components/settings/SignIn';
+import { WeeklySettings } from '../components/settings/Weekly';
 import { useToast } from '../components/Toast';
-import { Switch } from '../components/Switch';
-import { Plus, RefreshCw, Trash } from '../components/Icons';
 
-interface ServerSettings {
-  signupsDisabled: boolean;
-  globalFriendsEnabled: boolean;
-  weeklyChallengesCompletedRequired: boolean;
-  profanityFilterDisabled: boolean;
-  allAvatarItemsOwned: boolean;
-  roomBlobVersionClampDisabled: boolean;
-  updatedAt: string;
+interface Section<T> {
+  title: string;
+  value: T | null;
+  error: string | null;
+  changed: boolean;
+  set: (next: T) => void;
+  load: () => Promise<void>;
+  save: () => Promise<void>;
+  discard: () => void;
+  reset?: () => Promise<void>;
 }
 
-interface WeeklyChallenge {
-  index: number;
-  name: string;
-  config: string;
-  description: string;
-  tooltip: string;
+// Edits nobody saved yet outlive a look at another page.
+const kept = new Map<string, unknown>();
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+function useSection<T>(title: string, path: string, write: (next: T, saved: T) => Promise<T>, reset?: (saved: T) => Promise<T>): Section<T> {
+  const [saved, setSaved] = useState<T | null>(null);
+  const [draft, setDraftState] = useState<T | null>(() => (kept.get(path) as T | undefined) ?? null);
+  const [error, setError] = useState<string | null>(null);
+  const setDraft = useCallback((next: T | null | ((now: T | null) => T | null)) => {
+    setDraftState(now => {
+      const value = typeof next === 'function' ? (next as (now: T | null) => T | null)(now) : next;
+      if (value === null) kept.delete(path); else kept.set(path, value);
+      return value;
+    });
+  }, [path]);
+  const load = useCallback(async () => {
+    try { setSaved(await get<T>(path)); setError(null); }
+    catch (e) { setError((e as Error).message); }
+  }, [path]);
+  useEffect(() => { void load(); }, [load]);
+  const changed = draft !== null && saved !== null && !same(draft, saved);
+  return {
+    title, error, changed, load,
+    value: saved === null ? null : draft ?? saved,
+    set: setDraft,
+    discard: () => setDraft(null),
+    save: async () => {
+      if (!changed) return;
+      const sent = draft;
+      try {
+        setSaved(await write(sent, saved));
+        // Keep what was typed while it was saving.
+        setDraft(now => (now === sent ? null : now));
+      } catch (e) {
+        // Part of it may have been saved: show what the server has now.
+        await load();
+        throw e;
+      }
+    },
+    reset: reset && (async () => { if (saved) { setSaved(await reset(saved)); setDraft(null); } }),
+  };
 }
 
-interface WeeklyChallengeSettings {
-  completedRequired: boolean;
-  challenges: WeeklyChallenge[];
-  reward: WeeklyReward;
-  updatedAt: string;
-}
+const TOGGLES = [
+  ['signupsDisabled', '/settings/signups', 'Disabled'],
+  ['globalFriendsEnabled', '/settings/global-friends', 'Enabled'],
+  ['allAvatarItemsOwned', '/settings/all-avatar-items', 'Enabled'],
+  ['roomBlobVersionClampDisabled', '/settings/room-blob-version-clamp', 'Disabled'],
+  ['profanityFilterDisabled', '/settings/profanity', 'Disabled'],
+] as const;
 
-interface WeeklyReward {
-  giftDropId: number;
-  xp: number;
-  tokens: number;
-  level: number;
-  giftContext: number;
-  giftRarity: number;
-  avatarItemDesc: string;
-  consumableItemDesc: string;
-  equipmentPrefabName: string;
-  equipmentModificationGuid: string;
-}
-
-interface RewardOption {
-  kind: 'avatar' | 'consumable' | 'equipment';
-  label: string;
-  giftDropId: number;
-  avatarItemDesc: string;
-  consumableItemDesc: string;
-  equipmentPrefabName: string;
-  equipmentModificationGuid: string;
-}
-
-interface RewardOptions {
-  avatarItems: RewardOption[];
-  consumables: RewardOption[];
-  equipment: RewardOption[];
-}
-
-interface WeeklyChallengeTypeOption {
-  value: number;
-  label: string;
-  note: string;
-}
-
-const WEEKLY_CHALLENGE_TYPES: WeeklyChallengeTypeOption[] = [
-  { value: 0, label: 'Any challenge event', note: 'Base Challenge' },
-  { value: 2, label: 'Timed buffer', note: 'TimedBufferChallenge' },
-  { value: 3, label: 'Dynamic float arithmetic', note: 'DynamicFloatArithmeticChallenge' },
-  { value: 4, label: 'Dynamic int arithmetic', note: 'DynamicIntArithmeticChallenge' },
-  { value: 6, label: 'Required event type', note: 'RequiredEventTypeChallenge' },
-  { value: 7, label: 'Required room scene location', note: 'RequiredRoomSceneLocationChallenge' },
-  { value: 8, label: 'Required enemy type', note: 'RequiredEnemyTypeChallenge' },
-  { value: 9, label: 'Bool var equals', note: 'BoolVarEqualsChallenge' },
-  { value: 11, label: 'Disc golf under par', note: 'DiscGolfFinishUnderParChallenge' },
-  { value: 12, label: 'Required game mode activity', note: 'RequiredGameModeActivityChallenge' },
-  { value: 13, label: 'Complete game without', note: 'CompleteGameWithoutChallenge' },
-  { value: 14, label: 'Required gesture', note: 'RequiredGestureChallenge' },
-  { value: 15, label: 'Hitstreak', note: 'HitstreakChallenge' },
-  { value: 16, label: 'Hitstreak count', note: 'HitstreakCountChallenge' },
-];
-
-const WEEKLY_TYPE_BY_VALUE = new Map(WEEKLY_CHALLENGE_TYPES.map((type) => [type.value, type]));
-const DEFAULT_WEEKLY_CHALLENGE_TYPE = 0;
-const MAX_WEEKLY_CHALLENGE_AMOUNT = 1000;
-
-function clampWeeklyAmount(value: number): number {
-  if (!Number.isFinite(value)) return 1;
-  return Math.min(MAX_WEEKLY_CHALLENGE_AMOUNT, Math.max(1, Math.trunc(value)));
-}
-
-function buildWeeklyChallengeConfig(type: number, amount: number): string {
-  const safeType = WEEKLY_TYPE_BY_VALUE.has(type) ? type : DEFAULT_WEEKLY_CHALLENGE_TYPE;
-  const target = clampWeeklyAmount(amount);
-  const child = { ct: safeType };
-  if (target <= 1) return JSON.stringify(child);
-  return JSON.stringify({ ct: 1, ctc: [child], t: target, cc: 0 });
-}
-
-function parseWeeklyChallengeConfig(config: string): { type: number; amount: number } {
-  try {
-    const parsed = JSON.parse(config) as unknown;
-    if (!parsed || typeof parsed !== 'object') throw new Error('not an object');
-    const root = parsed as { ct?: unknown; ctc?: unknown; t?: unknown };
-    const rootType = typeof root.ct === 'number' ? root.ct : DEFAULT_WEEKLY_CHALLENGE_TYPE;
-    if (rootType === 1 && Array.isArray(root.ctc) && root.ctc.length > 0) {
-      const child = root.ctc[0] as { ct?: unknown };
-      const childType = typeof child?.ct === 'number' && WEEKLY_TYPE_BY_VALUE.has(child.ct)
-        ? child.ct
-        : DEFAULT_WEEKLY_CHALLENGE_TYPE;
-      const amount = typeof root.t === 'number' ? root.t : 1;
-      return { type: childType, amount: clampWeeklyAmount(amount) };
-    }
-    return {
-      type: WEEKLY_TYPE_BY_VALUE.has(rootType) ? rootType : DEFAULT_WEEKLY_CHALLENGE_TYPE,
-      amount: 1,
-    };
-  } catch {
-    return { type: DEFAULT_WEEKLY_CHALLENGE_TYPE, amount: 1 };
-  }
-}
-
-interface DiscoveredGameConfigSettings {
-  friendsPostGamePromptUnderFriendCount: number;
-  friendsSuggestFriendCodeOnFriendsScreenCount: number;
-  screensForceVerification: boolean;
-  vrForceVerification: boolean;
-  rewardsUseRewardSelection: boolean;
-  rewardsSelectionTimeout: number;
-  roomDetailsPhotoRollEnabled: boolean;
-  loadingNetworkTimeout: number;
-  runningNetworkTimeout: number;
-  synchronizedFieldRemoveDefaultEntries: boolean;
-  renderingDisableSrpBatcher: boolean;
-  splitTestSoftOverrides: string;
-  splitTestHardOverrides: string;
-  splitTestSegmentProbabilities: string;
-  updatedAt: string;
-}
-
-interface CircuitsV2NetworkLimit {
-  numPlayersForActivation: number;
-  bytes: number;
-  bytesTimeWindowFrame60s: number;
-  rpcs: number;
-  rpcTimeWindowFrame60s: number;
-}
-
-interface CircuitsV2LimitSettings {
-  network: CircuitsV2NetworkLimit[];
-  compute: number;
-  chips: number;
-  cloudValues: number;
-  cloudValuesAutosaveSeconds: number;
-  unculledChips: number;
-  visibleChips: number;
-  inkPerChip: number;
-  updatedAt: string;
-}
-
-export function Settings({ embedded }: { embedded?: boolean } = {}) {
-  const [settings, setSettings] = useState<ServerSettings | null>(null);
-  const [weekly, setWeekly] = useState<WeeklyChallengeSettings | null>(null);
-  const [gameConfigs, setGameConfigs] = useState<DiscoveredGameConfigSettings | null>(null);
-  const [circuits, setCircuits] = useState<CircuitsV2LimitSettings | null>(null);
-  const [rewardOptions, setRewardOptions] = useState<RewardOptions>({
-    avatarItems: [],
-    consumables: [],
-    equipment: [],
-  });
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [weeklyBusy, setWeeklyBusy] = useState(false);
-  const [gameConfigBusy, setGameConfigBusy] = useState(false);
-  const [circuitsBusy, setCircuitsBusy] = useState(false);
+export function Settings() {
   const toast = useToast();
+  const server = useSection<ServerSettings>('Server', '/settings', async (next, saved) => {
+    let now = saved;
+    for (const [key, path, field] of TOGGLES)
+      if (next[key] !== saved[key]) now = await post<ServerSettings>(path, { [field]: next[key] });
+    return now;
+  });
+  // Read only, so there is never anything to write.
+  const signIn = useSection<SignInSettings>('Sign-in', '/settings/sign-in', async v => v);
+  const tags = useSection<PlayMenuTags>('Play menu tags', '/settings/play-menu-tags',
+    v => post('/settings/play-menu-tags', { PinnedTags: v.pinnedTags, PopularTags: v.popularTags, TrendingTags: v.trendingTags }),
+    () => post('/settings/play-menu-tags', { PinnedTags: [], PopularTags: [], TrendingTags: [] }));
+  const doors = useSection<Doors>('Rec Center doors', '/settings/rec-center-doors',
+    v => post('/settings/rec-center-doors', { Doors: v.doors }),
+    () => post('/settings/rec-center-doors', { Doors: [] }));
+  const base = useSection<BaseRooms>('Base rooms', '/settings/base-rooms',
+    async v => ({ ...v, names: (await post<{ names: string[] }>('/settings/base-rooms', { Names: v.names })).names }),
+    async v => ({ ...v, names: (await post<{ names: string[] }>('/settings/base-rooms', { Names: [] })).names }));
+  const weekly = useSection<Weekly>('Weekly challenges', '/settings/weekly-challenges',
+    v => post('/settings/weekly-challenges', { CompletedRequired: v.completedRequired, Challenges: v.challenges, Reward: v.reward }),
+    () => post('/settings/weekly-challenges', { CompletedRequired: true, Challenges: [] }));
+  const game = useSection<GameConfig>('Game settings', '/settings/gameconfigs',
+    v => post('/settings/gameconfigs', v), () => post('/settings/gameconfigs', defaultGameConfig()));
+  const circuits = useSection<CircuitLimits>('Circuit limits', '/settings/circuits-limits',
+    v => post('/settings/circuits-limits', v), () => post('/settings/circuits-limits', defaultCircuitLimits()));
+  const [options, setOptions] = useState<RewardOptions | null>(null);
+  useEffect(() => { get<RewardOptions>('/settings/weekly-challenges/reward-options').then(setOptions).catch(() => { /* the item already set still shows */ }); }, []);
 
-  const load = async () => {
-    try {
-      const [s, w, rewards, configs, limits] = await Promise.all([
-        get<ServerSettings>('/settings'),
-        get<WeeklyChallengeSettings>('/settings/weekly-challenges'),
-        get<RewardOptions>('/settings/weekly-challenges/reward-options'),
-        get<DiscoveredGameConfigSettings>('/settings/gameconfigs'),
-        get<CircuitsV2LimitSettings>('/settings/circuits-limits'),
-      ]);
-      setSettings(s);
-      setWeekly(w);
-      setRewardOptions(rewards);
-      setGameConfigs(configs);
-      setCircuits(limits);
-      setErr(null);
-    } catch (e) {
-      setErr((e as Error).message);
-    }
-  };
-
-  useEffect(() => { void load(); }, []);
-
-  // Sidebar links (#game-config, #circuits, #weekly) jump to a section once
-  // everything has loaded and the section exists.
-  const location = useLocation();
-  const ready = !!(settings && weekly && gameConfigs && circuits);
-  useEffect(() => {
-    if (!ready || !location.hash) return;
-    document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start' });
-  }, [ready, location.hash, location.key]);
-
-  const toggleSignups = async () => {
-    if (!settings) return;
-    const next = !settings.signupsDisabled;
-    const verb = next ? 'disable' : 'enable';
-    if (!confirm(`Really ${verb} new account creation? Existing players keep their access either way.`)) return;
-    setBusy(true);
-    try {
-      const updated = await api<ServerSettings>('/settings/signups', {
-        method: 'POST',
-        body: { Disabled: next },
-      });
-      setSettings(updated);
-      toast.push(next ? 'New signups blocked.' : 'New signups allowed.', 'success');
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const toggleGlobalFriends = async () => {
-    if (!settings) return;
-    const next = !settings.globalFriendsEnabled;
-    const verb = next ? 'make everyone friends' : 'turn off all-friends';
-    if (!confirm(
-      next
-        ? 'Make every account friends with every other account? No friend rows are written — it\'s synthesized live, and connected players refresh instantly. Toggle off to revert.'
-        : `Really ${verb}? Players will revert to their real friends list.`,
-    )) return;
-    setBusy(true);
-    try {
-      const updated = await api<ServerSettings>('/settings/global-friends', {
-        method: 'POST',
-        body: { Enabled: next },
-      });
-      setSettings(updated);
-      toast.push(next ? 'Everyone is now friends — players refreshing live.' : 'All-friends turned off.', 'success');
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const toggleAllAvatarItems = async () => {
-    if (!settings) return;
-    const next = !settings.allAvatarItemsOwned;
-    if (!confirm(
-      next
-        ? 'Give every account every avatar item? The whole wardrobe catalog (plus all hair dyes) shows as owned for everyone. Nothing is written to inventories — it\'s synthesized live, and reverts instantly when you toggle it off. Players see it next time the avatar menu opens.'
-        : 'Turn off all-items? Players revert to only the avatar items they actually own.',
-    )) return;
-    setBusy(true);
-    try {
-      const updated = await api<ServerSettings>('/settings/all-avatar-items', {
-        method: 'POST',
-        body: { Enabled: next },
-      });
-      setSettings(updated);
-      toast.push(next ? 'Everyone now owns all avatar items.' : 'All-items turned off.', 'success');
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const toggleRoomBlobVersionClamp = async () => {
-    if (!settings) return;
-    const next = !settings.roomBlobVersionClampDisabled;
-    if (!confirm(
-      next
-        ? 'Turn off the room version clamp? Rooms imported from modern RecNet exports will be served with their original version stamps, and the client will refuse them with "update Rec Room to visit this room". Only turn this off if a specific room misbehaves with the clamp on.'
-        : 'Turn the room version clamp back on? Imported modern rooms become joinable again on the next blob download.',
-    )) return;
-    setBusy(true);
-    try {
-      const updated = await api<ServerSettings>('/settings/room-blob-version-clamp', {
-        method: 'POST',
-        body: { Disabled: next },
-      });
-      setSettings(updated);
-      toast.push(next ? 'Room version clamp disabled.' : 'Room version clamp enabled.', 'success');
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const toggleProfanity = async () => {
-    if (!settings) return;
-    const next = !settings.profanityFilterDisabled;
-    const verb = next ? 'turn OFF the profanity filter' : 'turn the profanity filter back on';
-    if (!confirm(
-      next
-        ? 'Turn off the profanity filter? Room names, invention names and chat will no longer be censored by the server. Toggle back on any time.'
-        : `Really ${verb}? Text will be filtered again server-side.`,
-    )) return;
-    setBusy(true);
-    try {
-      const updated = await api<ServerSettings>('/settings/profanity', {
-        method: 'POST',
-        body: { Disabled: next },
-      });
-      setSettings(updated);
-      toast.push(next ? 'Profanity filter disabled.' : 'Profanity filter enabled.', 'success');
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const updateWeeklyChallenge = (index: number, patch: Partial<WeeklyChallenge>) => {
-    setWeekly((current) => {
-      if (!current) return current;
-      return {
-        ...current,
-        challenges: current.challenges.map((challenge, i) =>
-          i === index ? { ...challenge, ...patch } : challenge),
-      };
-    });
-  };
-
-  const addWeeklyChallenge = () => {
-    setWeekly((current) => {
-      if (!current) return current;
-      return {
-        ...current,
-        challenges: [
-          ...current.challenges,
-          {
-            index: current.challenges.length,
-            name: 'New weekly challenge',
-            config: buildWeeklyChallengeConfig(DEFAULT_WEEKLY_CHALLENGE_TYPE, 1),
-            description: '',
-            tooltip: '',
-          },
-        ],
-      };
-    });
-  };
-
-  const removeWeeklyChallenge = (index: number) => {
-    setWeekly((current) => {
-      if (!current) return current;
-      const next = current.challenges.filter((_, i) => i !== index);
-      return { ...current, challenges: next.map((challenge, i) => ({ ...challenge, index: i })) };
-    });
-  };
-
-  const updateWeeklyChallengeConfig = (
-    index: number,
-    patch: Partial<{ type: number; amount: number }>,
-  ) => {
-    const challenge = weekly?.challenges[index];
-    if (!challenge) return;
-    const current = parseWeeklyChallengeConfig(challenge.config);
-    const next = { ...current, ...patch };
-    updateWeeklyChallenge(index, {
-      config: buildWeeklyChallengeConfig(next.type, next.amount),
-    });
-  };
-
-  const updateWeeklyReward = (patch: Partial<WeeklyReward>) => {
-    setWeekly((current) => current ? {
-      ...current,
-      reward: { ...current.reward, ...patch },
-    } : current);
-  };
-
-  const rewardNumber = (key: keyof WeeklyReward, value: string) => {
-    const n = Number.parseInt(value, 10);
-    updateWeeklyReward({ [key]: Number.isFinite(n) ? Math.max(0, n) : 0 } as Partial<WeeklyReward>);
-  };
-
-  const allRewardOptions = [
-    ...rewardOptions.avatarItems.map((option, index) => ({ option, value: `avatar:${index}` })),
-    ...rewardOptions.consumables.map((option, index) => ({ option, value: `consumable:${index}` })),
-    ...rewardOptions.equipment.map((option, index) => ({ option, value: `equipment:${index}` })),
+  const sections = [
+    { id: 'server', s: server, blurb: 'These apply right away, for everyone.', body: server.value && <ServerToggles value={server.value} onChange={server.set} /> },
+    { id: 'sign-in', s: signIn, blurb: 'Signing in to the website and this panel with another service (OAuth). The game keeps its own sign-in.', body: signIn.value && <SignInInfo value={signIn.value} /> },
+    { id: 'play-menu', s: tags, blurb: 'The filters in the Play menu on the watch.', body: tags.value && <PlayMenuSettings value={tags.value} onChange={tags.set} /> },
+    { id: 'doors', s: doors, blurb: 'What each door in the Rec Center is called and which rooms are behind it.', body: doors.value && <DoorSettings value={doors.value} onChange={doors.set} /> },
+    { id: 'base-rooms', s: base, blurb: 'What players can start from when they make a room, in this order. MakerRoom is the empty one.', body: base.value && <BaseRoomSettings value={base.value} onChange={base.set} /> },
+    { id: 'weekly', s: weekly, blurb: 'Shown on the watch. Players start each new one from zero.', body: weekly.value && <WeeklySettings value={weekly.value} onChange={weekly.set} options={options} /> },
+    { id: 'game', s: game, blurb: 'Read by the game when it starts.', body: game.value && <GameSettings value={game.value} onChange={game.set} /> },
+    { id: 'circuits', s: circuits, blurb: 'Far above what Rec Room allowed. Players have to join their room again to get a change.', body: circuits.value && <CircuitSettings value={circuits.value} onChange={circuits.set} /> },
   ];
+  const all: Array<Section<never>> = [server, signIn, tags, doors, base, weekly, game, circuits] as never;
+  const changed = all.filter(s => s.changed);
+  const [saving, setSaving] = useState(false);
+  const [problems, setProblems] = useState<string[]>([]);
+  const [resetting, setResetting] = useState<number | null>(null);
 
-  const selectedRewardValue = weekly
-    ? allRewardOptions.find(({ option }) =>
-      option.avatarItemDesc === weekly.reward.avatarItemDesc &&
-      option.consumableItemDesc === weekly.reward.consumableItemDesc &&
-      option.equipmentPrefabName === weekly.reward.equipmentPrefabName &&
-      option.equipmentModificationGuid === weekly.reward.equipmentModificationGuid)?.value
-      ?? (
-        weekly.reward.avatarItemDesc ||
-        weekly.reward.consumableItemDesc ||
-        weekly.reward.equipmentPrefabName ||
-        weekly.reward.equipmentModificationGuid
-          ? 'current'
-          : 'none'
-      )
-    : 'none';
-
-  const selectedRewardOption = selectedRewardValue === 'current'
-    ? weekly?.reward
-    : allRewardOptions.find((entry) => entry.value === selectedRewardValue)?.option ?? null;
-
-  const selectWeeklyReward = (value: string) => {
-    if (value === 'none') {
-      updateWeeklyReward({
-        giftDropId: 0,
-        avatarItemDesc: '',
-        consumableItemDesc: '',
-        equipmentPrefabName: '',
-        equipmentModificationGuid: '',
-      });
-      return;
+  const save = async () => {
+    setSaving(true);
+    const failed: string[] = [];
+    // One after the other: they all write the same settings row.
+    for (const s of changed) {
+      try { await s.save(); }
+      catch (e) { failed.push(`${s.title}: ${(e as Error).message}`); }
     }
-
-    const selected = allRewardOptions.find((entry) => entry.value === value)?.option;
-    if (!selected) return;
-    updateWeeklyReward({
-      giftDropId: selected.giftDropId,
-      avatarItemDesc: selected.avatarItemDesc,
-      consumableItemDesc: selected.consumableItemDesc,
-      equipmentPrefabName: selected.equipmentPrefabName,
-      equipmentModificationGuid: selected.equipmentModificationGuid,
-    });
+    setProblems(failed);
+    setSaving(false);
+    if (failed.length === 0) toast.push('Settings saved.', 'success');
   };
+  const dirty = changed.length > 0;
+  useEffect(() => { if (!dirty) setProblems([]); }, [dirty]);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
 
-  const resetWeeklyDefaults = async () => {
-    if (!confirm('Reset weekly challenges to the built-in defaults?')) return;
-    setWeeklyBusy(true);
-    try {
-      const updated = await api<WeeklyChallengeSettings>('/settings/weekly-challenges', {
-        method: 'POST',
-        body: { CompletedRequired: true, Challenges: [] },
-      });
-      setWeekly(updated);
-      setSettings((current) => current ? {
-        ...current,
-        weeklyChallengesCompletedRequired: updated.completedRequired,
-        updatedAt: updated.updatedAt,
-      } : current);
-      toast.push('Weekly challenges reset.', 'success');
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setWeeklyBusy(false);
-    }
-  };
+  // A link to a section waits for the ones above it, which push it down.
+  const { hash, key } = useLocation();
+  const ready = all.every(s => s.value || s.error);
+  const jumped = useRef<string | null>(null);
+  useEffect(() => {
+    if (!ready || !hash || jumped.current === key) return;
+    jumped.current = key;
+    document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'start' });
+  }, [ready, hash, key]);
 
-  const saveWeeklyChallenges = async () => {
-    if (!weekly) return;
-    setWeeklyBusy(true);
-    try {
-      const updated = await api<WeeklyChallengeSettings>('/settings/weekly-challenges', {
-        method: 'POST',
-        body: {
-          CompletedRequired: weekly.completedRequired,
-          Challenges: weekly.challenges,
-          Reward: weekly.reward,
-        },
-      });
-      setWeekly(updated);
-      setSettings((current) => current ? {
-        ...current,
-        weeklyChallengesCompletedRequired: updated.completedRequired,
-        updatedAt: updated.updatedAt,
-      } : current);
-      toast.push('Weekly challenges saved.', 'success');
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setWeeklyBusy(false);
-    }
-  };
-
-  const updateGameConfigs = (patch: Partial<DiscoveredGameConfigSettings>) => {
-    setGameConfigs((current) => current ? { ...current, ...patch } : current);
-  };
-
-  const saveGameConfigs = async (reset = false) => {
-    if (!gameConfigs && !reset) return;
-    setGameConfigBusy(true);
-    try {
-      const body = reset ? defaultGameConfigs() : gameConfigs;
-      const updated = await api<DiscoveredGameConfigSettings>('/settings/gameconfigs', {
-        method: 'POST',
-        body,
-      });
-      setGameConfigs(updated);
-      toast.push(reset ? 'GameConfig settings reset.' : 'GameConfig settings saved.', 'success');
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setGameConfigBusy(false);
-    }
-  };
-
-  const updateCircuits = (patch: Partial<CircuitsV2LimitSettings>) => {
-    setCircuits((current) => current ? { ...current, ...patch } : current);
-  };
-
-  const updateCircuitsNetwork = (index: number, patch: Partial<CircuitsV2NetworkLimit>) => {
-    setCircuits((current) => current
-      ? {
-          ...current,
-          network: current.network.map((entry, i) => i === index ? { ...entry, ...patch } : entry),
-        }
-      : current);
-  };
-
-  const saveCircuits = async (reset = false) => {
-    if (!circuits && !reset) return;
-    setCircuitsBusy(true);
-    try {
-      const body = reset ? defaultCircuitsLimits() : circuits;
-      const updated = await api<CircuitsV2LimitSettings>('/settings/circuits-limits', {
-        method: 'POST',
-        body,
-      });
-      setCircuits(updated);
-      toast.push(
-        reset ? 'CircuitsV2 limits reset.' : 'CircuitsV2 limits saved. Players must rejoin their room.',
-        'success');
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setCircuitsBusy(false);
-    }
-  };
-
-  const refreshBtn = (
-    <button onClick={load} className="btn-secondary text-xs" disabled={busy}>
-      <RefreshCw className={busy ? 'animate-spin' : ''} />
-      Refresh
-    </button>
-  );
-
+  const target = resetting === null ? null : sections[resetting];
   return (
     <div>
-      {embedded ? (
-        <div className="flex justify-end mb-4 sm:-mt-14">{refreshBtn}</div>
-      ) : (
-        <PageHeader
-          title="Server settings"
-          blurb="Runtime toggles applied across every replica without a redeploy."
-          actions={refreshBtn}
-        />
-      )}
-
-      {err && (
-        <div className="card border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger mb-4">{err}</div>
-      )}
-
-      {!settings && !weekly && !err && (
-        <div className="card !p-6 text-center text-xs text-ink-400">Loading…</div>
-      )}
-
-      {settings && (
-        <section className="max-w-5xl">
-          <h2 className="mb-1 text-[15px] font-semibold text-ink-50">Server</h2>
-          <div className="divide-y divide-ink-800 border-y border-ink-800">
-            <SettingRow
-              title="Allow new accounts"
-              hint="When off, players can't create accounts from the game."
-              checked={!settings.signupsDisabled}
-              onChange={toggleSignups}
-              disabled={busy}
-            />
-            <SettingRow
-              title="Everyone is friends"
-              hint="Every player sees everyone else as a friend. Blocks still apply."
-              checked={settings.globalFriendsEnabled}
-              onChange={toggleGlobalFriends}
-              disabled={busy}
-            />
-            <SettingRow
-              title="Everyone owns every avatar item"
-              hint="The whole wardrobe shows as owned. Inventories aren't changed."
-              checked={settings.allAvatarItemsOwned}
-              onChange={toggleAllAvatarItems}
-              disabled={busy}
-            />
-            <SettingRow
-              title="Profanity filter"
-              hint="Filters room names, invention names and chat."
-              checked={!settings.profanityFilterDisabled}
-              onChange={toggleProfanity}
-              disabled={busy}
-            />
-            <SettingRow
-              title="Open rooms saved by newer clients"
-              hint="Lowers the version stamp on imported rooms so this build can load them."
-              checked={!settings.roomBlobVersionClampDisabled}
-              onChange={toggleRoomBlobVersionClamp}
-              disabled={busy}
-            />
-          </div>
-          <p className="mt-2 text-xs text-ink-400">Last changed {new Date(settings.updatedAt).toLocaleString()}</p>
-        </section>
-      )}
-
-      {gameConfigs && (
-        <DiscoveredGameConfigsPanel
-          settings={gameConfigs}
-          busy={gameConfigBusy}
-          onChange={updateGameConfigs}
-          onSave={() => saveGameConfigs(false)}
-          onReset={() => saveGameConfigs(true)}
-        />
-      )}
-
-      {circuits && (
-        <CircuitsV2LimitsPanel
-          settings={circuits}
-          busy={circuitsBusy}
-          onChange={updateCircuits}
-          onNetworkChange={updateCircuitsNetwork}
-          onSave={() => saveCircuits(false)}
-          onReset={() => saveCircuits(true)}
-        />
-      )}
-
-      {weekly && (
-        <div id="weekly" className="border-t border-ink-800 pt-6 max-w-5xl mt-8 scroll-mt-4">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="min-w-0 flex-1">
-              <h2 className="text-sm font-semibold text-ink-50">Weekly challenges</h2>
-              <p className="mt-1 text-xs text-ink-400">
-                These are sent to the watch as the current challenge map. Players start each weekly challenge incomplete until their own progress is reported.
-              </p>
-              <p className="mt-2 text-xs text-ink-500">
-                Last changed {new Date(weekly.updatedAt).toLocaleString()}.
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <button onClick={addWeeklyChallenge} disabled={weeklyBusy} className="btn-secondary text-xs">
-                <Plus />
-                Add
-              </button>
-              <button onClick={resetWeeklyDefaults} disabled={weeklyBusy} className="btn-secondary text-xs">
-                <RefreshCw />
-                Defaults
-              </button>
-              <button onClick={saveWeeklyChallenges} disabled={weeklyBusy} className="btn-primary text-xs">
-                {weeklyBusy ? 'Saving…' : 'Save'}
-              </button>
-            </div>
-          </div>
-
-          <label className="mt-5 flex items-center gap-3 text-sm text-ink-100">
-            <input
-              type="checkbox"
-              checked={weekly.completedRequired}
-              onChange={(e) => setWeekly({ ...weekly, completedRequired: e.target.checked })}
-              className="size-4 rounded border-ink-700 bg-ink-900 text-brand-500 focus:ring-brand-500/30"
-            />
-            CompletedRequired
-          </label>
-
-          <div className="mt-5 rounded-lg border border-ink-800 bg-ink-950/30 p-4">
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <h3 className="text-sm font-semibold text-ink-50">Weekly reward</h3>
-              <span className="badge-admin">{weekly.reward.xp} XP, {weekly.reward.tokens} tokens</span>
-            </div>
-            <div className="grid gap-3 md:grid-cols-3">
-              <label className="block">
-                <span className="label">XP</span>
-                <input
-                  className="input mt-1"
-                  type="number"
-                  min={0}
-                  value={weekly.reward.xp}
-                  onChange={(e) => rewardNumber('xp', e.target.value)}
-                />
-              </label>
-              <label className="block">
-                <span className="label">Tokens</span>
-                <input
-                  className="input mt-1"
-                  type="number"
-                  min={0}
-                  value={weekly.reward.tokens}
-                  onChange={(e) => rewardNumber('tokens', e.target.value)}
-                />
-              </label>
-              <label className="block">
-                <span className="label">Gift drop id</span>
-                <input
-                  className="input mt-1"
-                  type="number"
-                  min={0}
-                  value={weekly.reward.giftDropId}
-                  onChange={(e) => rewardNumber('giftDropId', e.target.value)}
-                />
-              </label>
-              <label className="block">
-                <span className="label">Level</span>
-                <input
-                  className="input mt-1"
-                  type="number"
-                  min={0}
-                  value={weekly.reward.level}
-                  onChange={(e) => rewardNumber('level', e.target.value)}
-                />
-              </label>
-              <label className="block">
-                <span className="label">Gift context</span>
-                <input
-                  className="input mt-1"
-                  type="number"
-                  min={0}
-                  value={weekly.reward.giftContext}
-                  onChange={(e) => rewardNumber('giftContext', e.target.value)}
-                />
-              </label>
-              <label className="block">
-                <span className="label">Gift rarity</span>
-                <input
-                  className="input mt-1"
-                  type="number"
-                  min={0}
-                  value={weekly.reward.giftRarity}
-                  onChange={(e) => rewardNumber('giftRarity', e.target.value)}
-                />
-              </label>
-              <label className="block md:col-span-3">
-                <span className="label">Reward item</span>
-                <select
-                  className="input mt-1"
-                  value={selectedRewardValue}
-                  onChange={(e) => selectWeeklyReward(e.target.value)}
-                >
-                  <option value="none">None</option>
-                  {selectedRewardValue === 'current' && (
-                    <option value="current">Current configured item</option>
-                  )}
-                  <optgroup label="Avatar items">
-                    {rewardOptions.avatarItems.map((option, index) => (
-                      <option key={`avatar:${index}`} value={`avatar:${index}`}>{option.label}</option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="Consumables">
-                    {rewardOptions.consumables.map((option, index) => (
-                      <option key={`consumable:${index}`} value={`consumable:${index}`}>{option.label}</option>
-                    ))}
-                  </optgroup>
-                  <optgroup label="Weapon skins">
-                    {rewardOptions.equipment.map((option, index) => (
-                      <option key={`equipment:${index}`} value={`equipment:${index}`}>{option.label}</option>
-                    ))}
-                  </optgroup>
-                </select>
-              </label>
-              {selectedRewardOption && selectedRewardValue !== 'none' && (
-                <div className="md:col-span-3 rounded border border-ink-800 bg-ink-950/40 px-3 py-2 text-xs text-ink-400">
-                  <div className="font-mono break-all">
-                    {selectedRewardOption.avatarItemDesc && `avatar: ${selectedRewardOption.avatarItemDesc}`}
-                    {selectedRewardOption.consumableItemDesc && `consumable: ${selectedRewardOption.consumableItemDesc}`}
-                    {selectedRewardOption.equipmentPrefabName && `equipment: ${selectedRewardOption.equipmentPrefabName} / ${selectedRewardOption.equipmentModificationGuid}`}
+      <PageHeader title="Settings" />
+      <div className="grid items-start gap-5 xl:grid-cols-[180px_minmax(0,1fr)]">
+        <nav aria-label="Settings sections" className="hidden xl:sticky xl:top-4 xl:block">
+          <ul>
+            {sections.map(({ id, s }) => (
+              <li key={id}><a href={`#${id}`} className="flex items-center justify-between rounded-md px-2.5 py-1.5 hover:bg-ink-850" onClick={e => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ block: 'start' }); }}>{s.title}{s.changed && <span className="size-2 rounded-full bg-brand-500"><span className="sr-only">changed</span></span>}</a></li>
+            ))}
+          </ul>
+        </nav>
+        <div className="grid max-w-[880px] gap-3.5">
+          {sections.map(({ id, s, blurb, body }, i) => {
+            const at = (s.value as { updatedAt?: string } | null)?.updatedAt;
+            return (
+              <section key={id} id={id} aria-label={s.title} className="card scroll-mt-4 px-4 py-3.5 sm:px-[18px]">
+                <div className="mb-3 flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+                  <div className="min-w-0">
+                    <h2>{s.title}</h2>
+                    <p className="text-[13px] text-ink-400">{blurb}{at && new Date(at).getFullYear() > 2000 && <span title={absoluteTime(at)}> Last changed {relativeTime(at)}.</span>}</p>
                   </div>
+                  {s.reset && s.value && <button type="button" className="btn-secondary btn-sm" disabled={saving} onClick={() => setResetting(i)}>Back to defaults…</button>}
                 </div>
-              )}
-            </div>
-          </div>
-
-          <div className="mt-5 grid gap-3">
-            {weekly.challenges.map((challenge, index) => (
-              <div key={index} className="rounded-lg border border-ink-800 bg-ink-950/30 p-4">
-                <div className="mb-3 flex items-center justify-between gap-3">
-                  <span className="badge-neutral">Challenge {index + 1}</span>
-                  <button
-                    onClick={() => removeWeeklyChallenge(index)}
-                    disabled={weeklyBusy || weekly.challenges.length <= 1}
-                    className="btn-ghost !px-2 !py-1 text-danger"
-                    title="Remove challenge"
-                  >
-                    <Trash />
-                  </button>
-                </div>
-                <div className="grid gap-3 md:grid-cols-2">
-                  <label className="block">
-                    <span className="label">Name</span>
-                    <input
-                      className="input mt-1"
-                      value={challenge.name}
-                      onChange={(e) => updateWeeklyChallenge(index, { name: e.target.value })}
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="label">Tooltip</span>
-                    <input
-                      className="input mt-1"
-                      value={challenge.tooltip}
-                      onChange={(e) => updateWeeklyChallenge(index, { tooltip: e.target.value })}
-                    />
-                  </label>
-                  <label className="block md:col-span-2">
-                    <span className="label">Description</span>
-                    <input
-                      className="input mt-1"
-                      value={challenge.description}
-                      onChange={(e) => updateWeeklyChallenge(index, { description: e.target.value })}
-                    />
-                  </label>
-                  <WeeklyChallengeConfigForm
-                    challenge={challenge}
-                    onChange={(patch) => updateWeeklyChallengeConfig(index, patch)}
-                  />
-                </div>
-              </div>
-            ))}
+                {s.error && <LoadError what={s.title.toLowerCase()} error={s.error} onRetry={s.load} className="mb-3" />}
+                {!s.value && !s.error && <Loading what={s.title.toLowerCase()} />}
+                {body}
+              </section>
+            );
+          })}
+        </div>
+      </div>
+      {dirty && (
+        <div className="sticky bottom-3 z-20 mt-4 rounded-lg border border-ink-700 bg-ink-950 px-4 py-3 shadow-float xl:ml-[200px] xl:max-w-[880px]" role="region" aria-label="Unsaved changes">
+          {problems.length > 0 && <ul role="alert" className="mb-2 text-danger">{problems.map(p => <li key={p}>{p}</li>)}</ul>}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="min-w-0 flex-1 basis-48"><b>Not saved yet:</b> {changed.map(s => s.title).join(', ')}</span>
+            <button type="button" className="btn-secondary" disabled={saving} onClick={() => changed.forEach(s => s.discard())}>Undo changes</button>
+            <button type="button" className="btn-primary" disabled={saving} onClick={save}>{saving ? 'Saving…' : 'Save'}</button>
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-function WeeklyChallengeConfigForm({
-  challenge,
-  onChange,
-}: {
-  challenge: WeeklyChallenge;
-  onChange: (patch: Partial<{ type: number; amount: number }>) => void;
-}) {
-  const parsed = parseWeeklyChallengeConfig(challenge.config);
-  const selected = WEEKLY_TYPE_BY_VALUE.get(parsed.type) ?? WEEKLY_TYPE_BY_VALUE.get(DEFAULT_WEEKLY_CHALLENGE_TYPE)!;
-
-  return (
-    <div className="md:col-span-2 rounded-lg border border-ink-800 bg-ink-950/40 p-3">
-      <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_160px]">
-        <label className="block">
-          <span className="label">Challenge type</span>
-          <select
-            className="input mt-1"
-            value={parsed.type}
-            onChange={(e) => onChange({ type: Number.parseInt(e.target.value, 10) })}
-          >
-            {WEEKLY_CHALLENGE_TYPES.map((type) => (
-              <option key={type.value} value={type.value}>{type.label}</option>
-            ))}
-          </select>
-        </label>
-        <label className="block">
-          <span className="label">Amount</span>
-          <input
-            className="input mt-1"
-            type="number"
-            min={1}
-            max={MAX_WEEKLY_CHALLENGE_AMOUNT}
-            value={parsed.amount}
-            onChange={(e) => onChange({ amount: Number.parseInt(e.target.value, 10) })}
-          />
-        </label>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-ink-400">
-        <span className="badge-neutral">ct {selected.value}</span>
-        <span>{selected.note}</span>
-        {parsed.amount > 1 && <span className="badge-admin">wrapped by ct 1 count</span>}
-      </div>
-      <div className="mt-3 rounded border border-ink-800 bg-ink-950 px-3 py-2 font-mono text-xs text-ink-400 break-all">
-        {challenge.config}
-      </div>
-    </div>
-  );
-}
-
-function SettingRow({ title, hint, checked, onChange, disabled }: {
-  title: string;
-  hint: string;
-  checked: boolean;
-  onChange: () => void;
-  disabled?: boolean;
-}) {
-  return (
-    <div className="flex items-center gap-4 py-3">
-      <div className="min-w-0 flex-1">
-        <div className="text-[13.5px] text-ink-50">{title}</div>
-        <div className="text-[13px] text-ink-400">{hint}</div>
-      </div>
-      <Switch checked={checked} onChange={onChange} disabled={disabled} label={title} />
-    </div>
-  );
-}
-
-function DiscoveredGameConfigsPanel({
-  settings,
-  busy,
-  onChange,
-  onSave,
-  onReset,
-}: {
-  settings: DiscoveredGameConfigSettings;
-  busy: boolean;
-  onChange: (patch: Partial<DiscoveredGameConfigSettings>) => void;
-  onSave: () => void;
-  onReset: () => void;
-}) {
-  const number = (key: keyof DiscoveredGameConfigSettings, value: string) => {
-    const n = Number.parseFloat(value);
-    onChange({ [key]: Number.isFinite(n) ? n : 0 } as Partial<DiscoveredGameConfigSettings>);
-  };
-
-  return (
-    <div id="game-config" className="border-t border-ink-800 pt-6 max-w-5xl mt-8 scroll-mt-4">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-ink-50">Game config</h2>
-          <p className="mt-1 text-xs text-ink-400">
-            These values apply to the game client.
-          </p>
-          <p className="mt-2 text-xs text-ink-500">
-            Last changed {new Date(settings.updatedAt).toLocaleString()}.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button onClick={onReset} disabled={busy} className="btn-secondary text-xs">
-            <RefreshCw />
-            Defaults
-          </button>
-          <button onClick={onSave} disabled={busy} className="btn-primary text-xs">
-            {busy ? 'Saving...' : 'Save'}
-          </button>
-        </div>
-      </div>
-
-      <div className="mt-5 grid gap-4 lg:grid-cols-2">
-        <div className="rounded-lg border border-ink-800 bg-ink-950/30 p-4">
-          <h3 className="text-xs font-semibold text-ink-400">Social</h3>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <NumberConfig
-              label="Friends.PostGamePromptUnderFriendCount"
-              value={settings.friendsPostGamePromptUnderFriendCount}
-              onChange={(v) => number('friendsPostGamePromptUnderFriendCount', v)}
-            />
-            <NumberConfig
-              label="Friends.SuggestFriendCodeOnFriendsScreenCount"
-              value={settings.friendsSuggestFriendCodeOnFriendsScreenCount}
-              onChange={(v) => number('friendsSuggestFriendCodeOnFriendsScreenCount', v)}
-            />
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-ink-800 bg-ink-950/30 p-4">
-          <h3 className="text-xs font-semibold text-ink-400">Account gates</h3>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <BoolConfig
-              label="Screens.ForceVerification"
-              checked={settings.screensForceVerification}
-              onChange={(v) => onChange({ screensForceVerification: v })}
-            />
-            <BoolConfig
-              label="VR.ForceVerification"
-              checked={settings.vrForceVerification}
-              onChange={(v) => onChange({ vrForceVerification: v })}
-            />
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-ink-800 bg-ink-950/30 p-4">
-          <h3 className="text-xs font-semibold text-ink-400">Rewards</h3>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <BoolConfig
-              label="Rewards.UseRewardSelection"
-              checked={settings.rewardsUseRewardSelection}
-              onChange={(v) => onChange({ rewardsUseRewardSelection: v })}
-            />
-            <NumberConfig
-              label="Rewards.SelectionTimeout"
-              value={settings.rewardsSelectionTimeout}
-              onChange={(v) => number('rewardsSelectionTimeout', v)}
-            />
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-ink-800 bg-ink-950/30 p-4">
-          <h3 className="text-xs font-semibold text-ink-400">Room details</h3>
-          <div className="mt-3">
-            <BoolConfig
-              label="RoomDetails.PhotoRollEnabled"
-              checked={settings.roomDetailsPhotoRollEnabled}
-              onChange={(v) => onChange({ roomDetailsPhotoRollEnabled: v })}
-            />
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-ink-800 bg-ink-950/30 p-4">
-          <h3 className="text-xs font-semibold text-ink-400">Networking</h3>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <NumberConfig
-              label="loadingNetworkTimeout"
-              value={settings.loadingNetworkTimeout}
-              onChange={(v) => number('loadingNetworkTimeout', v)}
-            />
-            <NumberConfig
-              label="runningNetworkTimeout"
-              value={settings.runningNetworkTimeout}
-              onChange={(v) => number('runningNetworkTimeout', v)}
-            />
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-ink-800 bg-ink-950/30 p-4">
-          <h3 className="text-xs font-semibold text-ink-400">Rendering / sync</h3>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <BoolConfig
-              label="SynchronizedField.RemoveDefaultEntries"
-              checked={settings.synchronizedFieldRemoveDefaultEntries}
-              onChange={(v) => onChange({ synchronizedFieldRemoveDefaultEntries: v })}
-            />
-            <BoolConfig
-              label="Rendering.DisableSrpBatcher"
-              checked={settings.renderingDisableSrpBatcher}
-              onChange={(v) => onChange({ renderingDisableSrpBatcher: v })}
-            />
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-ink-800 bg-ink-950/30 p-4 lg:col-span-2">
-          <h3 className="text-xs font-semibold text-ink-400">Split tests</h3>
-          <div className="mt-3 grid gap-3 lg:grid-cols-3">
-            <JsonConfig
-              label="splitTestSoftOverrides"
-              value={settings.splitTestSoftOverrides}
-              onChange={(v) => onChange({ splitTestSoftOverrides: v })}
-            />
-            <JsonConfig
-              label="splitTestHardOverrides"
-              value={settings.splitTestHardOverrides}
-              onChange={(v) => onChange({ splitTestHardOverrides: v })}
-            />
-            <JsonConfig
-              label="splitTestSegmentProbabilities"
-              value={settings.splitTestSegmentProbabilities}
-              onChange={(v) => onChange({ splitTestSegmentProbabilities: v })}
-            />
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function CircuitsV2LimitsPanel({
-  settings,
-  busy,
-  onChange,
-  onNetworkChange,
-  onSave,
-  onReset,
-}: {
-  settings: CircuitsV2LimitSettings;
-  busy: boolean;
-  onChange: (patch: Partial<CircuitsV2LimitSettings>) => void;
-  onNetworkChange: (index: number, patch: Partial<CircuitsV2NetworkLimit>) => void;
-  onSave: () => void;
-  onReset: () => void;
-}) {
-  const number = (key: keyof CircuitsV2LimitSettings, value: string) => {
-    const n = Number.parseFloat(value);
-    onChange({ [key]: Number.isFinite(n) ? n : 0 } as Partial<CircuitsV2LimitSettings>);
-  };
-
-  const netNumber = (index: number, key: keyof CircuitsV2NetworkLimit, value: string) => {
-    const n = Number.parseInt(value, 10);
-    onNetworkChange(index, { [key]: Number.isFinite(n) ? n : 0 } as Partial<CircuitsV2NetworkLimit>);
-  };
-
-  return (
-    <div id="circuits" className="border-t border-ink-800 pt-6 max-w-5xl mt-8 scroll-mt-4">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-ink-50">CircuitsV2 limits</h2>
-          <p className="mt-1 text-xs text-ink-400">
-            Served as the <span className="font-mono">UGC.CircuitsV2.Limit.*</span> gameconfig keys.
-            Retail budgets a circuit 5 RPCs per frame and 1024 bytes per second and silently drops
-            everything past that; DorkNet ships both effectively unlimited, and raises the room-size
-            limits below about 10x past retail. Clients read these once
-            when circuits start, so players must rejoin their room to pick up a change.
-          </p>
-          <p className="mt-2 text-xs text-ink-500">
-            Last changed {new Date(settings.updatedAt).toLocaleString()}.
-          </p>
-        </div>
-        <div className="flex flex-wrap gap-2">
-          <button onClick={onReset} disabled={busy} className="btn-secondary text-xs">
-            <RefreshCw />
-            Defaults
-          </button>
-          <button onClick={onSave} disabled={busy} className="btn-primary text-xs">
-            {busy ? 'Saving...' : 'Save'}
-          </button>
-        </div>
-      </div>
-
-      <div className="mt-5 grid gap-4 lg:grid-cols-2">
-        {settings.network.map((entry, index) => (
-          <div key={index} className="rounded-lg border border-ink-800 bg-ink-950/30 p-4 lg:col-span-2">
-            <h3 className="text-xs font-semibold text-ink-400">
-              Network budget{settings.network.length > 1 ? ` — from ${entry.numPlayersForActivation} players` : ''}
-            </h3>
-            <p className="mt-1 text-xs text-ink-500">
-              Each budget is spent over a rolling window measured in frames, so a window of 1 means
-              per frame and 60 means roughly per second at 60fps. Widening a window makes the limit
-              stricter, not looser — raise the budget instead.
-            </p>
-            <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <NumberConfig
-                label="Rpcs"
-                value={entry.rpcs}
-                onChange={(v) => netNumber(index, 'rpcs', v)}
-              />
-              <NumberConfig
-                label="RpcTimeWindowFrame60s"
-                value={entry.rpcTimeWindowFrame60s}
-                onChange={(v) => netNumber(index, 'rpcTimeWindowFrame60s', v)}
-              />
-              <NumberConfig
-                label="Bytes"
-                value={entry.bytes}
-                onChange={(v) => netNumber(index, 'bytes', v)}
-              />
-              <NumberConfig
-                label="BytesTimeWindowFrame60s"
-                value={entry.bytesTimeWindowFrame60s}
-                onChange={(v) => netNumber(index, 'bytesTimeWindowFrame60s', v)}
-              />
-            </div>
-          </div>
-        ))}
-
-        <div className="rounded-lg border border-ink-800 bg-ink-950/30 p-4">
-          <h3 className="text-xs font-semibold text-ink-400">Circuit budget</h3>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <NumberConfig
-              label="Compute"
-              value={settings.compute}
-              hint="Per-frame CPU budget for all circuits in the room. Retail 50000. Keep it finite: it is what stops a runaway loop. Max 10,000,000."
-              onChange={(v) => number('compute', v)}
-            />
-            <NumberConfig
-              label="Chips"
-              value={settings.chips}
-              hint="Room chip cap. Retail 3000. Max 1,000,000."
-              onChange={(v) => number('chips', v)}
-            />
-            <NumberConfig
-              label="UnculledChips"
-              value={settings.unculledChips}
-              hint="Chips past this count get culled. Retail 500. Higher costs frame time."
-              onChange={(v) => number('unculledChips', v)}
-            />
-            <NumberConfig
-              label="VisibleChips"
-              value={settings.visibleChips}
-              hint="Visible-chip limit. Retail 500. Above Chips, adding a chip also charges InkPerChip."
-              onChange={(v) => number('visibleChips', v)}
-            />
-            <NumberConfig
-              label="InkPerChip"
-              value={settings.inkPerChip}
-              hint="Ink COST per chip against the fixed 30000-ink room cap. Retail 15; 0 = chips use no ink. Max 30,000."
-              onChange={(v) => number('inkPerChip', v)}
-            />
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-ink-800 bg-ink-950/30 p-4">
-          <h3 className="text-xs font-semibold text-ink-400">Cloud variables</h3>
-          <div className="mt-3 grid gap-3 sm:grid-cols-2">
-            <NumberConfig
-              label="CloudValues"
-              value={settings.cloudValues}
-              hint="Room cloud-variable cap. Retail 100. Max 10,000."
-              onChange={(v) => number('cloudValues', v)}
-            />
-            <NumberConfig
-              label="CloudValuesAutosaveSeconds"
-              value={settings.cloudValuesAutosaveSeconds}
-              hint="Seconds between player save-data autosaves. Retail 300. Lower means more save traffic."
-              onChange={(v) => number('cloudValuesAutosaveSeconds', v)}
-            />
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function NumberConfig({
-  label,
-  value,
-  hint,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  hint?: string;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <label className="block">
-      <span className="label font-mono normal-case tracking-normal">{label}</span>
-      <input className="input mt-1" type="number" value={value} onChange={(e) => onChange(e.target.value)} />
-      {hint && <span className="mt-1 block text-xs text-ink-500">{hint}</span>}
-    </label>
-  );
-}
-
-function BoolConfig({
-  label,
-  checked,
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  onChange: (value: boolean) => void;
-}) {
-  return (
-    <label className="flex min-h-10 items-center justify-between gap-3 rounded-md border border-ink-800 bg-ink-900/50 px-3 py-2">
-      <span className="font-mono text-xs text-ink-100">{label}</span>
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(e) => onChange(e.target.checked)}
-        className="size-4 rounded border-ink-700 bg-ink-950 text-brand-500 focus:ring-brand-500/30"
+      <Confirm
+        open={!!target}
+        onClose={() => setResetting(null)}
+        title={`${target?.s.title}: back to defaults`}
+        body="This replaces what is set now, right away."
+        confirmLabel="Use the defaults"
+        destructive
+        onConfirm={async () => {
+          try { await target!.s.reset!(); toast.push(`${target!.s.title}: defaults are back.`, 'success'); }
+          catch (e) { toast.push(`${target!.s.title}: ${(e as Error).message}`, 'error'); }
+        }}
       />
-    </label>
+    </div>
   );
 }
 
-function JsonConfig({
-  label,
-  value,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  onChange: (value: string) => void;
-}) {
+function ServerToggles({ value: v, onChange }: { value: ServerSettings; onChange: (next: ServerSettings) => void }) {
   return (
-    <label className="block">
-      <span className="label font-mono normal-case tracking-normal">{label}</span>
-      <textarea
-        className="input mt-1 min-h-28 font-mono text-xs"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      />
-    </label>
+    <div className="divide-y divide-ink-800">
+      <SwitchRow title="Allow new accounts" hint="When off, nobody can make an account from the game. Existing players keep theirs." checked={!v.signupsDisabled} onChange={on => onChange({ ...v, signupsDisabled: !on })} />
+      <SwitchRow title="Everyone is friends" hint="Every player sees everyone else as a friend. Blocks still count, and turning it off brings the real lists back." checked={v.globalFriendsEnabled} onChange={on => onChange({ ...v, globalFriendsEnabled: on })} />
+      <SwitchRow title="Everyone owns every avatar item" hint="The whole wardrobe and every hair dye. What players really own stays as it is." checked={v.allAvatarItemsOwned} onChange={on => onChange({ ...v, allAvatarItemsOwned: on })} />
+      <SwitchRow title="Profanity filter" hint="Covers room names, invention names and chat." checked={!v.profanityFilterDisabled} onChange={on => onChange({ ...v, profanityFilterDisabled: !on })} />
+      <SwitchRow title="Open rooms saved by newer clients" hint="When off, imported rooms can refuse to open with “update Rec Room to visit this room”." checked={!v.roomBlobVersionClampDisabled} onChange={on => onChange({ ...v, roomBlobVersionClampDisabled: !on })} />
+    </div>
   );
-}
-
-function defaultCircuitsLimits(): CircuitsV2LimitSettings {
-  return {
-    network: [{
-      numPlayersForActivation: 0,
-      bytes: 1_000_000_000,
-      bytesTimeWindowFrame60s: 60,
-      rpcs: 1_000_000_000,
-      rpcTimeWindowFrame60s: 1,
-    }],
-    compute: 500_000,
-    chips: 30_000,
-    cloudValues: 1_000,
-    cloudValuesAutosaveSeconds: 300,
-    unculledChips: 3_000,
-    visibleChips: 3_000,
-    inkPerChip: 0,
-    updatedAt: new Date().toISOString(),
-  };
-}
-
-function defaultGameConfigs(): DiscoveredGameConfigSettings {
-  return {
-    friendsPostGamePromptUnderFriendCount: 3,
-    friendsSuggestFriendCodeOnFriendsScreenCount: 5,
-    screensForceVerification: false,
-    vrForceVerification: false,
-    rewardsUseRewardSelection: false,
-    rewardsSelectionTimeout: 30,
-    roomDetailsPhotoRollEnabled: false,
-    loadingNetworkTimeout: 30,
-    runningNetworkTimeout: 30,
-    synchronizedFieldRemoveDefaultEntries: false,
-    renderingDisableSrpBatcher: false,
-    splitTestSoftOverrides: '{}',
-    splitTestHardOverrides: '{}',
-    splitTestSegmentProbabilities: '{}',
-    updatedAt: new Date().toISOString(),
-  };
 }

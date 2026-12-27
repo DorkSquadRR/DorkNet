@@ -7,6 +7,7 @@ using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -193,6 +194,52 @@ public sealed class ExternalSignInTests : IClassFixture<DorkNetServerFactory>
         Assert.Equal(HttpStatusCode.Unauthorized, manifest.StatusCode);
         using var file = await site.GetAsync("/api/site/v1/downloads/files/2023.03/DorkNet-2023.03-Quest.xapk");
         Assert.Equal(HttpStatusCode.Unauthorized, file.StatusCode);
+    }
+
+    [Fact]
+    public async Task Admins_see_how_sign_in_is_set_up_but_never_the_secret()
+    {
+        var (admin, password) = await PlayerAsync(isAdmin: true);
+        var (player, playerPassword) = await PlayerAsync();
+        const string secret = "never-show-this-value";
+        await using var on = _factory.WithWebHostBuilder(b =>
+        {
+            // Nothing listens there, so the check has to say so.
+            b.UseSetting("DorkNet:SignIn:Authority", "https://127.0.0.1:1");
+            b.UseSetting("DorkNet:SignIn:ClientId", "dorknet-web");
+            b.UseSetting("DorkNet:SignIn:ClientSecret", secret);
+        });
+        async Task<HttpResponseMessage> SettingsAsync(HttpClient client, string username, string pw)
+        {
+            using var login = await client.PostAsJsonAsync("/api/admin/v1/login", new { Username = username, Password = pw });
+            var request = new HttpRequestMessage(HttpMethod.Get, "/api/admin/v1/settings/sign-in");
+            if (login.IsSuccessStatusCode)
+            {
+                var body = await login.Content.ReadFromJsonAsync<JsonElement>();
+                request.Headers.Authorization = new("Bearer", body.EnumerateObject()
+                    .First(p => p.Name.Contains("token", StringComparison.OrdinalIgnoreCase)).Value.GetString());
+            }
+            return await client.SendAsync(request);
+        }
+        WebApplicationFactoryClientOptions Host() => new() { BaseAddress = new Uri($"http://admin.{_factory.ApexDomain}") };
+
+        using var configured = on.CreateClient(Host());
+        using var response = await SettingsAsync(configured, admin.Username, password);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.DoesNotContain(secret, text);
+        var settings = JsonDocument.Parse(text).RootElement;
+        Assert.True(settings.GetProperty("Configured").GetBoolean());
+        Assert.True(settings.GetProperty("HasClientSecret").GetBoolean());
+        Assert.Equal("dorknet-web", settings.GetProperty("ClientId").GetString());
+        Assert.EndsWith($"://admin.{_factory.ApexDomain}/api/auth/external/callback", settings.GetProperty("AdminCallback").GetString());
+        Assert.False(string.IsNullOrEmpty(settings.GetProperty("Problem").GetString()));
+
+        using var plain = _factory.CreateClient(Host());
+        using var off = await SettingsAsync(plain, admin.Username, password);
+        Assert.False((await off.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("Configured").GetBoolean());
+        using var refused = await SettingsAsync(plain, player.Username, playerPassword);
+        Assert.False(refused.IsSuccessStatusCode);
     }
 
     // ── helpers ────────────────────────────────────────────────────────────

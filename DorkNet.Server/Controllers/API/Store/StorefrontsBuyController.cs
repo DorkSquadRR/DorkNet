@@ -62,20 +62,35 @@ public class StorefrontsBuyController(
         public int GiftContext { get; set; }
     }
 
+    /// <summary>Why a purchase went through or didn't (client enum
+    /// <c>DCFKEFHJAGC/CABBDKFODEC</c>). The shop screens read it from the
+    /// first balance update and show the matching message for anything but
+    /// <see cref="Ok"/> (<c>DCFKEFHJAGC.PCILDBKAFPK</c>), so a refusal sent as
+    /// Ok looks like a purchase that did nothing.</summary>
+    private enum PurchaseResult { Ok = 0, NotEnoughCredit = 2, NotAvailable = 4, PriceChanged = 6 }
+
+    private static object Refused(long balance, int currencyType, PurchaseResult why) =>
+        BalanceUpdateResponse(balance, currencyType, result: why);
+
     [HttpPost("api/storefronts/v2/buyItem")]
     public async Task<IActionResult> BuyItem([FromBody] RequestPurchaseItemDto req)
     {
         if (req is null) return BadRequest("missing body");
         var pid = Me;
         var item = await db.StoreItems.FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
-        if (item is null) return NotFound(BalanceUpdateResponse(0, 2 /* CurrencyType */, null, null));
+        if (item is null || item.AvailableUntil <= DateTime.UtcNow)
+            return Ok(Refused(await level.GetBalanceAsync(pid, 2), 2, PurchaseResult.NotAvailable));
+        // The item says what it costs, not the request.
+        req.CurrencyType = item.CurrencyType;
 
         var balance = await level.GetBalanceAsync(pid, req.CurrencyType);
-        if (balance < item.Price)
-        {
-            // Insufficient funds — return current balance, no item granted.
-            return Ok(BalanceUpdateResponse(balance, req.CurrencyType, null, null));
-        }
+        // A shop loaded before the price went up still shows the old one:
+        // never charge more than the player saw. (A coupon lowers the
+        // requested price by itself.)
+        var priceWentUp = req.CouponConsumablePlayerMappingId is null
+            && req.RequestedPrice is > 0 and var shown && shown < item.Price;
+        if (priceWentUp) return Ok(Refused(balance, req.CurrencyType, PurchaseResult.PriceChanged));
+        if (balance < item.Price) return Ok(Refused(balance, req.CurrencyType, PurchaseResult.NotEnoughCredit));
 
         // Gift block (when present) means the BUYER spends the tokens but
         // the ITEM goes to Gift.ToPlayerId. Self-gifting is disallowed —
@@ -214,8 +229,8 @@ public class StorefrontsBuyController(
         var balance = await level.GetBalanceAsync(pid, req.CurrencyType);
         // Stale-price guard: the client sends the price its tile showed.
         if (req.RequestedPrice is long requested && requested != cost)
-            return Ok(BalanceUpdateResponse(balance, req.CurrencyType));
-        if (balance < cost) return Ok(BalanceUpdateResponse(balance, req.CurrencyType));
+            return Ok(Refused(balance, req.CurrencyType, PurchaseResult.PriceChanged));
+        if (balance < cost) return Ok(Refused(balance, req.CurrencyType, PurchaseResult.NotEnoughCredit));
 
         var newBalance = cost == 0
             ? balance
@@ -248,8 +263,8 @@ public class StorefrontsBuyController(
             .FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
         var cost = Math.Max(0, item?.Price ?? StoreService.StoreItemPrice);
         if (req.RequestedPrice is long requested && requested != cost)
-            return Ok(BalanceUpdateResponse(balance, req.CurrencyType));
-        if (balance < cost) return Ok(BalanceUpdateResponse(balance, req.CurrencyType));
+            return Ok(Refused(balance, req.CurrencyType, PurchaseResult.PriceChanged));
+        if (balance < cost) return Ok(Refused(balance, req.CurrencyType, PurchaseResult.NotEnoughCredit));
 
         var newBalance = cost == 0
             ? balance
@@ -731,7 +746,7 @@ public class StorefrontsBuyController(
     }
 
     private static object BalanceUpdateResponse(long balance, int currencyType,
-        string? grantedSlug = null, long? giftPackageId = null)
+        string? grantedSlug = null, long? giftPackageId = null, PurchaseResult result = PurchaseResult.Ok)
     {
         // PurchaseBalanceUpdateResponseDTO<GiftPackage> wire shape, verified
         // against Cpp2IL_ISIL/.../RecNet/Avatars_NestedType_GiftPackage.txt:
@@ -802,7 +817,7 @@ public class StorefrontsBuyController(
             {
                 new
                 {
-                    UpdateResponse = 0, // UpdateResponseTypes.Success
+                    UpdateResponse = (int)result,
                     Data           = grantedSlug is null
                         ? Array.Empty<object>()
                         : new object[] { GiftPackageWire(giftId, currencyType, grantedSlug) },

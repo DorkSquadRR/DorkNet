@@ -362,6 +362,47 @@ public sealed class AdminOperationsTests(DorkNetServerFactory factory) : IClassF
         Assert.False(string.IsNullOrEmpty(entry.GetProperty("TargetName").GetString()));
         var older = await GetAsync(client, $"activity?adminId={admin.PlayerId}&before={entry.GetProperty("Id").GetInt64()}");
         Assert.Empty(older.GetProperty("Items").EnumerateArray());
+
+        // A reason names people and rooms by number; the page needs their names.
+        string username, roomName;
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+            username = (await db.Players.FirstAsync(p => p.Id == player.PlayerId)).DisplayName;
+            var room = await db.Rooms.FirstAsync(r => !r.IsDormRoom);
+            roomName = room.Name;
+            db.AdminActions.Add(new()
+            {
+                AdminPlayerId = admin.PlayerId, Action = "test_mention", TargetType = "server", TargetId = 0,
+                Reason = $"player={player.PlayerId} room={room.Id}", Timestamp = DateTime.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+        var mention = await GetAsync(client, $"activity?adminId={admin.PlayerId}&action=test_mention");
+        Assert.Equal("test_mention", Assert.Single(mention.GetProperty("Items").EnumerateArray()).GetProperty("Action").GetString());
+        Assert.Contains(mention.GetProperty("PlayerNames").EnumerateObject(),
+            n => n.Name == player.PlayerId.ToString() && n.Value.GetString() == username);
+        Assert.Contains(mention.GetProperty("RoomNames").EnumerateObject(), n => n.Value.GetString() == roomName);
+    }
+
+    [Fact]
+    public async Task Room_list_says_who_made_each_room_and_how_often_it_was_visited()
+    {
+        var (_, client) = await AdminAsync();
+        var player = await PlayerAsync();
+        long roomId;
+        string creator;
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+            var room = await db.Rooms.FirstAsync(r => !r.IsDormRoom);
+            (room.CreatorPlayerId, room.VisitCount, roomId) = (player.PlayerId, 41, room.Id);
+            creator = (await db.Players.FirstAsync(p => p.Id == player.PlayerId)).DisplayName;
+            await db.SaveChangesAsync();
+        }
+        var listed = (await GetAsync(client, "rooms")).EnumerateArray().Single(r => r.GetProperty("Id").GetInt64() == roomId);
+        Assert.Equal(creator, listed.GetProperty("CreatorName").GetString());
+        Assert.Equal(41, listed.GetProperty("VisitCount").GetInt32());
     }
 
     [Fact]
