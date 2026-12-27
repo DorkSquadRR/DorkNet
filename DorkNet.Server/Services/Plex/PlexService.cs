@@ -34,6 +34,9 @@ public sealed class PlexService : IDisposable
     public const string TokenHeader = "X-Plex-Token";
 
     private static readonly TimeSpan ApiTimeout = TimeSpan.FromSeconds(10);
+    // Plex asks other sites for subtitles. The mods wait 20 seconds.
+    private static readonly TimeSpan SubtitleTimeout = TimeSpan.FromSeconds(16), SubtitlePoll = TimeSpan.FromMilliseconds(700);
+    private const int MaxFound = 20;
     private static readonly TimeSpan StreamHeaderTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ListLifetime = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan ImageLifetime = TimeSpan.FromMinutes(30);
@@ -44,6 +47,7 @@ public sealed class PlexService : IDisposable
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly ILogger<PlexService> _log;
     private readonly PlexConnections _connections;
+    private readonly SemaphoreSlim _adding = new(1, 1);
     private readonly MemoryCache _cache = new(new MemoryCacheOptions { SizeLimit = 64 * 1024 * 1024 });
 
     public PlexService(IConfiguration config, IHttpClientFactory httpClientFactory, ILogger<PlexService> log, PlexConnections? connections = null)
@@ -191,6 +195,55 @@ public sealed class PlexService : IDisposable
     public Task<byte[]?> GetSubtitlesAsync(PlexStream track, CancellationToken ct) =>
         track is { IsSubtitles: true, Key: { } path } ? GetFileAsync("sub:" + path, path.TrimStart('/'), "*/*", MaxSubtitleBytes, ct) : Task.FromResult<byte[]?>(null);
 
+    /// <summary>Subtitles Plex can get online for a title, best first.</summary>
+    /// <param name="language">Two letters: Plex fails on the longer codes.</param>
+    public async Task<IReadOnlyList<PlexFoundSubtitles>> FindSubtitlesAsync(PlexItem item, string language, CancellationToken ct)
+    {
+        using var doc = await GetJsonAsync(
+            $"library/metadata/{item.Id}/subtitles?language={Uri.EscapeDataString(language)}&hearingImpaired=0&forced=0", ct, SubtitleTimeout);
+        return PlexItem.Array(Container(doc), "Stream").Select(PlexItem.Found).OfType<PlexFoundSubtitles>().Take(MaxFound).ToList();
+    }
+
+    /// <summary>Has Plex download found subtitles. They stay with the title in
+    /// the library, like those added in Plex's own apps.</summary>
+    /// <returns>The new track, or null when Plex is still at it.</returns>
+    public async Task<PlexStream?> AddSubtitlesAsync(PlexItem item, PlexFoundSubtitles found, bool converted, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(SubtitleTimeout);
+        try
+        {
+            // One at a time: what's new afterwards is what we asked for.
+            await _adding.WaitAsync(limit.Token);
+            try
+            {
+                async Task<List<PlexStream>> Files() => await GetItemAgainAsync(item.Id, limit.Token) is { } now
+                    ? Tracks(now, converted).Where(t => t is { IsSubtitles: true, Key: not null }).ToList() : [];
+                var before = (await Files()).Select(t => t.Id).ToHashSet();
+                using (var res = await SendAsync(HttpMethod.Put,
+                           $"library/metadata/{item.Id}/subtitles?key={Uri.EscapeDataString($"/library/streams/{found.Id}")}",
+                           "application/json", range: null, limit.Token))
+                    if (!res.IsSuccessStatusCode) throw new PlexUnavailableException($"Plex answered {(int)res.StatusCode}.");
+                // It answers before it has them, and gives them another id.
+                while (true)
+                {
+                    if ((await Files()).Where(t => !before.Contains(t.Id)).MaxBy(t => t.Id) is { } added) return added;
+                    await Task.Delay(SubtitlePoll, limit.Token);
+                }
+            }
+            finally { _adding.Release(); }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
+        catch (HttpRequestException ex) { throw new PlexUnavailableException("Plex didn't answer.", ex); }
+    }
+
+    /// <summary>One title as Plex has it now, not as remembered.</summary>
+    private Task<PlexItem?> GetItemAgainAsync(long ratingKey, CancellationToken ct)
+    {
+        _cache.Remove($"{Connection.Number}:page:library/metadata/{ratingKey}:0:1");
+        return GetItemAsync(ratingKey, ct);
+    }
+
     private async Task<byte[]?> GetFileAsync(string key, string pathAndQuery, string accept, int maxBytes, CancellationToken ct)
     {
         key = $"{Connection.Number}:{key}";
@@ -261,7 +314,11 @@ public sealed class PlexService : IDisposable
         }
     }
 
-    public void Dispose() => _cache.Dispose();
+    public void Dispose()
+    {
+        _cache.Dispose();
+        _adding.Dispose();
+    }
 
     private Task<PlexPage> GetPageAsync(string path, int offset, int count, CancellationToken ct) =>
         CachedAsync($"page:{path}:{offset}:{count}", async () =>
@@ -303,10 +360,10 @@ public sealed class PlexService : IDisposable
             ? c
             : throw new PlexUnavailableException("Plex sent an unexpected answer.");
 
-    private async Task<JsonDocument> GetJsonAsync(string pathAndQuery, CancellationToken ct)
+    private async Task<JsonDocument> GetJsonAsync(string pathAndQuery, CancellationToken ct, TimeSpan? within = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(ApiTimeout);
+        timeout.CancelAfter(within ?? ApiTimeout);
         try
         {
             using var res = await SendAsync(HttpMethod.Get, pathAndQuery, "application/json", range: null, timeout.Token);

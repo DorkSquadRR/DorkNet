@@ -119,7 +119,7 @@ const BADGES = [
   ['isJunior', 'Junior', "The game's limits for children apply."],
 ] as const;
 
-const PLEX = ['canUsePlex', 'Plex on video players', 'Can browse the server\'s Plex library on the watch, play it in rooms they own, and suggest titles in other rooms. Admins always can.'] as const;
+const PLEX = ['canUsePlex', 'Plex on video players', 'Can browse the server\'s Plex library on the watch, play it in rooms they own, and suggest titles in other rooms. Also gives them Continue watching and History. Anyone can watch what is already on. Admins can always do all of this.'] as const;
 
 function RoleDialog({ player, onClose }: ToolProps) {
   const { busy, alert, run } = useRun(player);

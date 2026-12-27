@@ -5,13 +5,14 @@ using DorkNet.Server.Data.Entities;
 namespace DorkNet.Server.Services.Plex;
 
 /// <summary>Where each player is in what they watched: the place to go on
-/// from, and what "Continue watching" lists.</summary>
+/// from, and what "Continue watching" and "History" list.</summary>
 public sealed class PlexHistory(DorkNetDbContext db, PlexService plex)
 {
     /// <summary>Less than this is a look inside, not worth going on from.</summary>
     public const int LeastSeconds = 30;
 
     private const int MaxListed = 20;
+    private const int MaxHistory = 60;
     private const int MaxRead = 200; // rows; a show has one per episode
     private static readonly TimeSpan Listed = TimeSpan.FromDays(90);
 
@@ -50,6 +51,25 @@ public sealed class PlexHistory(DorkNetDbContext db, PlexService plex)
             .Select(p => p.Position).FirstOrDefaultAsync(ct);
     }
 
+    /// <summary>Everything a player watched, last watched first, each episode
+    /// by itself.</summary>
+    /// <returns>Seconds left, or null for a title seen to the end.</returns>
+    public async Task<IReadOnlyList<(PlexItem Item, TimeSpan? Left)>> WatchedAsync(long playerId, CancellationToken ct)
+    {
+        var library = plex.Library;
+        var rows = await db.PlexProgress.AsNoTracking().Where(p => p.PlayerId == playerId && p.Library == library)
+            .OrderByDescending(p => p.UpdatedAt).Take(MaxHistory).ToListAsync(ct);
+        var items = (await plex.GetItemsAsync(rows.Select(r => r.Title).ToList(), ct)).ToDictionary(i => i.Id);
+        return rows.Where(r => items.ContainsKey(r.Title))
+            .Select(r => (items[r.Title], r.Watched ? (TimeSpan?)null : Left(items[r.Title], r.Position))).ToList();
+    }
+
+    private static TimeSpan Left(PlexItem item, int position)
+    {
+        var left = (item.Duration ?? TimeSpan.Zero) - TimeSpan.FromSeconds(position);
+        return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+    }
+
     /// <summary>The titles a player left part-way, and the next episode of
     /// shows where they finished one, last watched first. One per show.</summary>
     /// <returns>Seconds left, or null for an episode not begun.</returns>
@@ -68,8 +88,7 @@ public sealed class PlexHistory(DorkNetDbContext db, PlexService plex)
         {
             if (!items.TryGetValue(row.Title, out var item)) return default;
             if (row.Watched) return (await plex.NextEpisodeAsync(item, ct), null);
-            var left = (item.Duration ?? TimeSpan.Zero) - TimeSpan.FromSeconds(row.Position);
-            return (item, left > TimeSpan.Zero ? left : TimeSpan.Zero);
+            return (item, Left(item, row.Position));
         }
     }
 }

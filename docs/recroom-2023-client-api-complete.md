@@ -2729,7 +2729,7 @@ files from `{link}/subtitles/{stream id}`). What picks them is
 DorkNet's own and not part of the game's contract, called by the client mods:
 
 - the library (`PlexLibraryController`), under `api/plex/v1/`: `GET status`,
-  `libraries`, `recent`, `continue`, `libraries/{id}/items`, `search?q=`,
+  `libraries`, `recent`, `continue`, `history`, `libraries/{id}/items`, `search?q=`,
   `items/{id}`, `items/{id}/children`, `items/{id}/image`, and
   `POST items/{id}/play`, `nowplaying`. They answer 404 without a configured
   Plex server, 403 to a player who may not use it and 503 while Plex is down.
@@ -2737,11 +2737,19 @@ DorkNet's own and not part of the game's contract, called by the client mods:
   title behind a signed link) are open to every signed-in player.
   - `continue` lists what the caller hasn't finished, newest first, in the
     shape of `recent`; a show appears once, with the episode to go on with.
+  - `history` is the same for the last 60 titles the caller watched, finished
+    or not, each episode by itself.
   - `items/{id}` has `Position`: where the caller left it, in seconds, 0 for
     the start.
 - watching together (`PlexRoomController`), under `api/plex/v1/room/`, `POST`
   unless noted, most with the player's `VideoUrl`. The room is the live instance the caller
   is in, never one the client names. Keys are PascalCase.
+  - `GET control` → `{Owner,Everyone}`: whether the room is the caller's, and
+    whether its owners let everyone control the video. `POST control`
+    `{Everyone}` changes that for this instance. Owner and co-owners only.
+    Below, "who may control" is an owner, a co-owner, or anyone in the room
+    while `Everyone` is on. Play, pause and seek are Photon values and never
+    reach the server; there only the mod goes by this.
   - `report` `{Screens:[{VideoUrl,State,Position,Drift,AnyFormat,Length}]}`,
     every 3 seconds and when the state changes; `State` is `loading`,
     `buffering`, `playing`, `paused` or `failed`, `Length` the whole video in
@@ -2755,12 +2763,18 @@ DorkNet's own and not part of the game's contract, called by the client mods:
     tracks, qualities (`[{Kbps,Title}]`, 0 = the original), picks, everyone's
     state and what follows: `Next` `{Title,Queued}` or null, `Queue`
     `[{Id,Title,By,Suggested}]`. With an empty `VideoUrl` only the queue is
-    filled in. Owner and co-owners only.
+    filled in. Any player in the room; only owners get suggestions.
   - `choose` `{VideoUrl,Kind,Track}`: `Kind` is `subtitles` or `sound`, `Track`
-    an id or null for off / the usual one. Owner and co-owners only.
+    an id or null for off / the usual one. Who may control.
+  - `subtitles/search` `{VideoUrl,Language}` → `{Found:[{Id,Name,Detail}]}`:
+    what Plex finds online, best first. `Language` is two lowercase letters.
+    Who may control, 30 per hour (else 429).
+  - `subtitles/add` `{VideoUrl,Id}` → `{Track}`: Plex downloads one that the
+    room's last search found (404 after 15 minutes), and it becomes the room's
+    subtitles. Null while Plex is still at it. Who may control, 10 per hour.
   - `quality` `{VideoUrl,Kbps}` → `{Url}`: the link to the same title in that
     quality, with the same expiry; 404 for one `view` didn't offer. The mod then
-    sets it as the gadget's Video Url. Owner and co-owners only.
+    sets it as the gadget's Video Url. Who may control.
   - `next` `{VideoUrl,Now}` → `{Url,Title}`: the link to what follows, taken
     from the queue or else the next episode. Every mod in the room asks at the
     end of a video (`Now` false); one owner's gets the link, everyone else null.

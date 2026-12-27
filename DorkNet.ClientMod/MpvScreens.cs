@@ -477,7 +477,7 @@ internal static class MpvScreens
     internal sealed class Bindings : Plex.Bindings
     {
         public readonly Type TextureType;
-        public readonly MethodInfo GetLooping, SetLoader, StartLoading, ScreenObject, AudioSource;
+        public readonly MethodInfo GetLooping, SetLoader, StartLoading, ScreenObject;
         public readonly MethodInfo TargetRenderer, LoadPixels, Apply, GetBlock, SetBlock, SetBlockTexture;
         public readonly MethodInfo SourceVolume, SourceMute, SourceNear, SourceFar, SourceBlend, ListenerVolume, ListenerPause;
         public readonly ConstructorInfo NewBlock;
@@ -489,7 +489,6 @@ internal static class MpvScreens
             SetLoader = M(PlayerType, "set_GOLLCHBGHKD", "Coroutine");
             StartLoading = M(PlayerType, "ADEGAOJDDCC");
             ScreenObject = M(PlayerType, "get_screen");
-            AudioSource = M(PlayerType, "get_audioSource");
 
             TargetRenderer = M(T("UnityEngine.Video.VideoPlayer"), "get_targetMaterialRenderer");
             TextureType = T("UnityEngine.Texture");

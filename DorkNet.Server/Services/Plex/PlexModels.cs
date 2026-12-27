@@ -17,6 +17,11 @@ public sealed record PlexPage(IReadOnlyList<PlexItem> Items, int Total);
 /// <param name="Key">Where Plex serves it, when it's a file of its own.</param>
 public sealed record PlexStream(long Id, bool IsSubtitles, int? Index, string Title, string? Key);
 
+/// <summary>Subtitles Plex found online for a title.</summary>
+/// <param name="Id">Only known to the search that found them.</param>
+/// <param name="Name">The release they were made for.</param>
+public sealed record PlexFoundSubtitles(long Id, string Name, string Detail);
+
 /// <summary>A quality Plex can convert to, as its own apps offer them.</summary>
 public sealed record PlexQuality(int Kbps, string Title)
 {
@@ -128,10 +133,25 @@ public sealed record PlexItem(
         var key = Str(s, "key") is { } k && k.StartsWith("/library/streams/", StringComparison.Ordinal) ? k : null;
         var index = key is null ? (int?)Long(s, "index") : null;
         // Text formats only: the picture ones come as two files.
-        if (key is null ? index is null : !subtitles || Lower(s, "codec") is not ("srt" or "subrip" or "ass" or "ssa" or "vtt" or "webvtt")) return null;
+        if (key is null ? index is null : !subtitles || !IsText(Lower(s, "codec"))) return null;
         var title = Str(s, "extendedDisplayTitle") ?? Str(s, "displayTitle") ?? Str(s, "language") ?? "Unknown language";
         return new PlexStream(id, subtitles, index, title, key);
     }
+
+    /// <summary>One row of a subtitle search; null for what no player here shows.</summary>
+    internal static PlexFoundSubtitles? Found(JsonElement s)
+    {
+        if (Long(s, "id") is not long id || Str(s, "key") != $"/library/streams/{id}"
+            || !IsText(Str(s, "codec") is { Length: > 0 } ? Lower(s, "codec") : Lower(s, "format"))) return null;
+        var flags = new[] { Flag(s, "hearingImpaired") ? "with sound descriptions" : null, Flag(s, "forced") ? "foreign parts only" : null };
+        return new PlexFoundSubtitles(id, Str(s, "title") ?? Str(s, "displayTitle") ?? "Subtitles",
+            string.Join(", ", flags.Prepend(Str(s, "providerTitle")).Where(p => !string.IsNullOrEmpty(p))));
+    }
+
+    private static bool IsText(string codec) => codec is "srt" or "subrip" or "ass" or "ssa" or "vtt" or "webvtt";
+
+    private static bool Flag(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && (v.ValueKind == JsonValueKind.True || Str(e, name) == "1");
 
     internal static string? Str(JsonElement e, string name) =>
         e.TryGetProperty(name, out var v)

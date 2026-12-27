@@ -9,6 +9,12 @@
 // VideoRoom). Others may browse too, if the server lets them, and suggest
 // titles to the owners.
 //
+// While something plays, "Now playing" is there for everyone: what's on, who
+// is in sync, and how loud it is for them. Only the room's owners control it,
+// unless they let everyone (room/control); who holds the gadget in Photon
+// doesn't matter (see Plex.Take). The watch's audio settings get the same
+// volume, next to the game's own.
+//
 // How a page gets into the watch (2023-03-21):
 //   • A page's address is a chain of routes, and RRUI.Navigation.RoutesConfig
 //     maps a route's GUID to a prefab. Ours is a route of its own that opens
@@ -39,9 +45,10 @@ internal static class VideoWatchPage
     private static readonly Guid RouteId = new("6d3f0c52-8a41-4b7e-9c1d-52e7a90b3f16");
     private const string ViewKey = "DorkNetVideos";
     private const string InputsPrefab = "7344ba9ddca7645458d4e814b573dcd4"; // (RoomSettingsSubroomSettings): a slider and a drop-down field
-    private const string Controls = "controls", Recent = "recent", Continue = "continue", Section = "section:", Entry = "item:";
+    private const string AudioPage = "(Watch_Settings_Page_Audio_Tab)";
+    private const string Controls = "controls", Recent = "recent", Continue = "continue", History = "history", Section = "section:", Entry = "item:";
 
-    private const float ScanSeconds = 1.5f, TypingSeconds = 0.4f, RetrySeconds = 5f, SuggestionSeconds = 10f;
+    private const float ScanSeconds = 1.5f, TypingSeconds = 0.4f, RetrySeconds = 5f, SuggestionSeconds = 10f, ControlSeconds = 3f;
     private const float KeepSeconds = 300f, KeepPlacesSeconds = 20f; // the latter for what tells how far someone got
     private const float PageWidth = 1920, BarHeight = 110, SearchHeight = 150;
     private const int PageSize = 60, MaxDownloads = 6, MaxKeptPictures = 200;
@@ -52,10 +59,11 @@ internal static class VideoWatchPage
 
     private static readonly List<Page> Pages = new();
     private static readonly List<RoomPage> RoomPages = new();
+    private static readonly List<AudioSettings> AudioPages = new();
 
     // The room, looked at while one of those pages is open.
     private static float _nextScan;
-    private static bool _owns;
+    private static bool _owns, _playing; // the room is ours; something is on
     private static readonly List<object> Players = new();
     private static object? _player; // the one being controlled
 
@@ -72,6 +80,14 @@ internal static class VideoWatchPage
 
     private static int _suggestions; // waiting for the owner's answer
     private static float _askSuggestionsAt;
+
+    // Whether the owners let everyone control what's on; null: this server
+    // doesn't know such a thing.
+    private static bool? _everyone;
+    private static int _everyoneChanges;
+    private static bool _askingControl;
+    private static float _askControlAt;
+    private static bool May => _owns || _everyone == true;
 
     private static string _notice = "";
     private static float _noticeUntil, _verifyAt;
@@ -103,6 +119,8 @@ internal static class VideoWatchPage
             // Two pages with the same body: any room's, and the "This Room"
             // tab, which has no room of its own because it's always ours.
             var name = ui.Name(contents);
+            if (name.StartsWith(AudioPage, StringComparison.Ordinal) && !AudioPages.Any(p => WatchUi.Same(p.Contents, contents)))
+                AudioPages.Add(new AudioSettings(contents));
             var here = name.StartsWith("(ThisRoom_RoomDetails2.0)", StringComparison.Ordinal);
             if ((here || name.StartsWith("(RoomDetails2.0)", StringComparison.Ordinal))
                 && !RoomPages.Any(p => WatchUi.Same(p.Contents, contents)))
@@ -118,12 +136,15 @@ internal static class VideoWatchPage
         {
             Pages.RemoveAll(p => !ui.Alive(p.Contents));
             RoomPages.RemoveAll(p => !ui.Alive(p.Contents));
+            AudioPages.RemoveAll(p => !ui.Alive(p.Contents));
+            Loudnesses(ui);
             var page = Pages.FirstOrDefault(p => ui.Showing(p.Contents));
             var rooms = RoomPages.Where(p => ui.Showing(p.Contents)).ToList();
             foreach (var left in Pages.Where(p => p != page)) left.Rest();
             if (page is null && rooms.Count == 0)
             {
-                _nextScan = 0; // look again as soon as one opens
+                (_nextScan, _askControlAt) = (0, 0); // look again as soon as one opens
+                _everyone = null; // it may be in another room
                 return;
             }
             var now = Plex.Now(ui);
@@ -135,9 +156,23 @@ internal static class VideoWatchPage
             }
             if (!Plex.Enabled) Forget(); // signed out, or no longer allowed
             CountSuggestions(ui, now);
+            AskControl(ui, now);
             page?.Update(now);
         }
         catch (Exception ex) { TurnOff("updating the watch page", ex); }
+    }
+
+    private static void Loudnesses(WatchUi ui)
+    {
+        try
+        {
+            foreach (var audio in AudioPages.Where(p => ui.Showing(p.Contents))) audio.Update(ui);
+        }
+        catch (Exception ex) // no reason to give up the video page as well
+        {
+            AudioPages.Clear();
+            Mod.Log.Warning($"[watch] can't add the video volume to the audio settings: {(ex.InnerException ?? ex).Message}");
+        }
     }
 
     private static WatchUi? Ui()
@@ -186,6 +221,7 @@ internal static class VideoWatchPage
         _owns = ui.OwnsRoom();
         Players.Clear();
         Players.AddRange(Plex.VideoPlayers(ui));
+        _playing = Players.Any(p => Plex.Playback(ui, p) != 0);
         if (_player is not null && !ui.IsNull(_player) && Players.FirstOrDefault(p => WatchUi.Same(p, _player)) is { } same)
             _player = same;
         else _player = null;
@@ -201,7 +237,8 @@ internal static class VideoWatchPage
         if (_player is not null) return;
         var me = ui.LocalPlayer.Invoke(null, null);
         var head = me is null || ui.IsNull(me) ? Vector3.Zero : ui.Read(ui.HeadPosition.Invoke(me, null)!);
-        _player = Players.OrderBy(p => Vector3.Distance(places[p], head)).First();
+        // One without a video is of no use to someone who can't start any.
+        _player = Players.OrderBy(p => !_owns && Plex.Playback(ui, p) == 0).ThenBy(p => Vector3.Distance(places[p], head)).First();
     }
 
     private static int PlayerNumber => Players.FindIndex(p => ReferenceEquals(p, _player)) + 1;
@@ -210,6 +247,45 @@ internal static class VideoWatchPage
     {
         if (Players.Count == 0) return;
         _player = Players[PlayerNumber % Players.Count];
+    }
+
+    /// <summary>The game didn't let us change a video player.</summary>
+    public static void Refused(Plex.Bindings b)
+    {
+        _verifyUrl = null;
+        (_notice, _noticeUntil) = (NotAllowed, Plex.Now(b) + 5);
+    }
+
+    private const string NotAllowed = "The room didn't let you change this video player.";
+
+    private static void AskControl(WatchUi ui, float now)
+    {
+        if (Players.Count == 0)
+        {
+            (_everyone, _askControlAt) = (null, 0); // maybe another room next
+            return;
+        }
+        if (_askingControl || now < _askControlAt) return;
+        (_askingControl, _askControlAt) = (true, now + ControlSeconds);
+        var changes = _everyoneChanges;
+        Ask(ui, "room/control", null, answer =>
+        {
+            _askingControl = false;
+            // One from before our own change would undo it on screen.
+            if (answer is { } json && changes == _everyoneChanges)
+                _everyone = json.TryGetProperty("Everyone", out var on) ? on.GetBoolean() : null;
+        });
+    }
+
+    private static void LetEveryone(WatchUi ui, bool on)
+    {
+        (_everyone, _everyoneChanges) = (on, _everyoneChanges + 1);
+        Ask(ui, "room/control", new JsonObject { ["Everyone"] = on }.ToJsonString(), answer =>
+        {
+            _everyoneChanges++;
+            _askControlAt = 0;
+            if (answer is null) Say(ui, "The server didn't take that. Try again.");
+        });
     }
 
     private static void Say(WatchUi ui, string text)
@@ -256,8 +332,10 @@ internal static class VideoWatchPage
         Titles[url] = title;
         Plex.Play(ui, player, url, from);
         _player = player;
-        (_verifyUrl, _verifyAt) = (url, Plex.Now(ui) + 2);
+        (_verifyUrl, _verifyAt) = (url, Plex.Now(ui) + VerifySeconds);
     }
+
+    private const float VerifySeconds = 5; // after Plex.Take had its chance
 
     /// <summary>The server's own link on a player, or "" for any other video:
     /// those are none of its business.</summary>
@@ -281,7 +359,7 @@ internal static class VideoWatchPage
         _verifyUrl = null;
         if (_player is not { } player || ui.IsNull(player) || Plex.VideoUrl(ui, player) == expected) return;
         Mod.Log.Warning("[watch] the video player didn't take the pick (no permission to change it in this room?)");
-        Say(ui, "The room didn't let you change this video player.");
+        Say(ui, NotAllowed);
     }
 
     private static void PlayOrPause(WatchUi ui, object player)
@@ -325,7 +403,7 @@ internal static class VideoWatchPage
         public int Total = -1; // not known yet
         public float RetryAt, Scroll;
         public bool Complete => Film is not null || Total >= 0 && Items.Count >= Total;
-        public bool Old(float now) => now - Made >= (Film is not null || Address == Continue ? KeepPlacesSeconds : KeepSeconds);
+        public bool Old(float now) => now - Made >= (Film is not null || Address is Continue or History ? KeepPlacesSeconds : KeepSeconds);
     }
 
     private static void Ask(WatchUi ui, string path, string? body, Action<JsonElement?> done) =>
@@ -370,7 +448,7 @@ internal static class VideoWatchPage
         var path = item != 0 ? $"items/{item}/children?{part}"
             : l.Address.StartsWith(Section, StringComparison.Ordinal) ? $"libraries/{Id(l.Address, Section)}/items?{part}"
             : l.Address.StartsWith("search:", StringComparison.Ordinal) ? "search?q=" + Uri.EscapeDataString(l.Address["search:".Length..])
-            : l.Address; // Recent or Continue
+            : l.Address; // Recent, Continue or History
         Ask(ui, path, null, answer =>
         {
             if (Failed(ui, l, answer) || answer is not { } json) return;
@@ -503,12 +581,12 @@ internal static class VideoWatchPage
 
         public void Update(WatchUi ui)
         {
-            var show = Players.Count > 0 && (_owns || Plex.Enabled) && (_alwaysHere || ui.ShowsThisRoom(Contents));
+            var show = Players.Count > 0 && (_owns || _playing || Plex.Enabled) && (_alwaysHere || ui.ShowsThisRoom(Contents));
             if (!ui.Alive(_button))
             {
                 if (!show || ui.TryFind(Contents, "[PanelHorizontal] EditButtons/[TextButton] Settings") is not { } settings) return;
                 var button = _button = ui.Copy(settings, ui.Parent(settings), "[TextButton] Video", null, "Hideable");
-                ui.Click(button, Safe(() => Go(ui, button, _owns && Players.Any(p => Plex.Playback(ui, p) != 0) ? Controls : Continue)));
+                ui.Click(button, Safe(() => Go(ui, button, _playing ? Controls : Continue)));
                 ui.PlaceBefore(button, settings);
                 Mod.Log.Msg("[watch] video player button added to the room's page");
             }
@@ -519,6 +597,70 @@ internal static class VideoWatchPage
         public void Hide(WatchUi ui)
         {
             if (ui.Alive(_button)) ui.Show(_button!, false);
+        }
+    }
+
+    // ── Your own volume ───────────────────────────────────────────────────
+
+    /// <summary>One of the game's sliders, set to VideoVolume.</summary>
+    private sealed class Loudness
+    {
+        private readonly WatchUi _ui;
+        private readonly object _slider;
+        private readonly object? _number; // on the handle
+        private float _put = -1;
+        private int _shown = -1;
+
+        public Loudness(WatchUi ui, object node)
+        {
+            (_ui, _slider, _number) = (ui, ui.Slider(node), ui.TryFind(node, "HandleValueText"));
+            if (_number is not null) ui.Show(_number, true);
+        }
+
+        public void Update()
+        {
+            var value = _ui.SlidTo(_slider);
+            if (_put >= 0 && Math.Abs(value - _put) > 0.0001f) VideoVolume.Set(_ui, _put = value);
+            else if (_put < 0 || Math.Abs(VideoVolume.Own - value) > 0.0001f)
+            {
+                _ui.SlideTo(_slider, VideoVolume.Own);
+                _put = _ui.SlidTo(_slider);
+            }
+            var percent = (int)MathF.Round(_put * 100);
+            if (_number is null || percent == _shown) return;
+            _ui.Text(_number, (_shown = percent).ToString());
+        }
+    }
+
+    /// <summary>"Videos" among the volumes in the game's audio settings.</summary>
+    private sealed class AudioSettings
+    {
+        public readonly object Contents;
+        private object? _row;
+        private Loudness? _loudness;
+        private float _look;
+
+        public AudioSettings(object contents) => Contents = contents;
+
+        public void Update(WatchUi ui)
+        {
+            if (ui.Alive(_row))
+            {
+                _loudness!.Update();
+                return;
+            }
+            // The game fills this page in a moment after it opens.
+            var now = Plex.Now(ui);
+            if (now < _look) return;
+            _look = now + 0.25f;
+            if (ui.TryFind(Contents, "VolumeSettingsInputs [PanelWithPaddingVertical]") is not { } rows
+                || ui.TryFind(rows, "SFXVolume [Slider_Continuous_Compact]") is not { } like) return;
+            var row = ui.Copy(like, rows, "VideoVolume [Slider_Continuous_Compact]", null, "Hideable");
+            ui.Text(ui.Find(row, "[InputHeader] Header/[Text] Primary"), "Videos");
+            _loudness = new Loudness(ui, row);
+            ui.Show(row, true);
+            _row = row;
+            Mod.Log.Msg("[watch] video volume added to the audio settings");
         }
     }
 
@@ -618,25 +760,25 @@ internal static class VideoWatchPage
             if (_ui.OpenedWith(Contents, _route!, ViewKey) is not { } view) return;
             if (!Finish()) return;
             var inside = _inside = view.StartsWith(Entry, StringComparison.Ordinal);
-            var controls = _owns && Players.Count > 0;
+            var watching = Players.Count > 0 && (_owns || _playing);
             var browse = Players.Count > 0 && Plex.Enabled;
-            var remote = controls && (view == Controls || !browse);
+            var remote = watching && (view == Controls || !browse);
             if (browse && !inside) LookForContinue(_ui, now);
             if (view.Length == 0 || view == Continue || view == Controls && !remote) view = _anyToContinue == false ? Recent : Continue;
 
             // The part of the page that depends on where we are.
             if (browse) LoadLibraries(_ui, now);
-            Tabs(browse && !inside, view, controls);
+            Tabs(browse && !inside, view, watching);
             _ui.Show(_search, browse && !inside && !remote);
             _ui.Show(_shadow, browse && !inside && !remote);
-            var bar = controls && !remote;
+            var bar = watching && !remote;
             if (_barShown != bar)
             {
                 _barShown = bar;
                 _ui.Show(_bar!.Node, bar);
                 _ui.Fill(_list, bottom: bar ? BarHeight : 0);
             }
-            if (controls) Verify(_ui, now);
+            Verify(_ui, now);
             if (bar) _bar!.Update(now);
 
             var typed = inside ? _typed : _ui.FieldText(_field).Trim();
@@ -650,7 +792,7 @@ internal static class VideoWatchPage
             {
                 l.Used = now;
                 if (!l.Complete && (l.Items.Count == 0 || NearEnd(l))) LoadMore(_ui, l, now);
-                Details(l.Film, now, controls);
+                Details(l.Film, now, _owns);
                 if (l.Film is null) Grid(l, !inside);
                 l.Scroll = _ui.PositionOf(_content).Y;
             }
@@ -674,12 +816,12 @@ internal static class VideoWatchPage
             var heading = _listing?.Heading ?? (remote ? "Now playing" : "Videos");
             if (heading != _heading) _ui.Text(_title, _heading = heading);
             Message(Players.Count == 0 ? "There is no video player in this room."
-                : !controls && !browse ? "Only this room's owners can control its video players."
+                : !watching && !browse ? "Nothing is playing. Only this room's owners can start a video."
                 : remote ? ""
                 : _listing is not { Items.Count: 0, Film: null } empty ? ""
                 : empty.Failed ? "The video library isn't answering. Trying again…"
                 : !empty.Complete ? "Loading…"
-                : _words.Length > 0 && !inside ? "Nothing found." : "Nothing here yet.");
+                : _words.Length > 0 && !inside ? "Nothing found." : empty.Address == History ? "What you watch shows up here." : "Nothing here yet.");
 
             // A few pictures each frame, so scrolling stays smooth.
             var work = 0;
@@ -817,6 +959,7 @@ internal static class VideoWatchPage
                 _tabNodes.Clear();
                 var tabs = new List<(string Name, string View)>();
                 if (_anyToContinue == true) tabs.Add(("Continue watching", Continue));
+                tabs.Add(("History", History));
                 if (controls) tabs.Add((NowPlaying, Controls));
                 tabs.Add(("Recently added", Recent));
                 tabs.AddRange(_libraries.Select(l => (l.Title, Section + l.Id)));
@@ -978,7 +1121,7 @@ internal static class VideoWatchPage
     {
         public readonly object Node;
         private readonly WatchUi _ui;
-        private readonly object _title, _time, _screen, _back, _forward, _pause, _stop, _playIcon, _pauseIcon;
+        private readonly object _title, _time, _more, _screen, _back, _forward, _pause, _stop, _playIcon, _pauseIcon;
         private float _next;
         private bool _playing;
 
@@ -1016,7 +1159,7 @@ internal static class VideoWatchPage
                 return made;
             }
 
-            Chip("Controls", more);
+            _more = Chip("Controls", more);
             _screen = Chip("Screen", () => { NextPlayer(); _next = 0; });
             _back = Chip("-30 s", () => Do(p => Plex.Seek(ui, p, -30)));
             _pause = IconButton("Pause", () => Do(p => PlayOrPause(ui, p)));
@@ -1061,6 +1204,9 @@ internal static class VideoWatchPage
             var progress = state == 0 || VideoRoom.Waiting(player) ? null : Plex.Progress(_ui, player);
             _ui.Text(_time, progress is var (at, length, _) ? $"{Clock(at)} / {Clock(length)}"
                 : url.Length == 0 ? "" : state == 0 ? "Stopped" : WaitingText(player) ?? "Loading…");
+            _ui.Text(_more, May ? "Controls" : NowPlaying);
+            foreach (var control in new[] { _back, _pause, _forward }) _ui.Show(control, May);
+            _ui.Show(_stop, _owns);
             _ui.Usable(_back, progress is not null);
             _ui.Usable(_forward, progress is not null);
             _ui.Usable(_pause, url.Length > 0);
@@ -1084,7 +1230,7 @@ internal static class VideoWatchPage
         private const float Side = 90, Width = PageWidth - 2 * Side, Gap = 20;
         private const float Top = 44, PictureHeight = 351, PictureGap = 56, Below = Top + PictureHeight + 56;
         private const float ChipHeight = 70, MainHeight = 90, MainWidth = 270;
-        private const float TracksWidth = 1020, NameWidth = 200, FieldHeight = 84, FieldGap = 18;
+        private const float TracksWidth = 1020, NameWidth = 240, FieldHeight = 84, FieldGap = 18;
         private const float PeopleWidth = Width - TracksWidth - 90, StateWidth = 330, RowHeight = 54;
         private const float InStep = 1; // seconds off that nobody notices across a room
         private const float AskSeconds = 2, RetryViewSeconds = 10;
@@ -1099,10 +1245,13 @@ internal static class VideoWatchPage
 
         private readonly WatchUi _ui;
         private readonly object _word, _picture, _panel, _title, _facts, _at, _length, _slider, _play, _stop, _screen;
+        private readonly object _buttons, _whose; // one or the other
         private readonly object[] _transport, _jumps;
         private readonly Frame _frame;
-        private readonly object _menuArea, _stats, _people, _peopleFacts, _sync, _rows;
-        private readonly Menu _subtitles, _sounds, _quality;
+        private readonly object _menuArea, _stats, _share, _volumeName, _volume, _people, _peopleFacts, _sync, _rows;
+        private readonly Loudness _loudness;
+        private readonly Menu _subtitles, _language, _found, _sounds, _quality;
+        private readonly object _findFacts;
         private readonly Menu[] _menus;
         private readonly UpNext _upNext;
         private float _leftHeight;
@@ -1117,7 +1266,7 @@ internal static class VideoWatchPage
         // The room, as the server last told.
         private string _roomFor = "";
         private float _askAt;
-        private bool _asking;
+        private bool _asking, _may;
 
         public Remote(WatchUi ui, object parent, object word, object picture, object chip, object toggle, object slider, object dropDown)
         {
@@ -1144,7 +1293,7 @@ internal static class VideoWatchPage
 
             object Quiet(object to, string text, Action press) => VideoWatchPage.Quiet(ui, toggle, to, text, MainHeight, press);
 
-            var buttons = ui.NewNode(_panel, "Buttons");
+            var buttons = _buttons = ui.NewNode(_panel, "Buttons");
             Across(buttons, PictureHeight - MainHeight, MainHeight);
             ui.Row(buttons, Gap);
             var again = Quiet(buttons, "Start over", () => Do(p => Plex.SeekTo(ui, p, 0)));
@@ -1154,7 +1303,10 @@ internal static class VideoWatchPage
             var on = Quiet(buttons, "+30 s", () => Do(p => Plex.Seek(ui, p, 30)));
             _stop = Quiet(buttons, "Stop", () => Do(p => Plex.SetPlayback(ui, p, 0)));
             _jumps = new[] { again, back, on };
-            _transport = new[] { seek, _at, _length, buttons };
+            _transport = new[] { seek, _at, _length };
+            _whose = Word(_panel, "Whose", WatchUi.Size.S);
+            Across(_whose, PictureHeight - MainHeight + 20, 50);
+            ui.Text(_whose, "Only this room's owners control the video.");
 
             _screen = Quiet(_panel, "Screen", () => { NextPlayer(); _next = 0; });
             ui.Place(_screen, new(1, 1), new(1, 1), new(1, 1), new(0), new(280, ChipHeight));
@@ -1162,10 +1314,19 @@ internal static class VideoWatchPage
             _menuArea = ui.NewNode(Node, "Choices");
             ui.Place(_menuArea, new(0, 1), new(0, 1), new(0, 1), new(Side, -Below), new(TracksWidth, 0));
             _stats = Quiet(_menuArea, "Stats for nerds", () => { MpvScreens.ShowStats = !MpvScreens.ShowStats; _next = 0; });
+            _share = Quiet(_menuArea, "Everyone can control", () => { LetEveryone(ui, _everyone != true); _next = 0; });
+            _volumeName = Word(_menuArea, "Volume", WatchUi.Size.S);
+            ui.Text(_volumeName, "Your volume");
+            _volume = ui.Copy(slider, _menuArea, "Your volume");
+            _loudness = new Loudness(ui, _volume);
+            ui.Show(_volume, true);
             _subtitles = new Menu(this, dropDown, "Subtitles", id => Choose("subtitles", id));
+            _language = new Menu(this, dropDown, "Find online", FindSubtitles);
+            _found = new Menu(this, dropDown, "Found", AddSubtitles);
+            _findFacts = Word(_menuArea, "Finding", WatchUi.Size.XS);
             _sounds = new Menu(this, dropDown, "Sound", id => Choose("sound", id));
             _quality = new Menu(this, dropDown, "Quality", id => Convert((int)(id ?? 0)));
-            _menus = new[] { _subtitles, _sounds, _quality };
+            _menus = new[] { _subtitles, _language, _found, _sounds, _quality };
             _upNext = new UpNext(this, toggle);
 
             _people = ui.NewNode(Node, "People");
@@ -1182,6 +1343,7 @@ internal static class VideoWatchPage
             _peopleFacts = Word(_people, "Facts", WatchUi.Size.XS);
             _rows = ui.NewNode(_people, "Rows");
 
+            Finding(null);
             ui.Show(_people, false);
             ui.Show(Node, false);
         }
@@ -1215,23 +1377,31 @@ internal static class VideoWatchPage
             var waiting = VideoRoom.Waiting(player);
             var progress = waiting || Plex.Playback(_ui, player) == 0 ? null : Plex.Progress(_ui, player);
             Slide(now, player, progress);
+            _loudness.Update();
             _frame.Update(_ui);
             if (now < _next) return;
             _next = now + 0.25f;
 
             var url = Plex.VideoUrl(_ui, player);
             var state = Plex.Playback(_ui, player);
-            if (_roomFor != url)
+            if (_roomFor != url || _may != May)
             {
+                _may = May;
                 // Another video: nothing about the last one holds.
                 (_roomFor, _askAt, _film) = (url, 0, null);
                 foreach (var menu in _menus) menu.Forget();
+                _finding = null;
+                Finding(null);
                 _upNext.Forget();
                 _ui.Show(_people, false);
             }
             Head(now, player, url);
 
             foreach (var part in _transport) _ui.Show(part, url.Length > 0);
+            _ui.Show(_buttons, url.Length > 0 && May);
+            _ui.Show(_whose, url.Length > 0 && !May);
+            _ui.Show(_stop, _owns);
+            _ui.Show(_sync, May);
             foreach (var jump in _jumps) _ui.Usable(jump, progress is not null);
             _ui.Text(_play, waiting ? "Start now" : state == 2 ? "Pause" : "Play");
             _ui.Usable(_stop, state != 0);
@@ -1241,7 +1411,10 @@ internal static class VideoWatchPage
             var stats = MpvScreens.StateOf(player) is not null;
             _ui.Show(_stats, stats);
             if (stats) _ui.Selected(_stats, MpvScreens.ShowStats);
-            Arrange(stats);
+            var share = _owns && _everyone is not null;
+            _ui.Show(_share, share);
+            if (share) _ui.Selected(_share, _everyone == true);
+            Arrange(stats, share);
             if (now >= _askAt && !_asking) AskRoom(url);
         }
 
@@ -1281,7 +1454,7 @@ internal static class VideoWatchPage
         /// <summary>Follows the video, unless the user is moving it.</summary>
         private void Slide(float now, object player, (double Position, double Duration, double FrameRate)? progress)
         {
-            _ui.SliderUsable(_slider, progress is not null);
+            _ui.SliderUsable(_slider, progress is not null && May);
             if (progress is not var (at, length, _) || length <= 0)
             {
                 _ui.SlideTo(_slider, _put = 0);
@@ -1295,7 +1468,7 @@ internal static class VideoWatchPage
                 _ui.Text(_at, Clock(value * length));
                 return;
             }
-            if (Math.Abs(value - _put) > 0.0001f)
+            if (May && Math.Abs(value - _put) > 0.0001f)
             {
                 _put = value;
                 (_aim, _aimUntil) = (value * length, now + 3); // until the room has followed
@@ -1322,13 +1495,17 @@ internal static class VideoWatchPage
                 // Not our room after all, or a server without this.
                 _askAt = Plex.Now(_ui) + (answer is null ? RetryViewSeconds : AskSeconds);
                 if (url != _roomFor || answer is not { } json) return;
+                static int Least(int options) => May ? options : int.MaxValue; // to show the menu
                 static long? Picked(JsonElement id) => id.ValueKind == JsonValueKind.Number ? id.GetInt64() : null;
                 static IEnumerable<(string, long?)> Tracks(JsonElement tracks, string none) =>
                     tracks.EnumerateArray().Select(t => (Words(t, "Title"), (long?)t.GetProperty("Id").GetInt64())).Prepend((none, null));
-                _subtitles.Set(Tracks(json.GetProperty("Subtitles"), "Off"), Picked(json.GetProperty("Subtitle")), least: 2);
-                _sounds.Set(Tracks(json.GetProperty("Sounds"), "Usual track"), Picked(json.GetProperty("Sound")), least: 3);
+                _subtitles.Set(Tracks(json.GetProperty("Subtitles"), "Off"), Picked(json.GetProperty("Subtitle")), Least(2));
+                // Servers that know "Everyone can control" can search too.
+                _language.Set(Languages.Select((l, i) => (l.Name, l.Code.Length == 0 ? null : (long?)i)), _finding,
+                    LinkOf(url).Length > 0 && _everyone is not null ? Least(2) : int.MaxValue);
+                _sounds.Set(Tracks(json.GetProperty("Sounds"), "Usual track"), Picked(json.GetProperty("Sound")), Least(3));
                 _quality.Set(json.GetProperty("Qualities").EnumerateArray().Select(q => (Words(q, "Title"), (long?)q.GetProperty("Kbps").GetInt64())),
-                    json.GetProperty("Quality").GetInt64(), least: 2);
+                    json.GetProperty("Quality").GetInt64(), Least(2));
                 People(json.GetProperty("Players"), json.GetProperty("Subtitle").ValueKind == JsonValueKind.Number);
                 // An answer from before the last change would undo it on screen.
                 if (queue == _upNext.Changes) _upNext.Set(json);
@@ -1401,6 +1578,78 @@ internal static class VideoWatchPage
             foreach (var menu in _menus) menu.KeepUntil = 0;
         }
 
+        // ── Subtitles from the internet ──
+
+        // Plex takes two letters only.
+        private static readonly (string Name, string Code)[] Languages =
+        {
+            ("Pick a language", ""), ("English", "en"), ("Arabic", "ar"), ("Bulgarian", "bg"), ("Chinese", "zh"), ("Croatian", "hr"), ("Czech", "cs"),
+            ("Danish", "da"), ("Dutch", "nl"), ("Finnish", "fi"), ("French", "fr"), ("German", "de"), ("Greek", "el"), ("Hebrew", "he"),
+            ("Hindi", "hi"), ("Hungarian", "hu"), ("Indonesian", "id"), ("Italian", "it"), ("Japanese", "ja"), ("Korean", "ko"),
+            ("Norwegian", "no"), ("Persian", "fa"), ("Polish", "pl"), ("Portuguese", "pt"), ("Romanian", "ro"), ("Russian", "ru"),
+            ("Serbian", "sr"), ("Spanish", "es"), ("Swedish", "sv"), ("Thai", "th"), ("Turkish", "tr"), ("Ukrainian", "uk"), ("Vietnamese", "vi"),
+        };
+
+        private long? _finding; // the language being looked for, by its place above
+        private string _findText = "";
+        private List<(string Text, long? Id)> _foundOnes = new();
+
+        /// <summary>What to say about it; null when there's nothing.</summary>
+        private void Finding(string? text)
+        {
+            _findText = text ?? "";
+            _ui.Show(_findFacts, _findText.Length > 0);
+            if (_findText.Length > 0) _ui.Text(_findFacts, _findText);
+            _next = 0;
+        }
+
+        private void FindSubtitles(long? language)
+        {
+            if (language is not { } picked) return;
+            var ((name, code), url) = (Languages[picked], _roomFor);
+            _finding = picked;
+            _found.Forget();
+            Finding($"Looking for {name} subtitles…");
+            Ask(_ui, "room/subtitles/search", new JsonObject { ["VideoUrl"] = url, ["Language"] = code }.ToJsonString(), answer =>
+            {
+                if (_finding == picked) _finding = null;
+                _askAt = 0;
+                if (url != _roomFor || !May || _finding is not null) return; // looking for others by now
+                _language.KeepUntil = 0;
+                if (answer is not { } json)
+                {
+                    Finding("Plex couldn't search for subtitles. Try again later.");
+                    return;
+                }
+                var found = json.GetProperty("Found").EnumerateArray()
+                    .Select(f => (Words(f, "Detail") is { Length: > 0 } detail ? $"{Words(f, "Name")} ({detail})" : Words(f, "Name"), (long?)f.GetProperty("Id").GetInt64())).ToList();
+                Finding(found.Count == 0 ? $"No {name} subtitles found." : null);
+                if (found.Count == 0) return;
+                _foundOnes = found.Prepend(($"{name}: pick one of {found.Count}", null)).ToList();
+                _found.Set(_foundOnes, null, least: 2);
+                _found.Open(true);
+            });
+        }
+
+        private void AddSubtitles(long? id)
+        {
+            if (id is not { } picked) return;
+            var url = _roomFor;
+            Finding("Plex is downloading them…");
+            Ask(_ui, "room/subtitles/add", new JsonObject { ["VideoUrl"] = url, ["Id"] = picked }.ToJsonString(), answer =>
+            {
+                Answered();
+                VideoRoom.AskSoon();
+                if (url != _roomFor) return;
+                var added = answer is { } json && json.GetProperty("Track").ValueKind == JsonValueKind.Number;
+                if (added) _found.Forget();
+                else if (_found.Shown) _found.Set(_foundOnes, null, least: 2); // to try again
+                Finding(answer is null ? "Plex couldn't get these. Try others."
+                    : added ? "Added, and on for everyone here."
+                    : "Plex is still downloading them. They'll be under Subtitles soon.");
+            });
+        }
+
         /// <summary>The same place in another quality, for everyone.</summary>
         private void Convert(int kbps)
         {
@@ -1417,15 +1666,17 @@ internal static class VideoWatchPage
                 if (next == url) return;
                 Titles[next] = Titles.GetValueOrDefault(url);
                 Plex.Replace(_ui, player, next);
-                (_verifyUrl, _verifyAt) = (next, Plex.Now(_ui) + 2);
+                (_verifyUrl, _verifyAt) = (next, Plex.Now(_ui) + VerifySeconds);
             });
         }
 
         /// <summary>The fields below each other, and an open list over what
         /// comes after its field.</summary>
-        private void Arrange(bool stats)
+        private void Arrange(bool stats, bool share)
         {
-            var (y, end) = (0f, 0f);
+            _ui.Place(_volumeName, new(0, 1), new(0, 1), new(0, 1), new(0, -18), new(NameWidth - Gap, 50));
+            _ui.Place(_volume, new(0, 1), new(0, 1), new(0, 1), new(NameWidth, -12), new(TracksWidth - NameWidth, 60));
+            var (y, end) = (FieldHeight + FieldGap, 0f);
             foreach (var menu in _menus)
             {
                 if (!menu.Shown) continue;
@@ -1437,25 +1688,25 @@ internal static class VideoWatchPage
                 }
                 end = Math.Max(end, to);
                 y += FieldHeight + FieldGap;
+                if (menu != (_found.Shown ? _found : _language) || _findText.Length == 0) continue;
+                _ui.Place(_findFacts, new(0, 1), new(0, 1), new(0, 1), new(NameWidth, -y + 8), new(TracksWidth - NameWidth, 44));
+                y += 44;
             }
-            if (y > 0) y += 16;
-            y = _upNext.Place(y);
-            if (stats)
-            {
-                _ui.Place(_stats, new(0, 1), new(0, 1), new(0, 1), new(0, -y - 30), new(330, ChipHeight));
-                y += 30 + ChipHeight;
-            }
+            y = _upNext.Place(y + 16);
+            if (share) _ui.Place(_share, new(0, 1), new(0, 1), new(0, 1), new(0, -y - 30), new(420, ChipHeight));
+            if (stats) _ui.Place(_stats, new(0, 1), new(0, 1), new(0, 1), new(share ? 420 + Gap : 0, -y - 30), new(330, ChipHeight));
+            if (share || stats) y += 30 + ChipHeight;
             _leftHeight = Math.Max(y, end);
         }
 
         /// <summary>What plays after this: the next episode or the queue, and
-        /// what others suggest for it.</summary>
+        /// what others suggest for it. Only the room's owners change it.</summary>
         private sealed class UpNext
         {
             private const float ButtonHeight = 62, EntryHeight = 104, ButtonWidth = 215;
             private const int MaxEntries = 8;
 
-            private sealed record Entry(string Title, string Facts, string Yes, Action OnYes, string? No, Action? OnNo);
+            private sealed record Entry(string Title, string Facts, string? Yes, Action OnYes, string? No, Action? OnNo);
             private sealed record Row(object Node, object Title, object Facts, object Yes, object No);
 
             private readonly Remote _of;
@@ -1506,12 +1757,13 @@ internal static class VideoWatchPage
                         first = false;
                     }
                 }
+                if (!_owns) entries = entries.Select(e => e with { Yes = null, No = null }).ToList();
                 _entries = entries;
                 _onAuto = json.GetProperty("Autoplay").GetBoolean();
                 _known = Plex.Enabled || entries.Count > 0;
                 _ui.Show(_node, _known);
                 if (!_known) return;
-                _ui.Show(_auto, LinkOf(_of._roomFor).Length > 0);
+                _ui.Show(_auto, _owns && LinkOf(_of._roomFor).Length > 0);
                 _ui.Selected(_auto, _onAuto);
 
                 for (var i = 0; i < Math.Max(_rows.Count, Math.Min(entries.Count, MaxEntries)); i++)
@@ -1522,16 +1774,18 @@ internal static class VideoWatchPage
                     if (i >= entries.Count) continue;
                     _ui.Text(row.Title, entries[i].Title);
                     _ui.Text(row.Facts, entries[i].Facts);
-                    _ui.Text(row.Yes, entries[i].Yes);
+                    _ui.Show(row.Yes, entries[i].Yes is not null);
+                    if (entries[i].Yes is { } yes) _ui.Text(row.Yes, yes);
                     _ui.Show(row.No, entries[i].No is not null);
                     if (entries[i].No is { } no) _ui.Text(row.No, no);
                     var left = entries[i].No is null ? 0 : ButtonWidth + Gap; // of the first button, from the right edge
                     _ui.Place(row.Yes, new(1, 1), new(1, 1), new(1, 1), new(-left, -16), new(ButtonWidth, ButtonHeight));
-                    _of.Across(row.Title, 4, 48, right: left + ButtonWidth + Gap);
-                    _of.Across(row.Facts, 50, 40, right: left + ButtonWidth + Gap);
+                    var right = entries[i].Yes is null ? 0 : left + ButtonWidth + Gap;
+                    _of.Across(row.Title, 4, 48, right: right);
+                    _of.Across(row.Facts, 50, 40, right: right);
                 }
                 _ui.Show(_more, entries.Count is 0 or > MaxEntries);
-                _ui.Text(_more, entries.Count == 0 ? "Nothing yet. Open a film or episode and add it to the queue." : $"And {entries.Count - MaxEntries} more.");
+                _ui.Text(_more, entries.Count == 0 ? $"Nothing yet. Open a film or episode and {(_owns ? "add it to the queue" : "suggest it")}." : $"And {entries.Count - MaxEntries} more.");
                 _of.Across(_more, ChipHeight + 12 + Math.Min(entries.Count, MaxEntries) * EntryHeight, 44);
             }
 
@@ -1682,7 +1936,7 @@ internal static class VideoWatchPage
                 _ui.Show(_field, show);
             }
 
-            private void Open(bool open)
+            public void Open(bool open)
             {
                 if (_open == open) return;
                 _open = open;

@@ -12,6 +12,10 @@
 //   • PlaybackControls (LHNJINFGOLP) holds the synchronized state
 //     (IEKHGOCCPML/EDEINENFBMK: 0 stopped, 1 paused, 2 playing) and frame
 //     (HMLNEHJKGKG), the same members the circuit chips drive.
+//   • The game drops a change of those, without a word, from anyone but the
+//     player who holds the gadget in Photon (HasAuthority). Who that is has
+//     nothing to do with whose room it is, so we take it over first, as the
+//     game does itself (CreationObject.LocalPlayerTakeAuthority). See Take.
 //
 // Requests are signed the way the game does it:
 //   • The game never puts its session on the request object: PAPLNIPKAMG
@@ -26,7 +30,7 @@
 // All game and engine members go through reflection (this project never
 // references game assemblies) and are looked up in one place, Bindings.
 //
-// This file, VideoRoom, VideoWatchPage and WatchUi are also compiled into the
+// This file, VideoRoom, VideoVolume, VideoWatchPage and WatchUi are also compiled into the
 // Quest build (DorkNet.Quest/mod), which has its own Type and MethodInfo that
 // talk to IL2CPP directly. What differs between the two is in Game and Web.
 using System;
@@ -92,6 +96,7 @@ internal static class Plex
             if (Bind() is not { } b) return;
             while (Finished.TryDequeue(out var done)) done();
             var now = Now(b);
+            Press(b, now);
             if (now < _nextStatus) return;
             // Not signed in yet: look again shortly.
             var signedIn = b.SessionToken() is not null;
@@ -122,8 +127,66 @@ internal static class Plex
             .Select(p => Bindings.As(p, b.PlayerType)).ToList();
     }
 
+    // Changes to a video player that wait for it to be ours.
+    private const float TakeSeconds = 3f;
+    private sealed class Waiting
+    {
+        public Waiting(object player, Action change, float until) => (Player, Change, Until) = (player, change, until);
+        public readonly object Player;
+        public readonly Action Change;
+        public readonly float Until;
+        public bool Ours; // since the last frame
+    }
+    private static readonly List<Waiting> Changes = new();
+
+    private static bool Holds(Bindings b, object player) =>
+        b.PhotonView.Invoke(player, null) is { } view && !b.IsNull(view) && b.IsMine.Invoke(view, null) is true;
+
+    /// <summary>Changes what a video player shows the room: at once if we hold
+    /// it, else as soon as we do. Whether this player may is for the caller to
+    /// know; the game asks nobody.</summary>
+    public static void Take(Bindings b, object player, Action change)
+    {
+        var waiting = Changes.Any(c => Game.Pointer(c.Player) == Game.Pointer(player));
+        if (!waiting && Holds(b, player))
+        {
+            change();
+            return;
+        }
+        if (!waiting && b.PhotonView.Invoke(player, null) is { } view && !b.IsNull(view) && b.PhotonPlayer.Invoke(null, null) is { } me)
+            b.TransferOwnership.Invoke(view, new[] { me });
+        Changes.Add(new Waiting(player, change, Now(b) + TakeSeconds));
+    }
+
+    private static void Press(Bindings b, float now)
+    {
+        if (Changes.Count == 0) return;
+        Changes.RemoveAll(c => b.IsNull(c.Player));
+        // One for each player and frame: a jump starts where the last one went.
+        foreach (var next in Changes.GroupBy(c => Game.Pointer(c.Player)).Select(g => g.First()).ToList())
+        {
+            if (!Holds(b, next.Player))
+            {
+                next.Ours = false;
+                if (now < next.Until) continue;
+                Changes.RemoveAll(c => Game.Pointer(c.Player) == Game.Pointer(next.Player));
+                Mod.Log.Warning("[plex] the room didn't hand over the video player");
+                VideoWatchPage.Refused(b);
+            }
+            else if (!next.Ours) next.Ours = true; // MpvScreens has to notice first, or it puts its own place back
+            else
+            {
+                Changes.Remove(next);
+                next.Change();
+            }
+        }
+    }
+
     /// <summary>0 stopped, 1 paused, 2 playing, for the whole room.</summary>
-    public static void SetPlayback(Bindings b, object player, int state)
+    public static void SetPlayback(Bindings b, object player, int state) => Take(b, player, () => PutPlayback(b, player, state));
+
+    /// <summary>The same, once the player is ours.</summary>
+    public static void PutPlayback(Bindings b, object player, int state)
     {
         if (b.Controls.Invoke(player, null) is { } controls) b.SetPlayback.Invoke(controls, new[] { Enum.ToObject(b.PlaybackType, state) });
     }
@@ -139,19 +202,21 @@ internal static class Plex
     }
 
     /// <summary>The same place in the same title, from another address.</summary>
-    public static void Replace(Bindings b, object player, string url)
+    public static void Replace(Bindings b, object player, string url) => Take(b, player, () =>
     {
         if (b.Controls.Invoke(player, null) is not { } controls) return;
         var frame = (int)b.GetFrame.Invoke(controls, null)!;
         Begin(b, player, url, frame, Progress(b, player) is var (_, _, rate) ? frame / rate : 0);
-    }
+    });
 
-    public static void Seek(Bindings b, object player, int seconds)
+    public static void Seek(Bindings b, object player, int seconds) => Take(b, player, () =>
     {
-        if (Progress(b, player) is var (at, _, _)) SeekTo(b, player, at + seconds);
-    }
+        if (Progress(b, player) is var (at, _, _)) PutPlace(b, player, at + seconds);
+    });
 
-    public static void SeekTo(Bindings b, object player, double seconds)
+    public static void SeekTo(Bindings b, object player, double seconds) => Take(b, player, () => PutPlace(b, player, seconds));
+
+    private static void PutPlace(Bindings b, object player, double seconds)
     {
         if (b.Controls.Invoke(player, null) is not { } controls || Progress(b, player) is not var (_, length, rate)) return;
         b.SetFrame.Invoke(controls, new object[] { (int)(Math.Clamp(seconds, 0, Math.Max(0, length - 2)) * rate) });
@@ -159,16 +224,17 @@ internal static class Plex
 
     /// <summary>Plays a video for the room from a place in seconds, once
     /// everyone has loaded it.</summary>
-    public static void Play(Bindings b, object player, string url, double from = 0) => Begin(b, player, url, 0, from);
+    public static void Play(Bindings b, object player, string url, double from = 0) =>
+        Take(b, player, () => Begin(b, player, url, 0, from));
 
     private static void Begin(Bindings b, object player, string url, int frame, double from)
     {
         if (b.Controls.Invoke(player, null) is not { } controls) return;
         // From there, also when another video was part-way through.
-        SetPlayback(b, player, 0);
+        PutPlayback(b, player, 0);
         b.SetFrame.Invoke(controls, new object[] { frame });
         b.SetVideoUrl.Invoke(player, new object[] { url });
-        SetPlayback(b, player, 2);
+        PutPlayback(b, player, 2);
         VideoRoom.StartTogether(b, player, url, frame, from);
     }
 
@@ -197,7 +263,7 @@ internal static class Plex
     public static void Run(Bindings b, string path, string? body, Action<JsonElement?> done) => Send<JsonElement?>(b, path, body, done,
         content => JsonDocument.Parse(content).RootElement,
         // An older server, or one without Plex, doesn't know these.
-        missing: path is "status" or "continue" or "room/suggestions" ? JsonDocument.Parse("{}").RootElement : null);
+        missing: path is "status" or "continue" or "history" or "room/suggestions" or "room/control" ? JsonDocument.Parse("{}").RootElement : null);
 
     /// <summary>The same for a picture.</summary>
     public static void Fetch(Bindings b, string path, Action<byte[]?> done) =>
@@ -262,7 +328,8 @@ internal static class Plex
 
         // Game
         public readonly Type PlayerType, PlaybackType;
-        public readonly MethodInfo GetVideoUrl, SetVideoUrl, Controls, UnityPlayer, GetPlayback, SetPlayback, GetFrame, SetFrame, PhotonView, IsMine;
+        public readonly MethodInfo GetVideoUrl, SetVideoUrl, Controls, UnityPlayer, GetPlayback, SetPlayback, GetFrame, SetFrame, PhotonView, IsMine, PhotonPlayer, TransferOwnership;
+        public readonly MethodInfo AudioSource, SetSourceVolume, AudioPlayback, GadgetVolume;
         public readonly MethodInfo LocalPlayer, HeadPosition;
         public readonly MethodInfo RequestUri, UriHost, UriScheme, UriPort, TrustedHost;
         private readonly MethodInfo _readToken, _tokenBytes, _tokenLength, _clearToken;
@@ -271,7 +338,7 @@ internal static class Plex
         public readonly MethodInfo Time;
         public readonly MethodInfo ActiveInScene, Destroy, SetName, ComponentGameObject, ComponentTransform, GameObjectTransform;
         public readonly MethodInfo GetComponent, SetActive, GetLayer, SetLayer;
-        public readonly MethodInfo LoadImage;
+        public readonly MethodInfo LoadImage, ReadSetting, WriteSetting, SaveSettings;
         public readonly MethodInfo FrameRate, FrameCount, Frame;
         public readonly ConstructorInfo NewColor, NewTexture;
         private readonly MethodInfo _objectEquals, _position;
@@ -290,6 +357,11 @@ internal static class Plex
             GetFrame = M(controls, "CCPLFLAHGLD");
             PhotonView = M(PlayerType, "get_photonView");
             IsMine = M(ReturnType(PhotonView), "get_IsMine");
+            TransferOwnership = M(ReturnType(PhotonView), "TransferOwnership", "IHJFCOPFBFM");
+            PhotonPlayer = M(T("MPNLCKJPJHL"), "HCJDNKILOHB"); // PhotonNetwork.LocalPlayer
+            AudioSource = M(PlayerType, "get_audioSource");
+            AudioPlayback = M(PlayerType, "get_AudioPlayback");
+            GadgetVolume = M(ReturnType(AudioPlayback), "MJHDNOPEHPL");
             SetPlayback = M(controls, "EDEINENFBMK", "PKOLFMHDHOO");
             SetFrame = M(controls, "HMLNEHJKGKG", "Int32");
             PlaybackType = ParameterType(SetPlayback);
@@ -312,6 +384,12 @@ internal static class Plex
             _clearToken = M(token, "Dispose");
 
             Time = M(T("UnityEngine.Time"), "get_unscaledTime");
+
+            SetSourceVolume = M(T("UnityEngine.AudioSource"), "set_volume", "Single");
+            var settings = T("UnityEngine.PlayerPrefs");
+            ReadSetting = M(settings, "GetFloat", "String", "Single");
+            WriteSetting = M(settings, "SetFloat", "String", "Single");
+            SaveSettings = M(settings, "Save");
 
             var unityObject = T("UnityEngine.Object");
             Destroy = M(unityObject, "Destroy", "Object");

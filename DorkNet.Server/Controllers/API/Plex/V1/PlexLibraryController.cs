@@ -53,6 +53,16 @@ public sealed class PlexLibraryController(PlexService plex, PlexLinks links, Ple
             items.Select(i => new Tile(i.Item.Id, PlexText.Name(i.Item), PlexText.Continue(i.Item, i.Left), i.Item.Poster is not null)).ToList()));
     }
 
+    /// <summary>GET api/plex/v1/history: everything this player watched, last
+    /// watched first, whoever picked it.</summary>
+    [HttpGet("history")]
+    public async Task<IActionResult> History(CancellationToken ct)
+    {
+        var items = await history.WatchedAsync(this.RequireCurrentPlayerId(), ct);
+        return Ok(new TilePage(Wide: false, items.Count,
+            items.Select(i => new Tile(i.Item.Id, PlexText.Name(i.Item), PlexText.History(i.Item, i.Left), i.Item.Poster is not null)).ToList()));
+    }
+
     /// <summary>GET api/plex/v1/libraries</summary>
     [HttpGet("libraries")]
     public async Task<IActionResult> Libraries(CancellationToken ct) =>

@@ -241,9 +241,12 @@ A refusal is `422 {Error, Message}` and trouble at Plex `502`; the page shows
 Admins always can. For anyone else, turn on **Plex on video players** under
 **Role and access** on the player's page (`PlayerEntity.CanUsePlex`, off by
 default). In a room they own they play titles for the room; elsewhere they can
-only suggest them to its owners. It is checked on every request, so taking it
-away works at once, but what is already playing keeps playing until its link
-expires.
+only suggest them to its owners. It also gives them their own **Continue
+watching** and **History**. Watching what's on in a room needs no permission,
+and its owners can let everyone there control it.
+
+It is checked on every request, so taking it away works at once, but what is
+already playing keeps playing until its link expires.
 
 ## Profanity filter toggle (`/settings`)
 
