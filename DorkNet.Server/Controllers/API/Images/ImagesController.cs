@@ -775,7 +775,8 @@ public class ImagesController(
         [ModelBinder(typeof(Binding.FormOrJsonModelBinder))] CheerImageRequest? body)
     {
         var pid = this.RequireCurrentPlayerId();
-        var photoId = new[] { body?.SavedImageId, body?.PhotoId, body?.ImageId }.FirstOrDefault(i => i > 0) ?? 0;
+        if (body is null) return BadRequest(new { error = "missing photoId" });
+        var photoId = new[] { body.SavedImageId, body.PhotoId, body.ImageId }.FirstOrDefault(i => i > 0);
         if (photoId <= 0) return BadRequest(new { error = "missing photoId" });
 
         var photo = await db.Photos.FirstOrDefaultAsync(p => p.Id == photoId && p.DeletedAt == null);
@@ -783,7 +784,7 @@ public class ImagesController(
 
         var existing = await db.Cheers.FirstOrDefaultAsync(c =>
             c.FromPlayerId == pid && c.TargetPhotoId == photoId);
-        if (body!.Cheer && existing is null)
+        if (body.Cheer && existing is null)
         {
             db.Cheers.Add(new CheerEntity
             {

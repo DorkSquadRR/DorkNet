@@ -83,7 +83,7 @@ public class InGameModerationController(
         await db.SaveChangesAsync();
         logger.LogInformation(
             "[mod] report filed: reporter={Reporter} target={Target} category={Cat} room={Room} instanceType={InstanceType}",
-            reporter, target, reportCategory, roomId, roomInstanceType);
+            reporter, target, reportCategory, roomId, LogText.OneLine(roomInstanceType));
         return RecNetResults.Message();
     }
 
@@ -215,7 +215,7 @@ public class InGameModerationController(
     {
         logger.LogInformation(
             "[mod] mismatched device id reported: caller={Caller} old={Old} new={New} platform={Platform}",
-            this.CurrentPlayerId(), oldDeviceId, newDeviceId, platform);
+            this.CurrentPlayerId(), LogText.OneLine(oldDeviceId), LogText.OneLine(newDeviceId), platform);
         return Ok(new { success = true, error = "" });
     }
 

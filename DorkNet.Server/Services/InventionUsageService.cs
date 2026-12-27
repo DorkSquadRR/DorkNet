@@ -47,7 +47,7 @@ public class InventionUsageService(DorkNetDbContext db)
         if (string.IsNullOrWhiteSpace(encoded)) return used;
         try
         {
-            var input = new CodedInputStream(Convert.FromBase64String(encoded));
+            using var input = new CodedInputStream(Convert.FromBase64String(encoded));
             while (input.ReadTag() is var tag and not 0)
             {
                 if (WireFormat.GetTagWireType(tag) != WireFormat.WireType.LengthDelimited)
@@ -55,7 +55,7 @@ public class InventionUsageService(DorkNetDbContext db)
                     input.SkipLastField();
                     continue;
                 }
-                var entry = input.ReadBytes().CreateCodedInput();
+                using var entry = input.ReadBytes().CreateCodedInput();
                 long id = 0;
                 var count = 0;
                 while (entry.ReadTag() is var field and not 0)

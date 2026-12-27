@@ -256,7 +256,11 @@ public sealed class VoteKickService(
             await scope.ServiceProvider.GetRequiredService<VoteKickService>()
                 .TryDecideAsync(instance, target, expired: true);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+            // The server is shutting down. The rows stay, and the first vote on this
+            // player here after they expire clears them.
+        }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "[mod] closing the vote on {Target} failed", target);

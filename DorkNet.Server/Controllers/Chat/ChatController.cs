@@ -991,7 +991,10 @@ public class ChatController(
                 return (type, data.GetString() ?? string.Empty);
             }
         }
-        catch (System.Text.Json.JsonException) { }
+        catch (System.Text.Json.JsonException)
+        {
+            // Not JSON: treated like a body without Data, below.
+        }
         return (0, string.Empty);
     }
 

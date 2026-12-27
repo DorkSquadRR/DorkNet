@@ -64,9 +64,9 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
     public async Task Every_client_request_gets_an_answer_the_client_can_read()
     {
         var requests = JsonSerializer.Deserialize<Request[]>(
-            await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "data", "client-contract-2023.json")), Web)!;
+            await File.ReadAllTextAsync(Path.Join(AppContext.BaseDirectory, "data", "client-contract-2023.json")), Web)!;
         var readers = JsonSerializer.Deserialize<Dictionary<string, string[]>>(
-            await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "data", "client-dto-keys-2023.json")))!;
+            await File.ReadAllTextAsync(Path.Join(AppContext.BaseDirectory, "data", "client-dto-keys-2023.json")))!;
         Assert.NotEmpty(requests);
 
         var storage = new InMemoryObjectStorage();
@@ -80,9 +80,11 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
 
         var log = new StringBuilder();
         var failures = new List<string>();
-        foreach (var request in requests.Where((_, i) => i % Shards == shard))
+        var served = requests
+            .Where((_, i) => i % Shards == shard)
+            .Where(r => !NotServed.Any(n => r.Path.StartsWith(n.Path, StringComparison.OrdinalIgnoreCase)));
+        foreach (var request in served)
         {
-            if (NotServed.Any(n => request.Path.StartsWith(n.Path, StringComparison.OrdinalIgnoreCase))) continue;
             foreach (var verb in request.Verbs)
             {
                 var world = await World.CreateAsync(app.Services, client, factory.ApexDomain, request.Path);

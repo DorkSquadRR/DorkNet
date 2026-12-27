@@ -37,7 +37,8 @@ public class FreeGiftsController(DorkNetDbContext db, NotificationService notifi
         [ModelBinder(typeof(FormOrJsonModelBinder))] SendMultipleRequest? req)
     {
         var sender = this.RequireCurrentPlayerId();
-        var asked = (req?.ToPlayerIds ?? []).Where(id => id > 0 && id != sender).Distinct().Take(100).ToList();
+        if (req is null) return BadRequest("missing_recipients");
+        var asked = (req.ToPlayerIds ?? []).Where(id => id > 0 && id != sender).Distinct().Take(100).ToList();
         if (asked.Count == 0) return BadRequest("missing_recipients");
 
         var since = DateTime.UtcNow.AddDays(-1);
@@ -49,7 +50,7 @@ public class FreeGiftsController(DorkNetDbContext db, NotificationService notifi
             .ToListAsync();
         if (recipients.Count == 0) return RecNetResults.Fail("You already sent them a gift today.");
 
-        var message = (req!.Message ?? string.Empty).Trim();
+        var message = (req.Message ?? string.Empty).Trim();
         if (message.Length > 256) message = message[..256];
         var gifts = new List<GiftPackageEntity>();
         foreach (var recipient in recipients)

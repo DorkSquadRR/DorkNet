@@ -1225,7 +1225,7 @@ public class RoomsController(
         var roomDetailsPayload = BuildRoomDetails(pushRoom, sceneRows, savedSceneId, newBlob);
         logger.LogInformation(
             "[rooms-save] saveData player={PlayerId} room={RoomId} scene={SavedSceneId} blob={BlobName} sceneRow={SceneRowFound} scenes={SceneCount}",
-            pid, roomId, savedSceneId, newBlob, sceneRow is not null, sceneRows.Count);
+            pid, roomId, savedSceneId, LogText.OneLine(newBlob), sceneRow is not null, sceneRows.Count);
         var activeInstanceId = current is not null && current.RoomId == roomId
             ? current.RoomInstanceId
             : 0L;
@@ -1244,7 +1244,7 @@ public class RoomsController(
                 .ToArray();
         logger.LogInformation(
             "[rooms-save] fanout room update player={PlayerId} room={RoomId} instance={InstanceId} blob={BlobName} recipients={RecipientCount}",
-            pid, roomId, activeInstanceId, newBlob, playersInInstance.Length);
+            pid, roomId, activeInstanceId, LogText.OneLine(newBlob), playersInInstance.Length);
         if (activeInstanceId != 0)
         {
             var updatedPrivateInstances = await db.PrivateInstances
@@ -1255,7 +1255,7 @@ public class RoomsController(
             {
                 logger.LogInformation(
                     "[rooms-save] updated private instance blob room={RoomId} instance={InstanceId} blob={BlobName}",
-                    roomId, activeInstanceId, newBlob);
+                    roomId, activeInstanceId, LogText.OneLine(newBlob));
             }
         }
 
