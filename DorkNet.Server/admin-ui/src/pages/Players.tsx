@@ -62,13 +62,16 @@ export function Players() {
 
   const [text, setText] = useState(query);
   const typed = useRef(query);
+  // A view or filter chosen while the text waits must not be undone by it.
+  const find = useRef((_: string) => {});
+  find.current = words => { typed.current = words; set({ query: words || null, view: view.key }); };
   // The address can change under the box too (Back, a link).
   useEffect(() => { if (query !== typed.current) { typed.current = query; setText(query); } }, [query]);
   useEffect(() => {
     if (text.trim() === typed.current) return;
-    const t = window.setTimeout(() => { typed.current = text.trim(); set({ query: text.trim() || null, view: view.key }); }, 250);
+    const t = window.setTimeout(() => find.current(text.trim()), 250);
     return () => window.clearTimeout(t);
-  }, [text]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text]);
 
   const path = new URLSearchParams({ view: view.key, sort, ascending: String(up), skip: String((page - 1) * PAGE), take: String(PAGE) });
   if (query) path.set('query', query);

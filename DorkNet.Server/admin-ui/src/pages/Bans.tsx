@@ -142,7 +142,7 @@ function AddressDialog({ onClose }: { onClose: () => void }) {
     }
   };
   return (
-    <Modal title="Ban an address" open size="sm" onClose={onClose} footer={<>
+    <Modal title="Ban an address" open size="sm" onClose={onClose} busy={busy} footer={<>
       <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button type="submit" form="ban-address" className="btn-danger" disabled={busy || !looksRight}>{busy ? 'Banning…' : 'Ban address'}</button>
     </>}>

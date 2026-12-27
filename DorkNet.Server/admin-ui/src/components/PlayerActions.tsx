@@ -423,6 +423,7 @@ function PasswordDialog({ targets, onClose, onChanged }: DialogProps) {
       title={player ? `Reset the password of ${player.name}` : 'Reset a password'}
       open
       onClose={onClose}
+      busy={busy}
       footer={<>
         <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="submit" form="reset-password" className="btn-primary" disabled={busy || !player || password.length < 8}>{busy ? 'Working…' : 'Set password'}</button>

@@ -256,7 +256,7 @@ function AddRoleDialog({ roomId, role, onClose, onAdded }: { roomId: number; rol
     }
   };
   return (
-    <Modal title={`Add a ${ROLE_LABEL[role].toLowerCase()}`} open onClose={onClose} size="sm" footer={<>
+    <Modal title={`Add a ${ROLE_LABEL[role].toLowerCase()}`} open onClose={onClose} busy={busy} size="sm" footer={<>
       <button type="button" onClick={onClose} className="btn-secondary" disabled={busy}>Cancel</button>
       <button type="button" onClick={add} className="btn-primary" disabled={busy || !player}>{busy ? 'Adding…' : 'Add'}</button>
     </>}>
@@ -300,7 +300,7 @@ function TransferDialog({ room, onClose, onDone }: { room: RoomDetail; onClose: 
     }
   };
   return (
-    <Modal title={`Give ${room.name} to someone else`} open onClose={onClose} size="sm" footer={<>
+    <Modal title={`Give ${room.name} to someone else`} open onClose={onClose} busy={busy} size="sm" footer={<>
       <button type="button" onClick={onClose} className="btn-secondary" disabled={busy}>Cancel</button>
       <button type="button" onClick={transfer} className="btn-danger" disabled={busy || !player || name !== room.name}>{busy ? 'Working…' : 'Change the owner'}</button>
     </>}>
@@ -482,7 +482,7 @@ function UploadDialog({ name, onClose, onUpload }: { name: string; onClose: () =
     catch (e) { setError((e as Error).message); setBusy(false); }
   };
   return (
-    <Modal title={`Upload a saved version for ${name}`} open size="sm" onClose={onClose} footer={<>
+    <Modal title={`Upload a saved version for ${name}`} open size="sm" onClose={onClose} busy={busy} footer={<>
       <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button type="button" className="btn-primary" onClick={upload} disabled={busy || !file}>{busy ? 'Uploading…' : 'Upload'}</button>
     </>}>
@@ -681,6 +681,7 @@ function RegisterChannelModal({ roomId, initialChannel, onClose, onSaved }: {
     <Modal
       open
       onClose={onClose}
+      busy={busy}
       title={initialChannel !== undefined ? `Name channel ${initialChannel}` : 'Add a leaderboard'}
       footer={<>
         <button onClick={onClose} className="btn-ghost" disabled={busy}>Cancel</button>

@@ -133,7 +133,7 @@ function NewCode({ onClose, onCopy }: { onClose: () => void; onCopy: (code: stri
     );
   }
   return (
-    <Modal title="New sign-up code" open size="sm" onClose={onClose} footer={<>
+    <Modal title="New sign-up code" open size="sm" onClose={onClose} busy={busy} footer={<>
       <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button type="submit" form="new-code" className="btn-primary" disabled={busy}>{busy ? 'Making…' : 'Make code'}</button>
     </>}>

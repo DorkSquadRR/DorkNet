@@ -53,6 +53,7 @@ export function AnnounceDialog({ mode, onClose, onSent }: { mode: AnnounceMode; 
       title={TITLES[mode]}
       open
       onClose={onClose}
+      busy={busy}
       footer={<>
         <span className="mr-auto text-[13px] text-ink-400">{data ? `${plural(data.playersOnline, 'player')} online now` : ''}</span>
         <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>

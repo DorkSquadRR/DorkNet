@@ -330,6 +330,7 @@ function BulkDialog({ kind, name, rows, shelves, onClose, onRun }: {
       open
       title={job.title}
       onClose={onClose}
+      busy={busy}
       footer={<>
         <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="button" className={kind === 'hide' ? 'btn-danger' : 'btn-primary'} onClick={run} disabled={busy || (kind === 'price' && amount === null)}>{busy ? 'Working…' : job.button}</button>

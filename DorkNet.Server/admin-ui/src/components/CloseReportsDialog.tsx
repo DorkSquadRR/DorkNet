@@ -33,6 +33,7 @@ export function CloseReportsDialog({ ids, about, onClose }: { ids: number[]; abo
       open
       size="sm"
       onClose={onClose}
+      busy={busy}
       footer={<>
         <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="submit" form="close-reports" className="btn-primary" disabled={busy}>{busy ? 'Closing…' : `Close ${what}`}</button>

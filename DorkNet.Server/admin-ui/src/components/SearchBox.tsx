@@ -148,7 +148,7 @@ function Results({ onClose, onAnnounce, onTheme }: { onClose: () => void; onAnno
   }, [chosen]);
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'ArrowDown') setAt(Math.min(options.length - 1, chosen + 1));
+    if (e.key === 'ArrowDown') setAt(Math.max(0, Math.min(options.length - 1, chosen + 1)));
     else if (e.key === 'ArrowUp') setAt(Math.max(0, chosen - 1));
     else if (e.key === 'Enter' && !e.nativeEvent.isComposing) { if (current) options[chosen]?.run(); else setEnterWaiting(true); }
     else return;

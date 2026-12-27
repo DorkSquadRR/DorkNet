@@ -133,6 +133,7 @@ function CloseRoom({ room, onClose }: { room: Instance; onClose: () => void }) {
       open
       size="sm"
       onClose={onClose}
+      busy={busy}
       footer={<>
         <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
         <button type="submit" form="close-room" className="btn-danger" disabled={busy}>{busy ? 'Closing…' : 'Close room'}</button>

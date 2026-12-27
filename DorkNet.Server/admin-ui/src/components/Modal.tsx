@@ -6,6 +6,9 @@ interface Props {
   title: string;
   open: boolean;
   onClose: () => void;
+  // Something is running that closing wouldn't stop: Escape, the X and a
+  // press outside wait for it, like the Cancel button.
+  busy?: boolean;
   children: React.ReactNode;
   // Wider for dense edit forms (e.g. a store item with its picture).
   size?: 'sm' | 'md' | 'lg' | 'xl';
@@ -71,8 +74,9 @@ export function useDialog(open: boolean, onClose: () => void) {
   return box;
 }
 
-export function Modal({ title, open, onClose, children, size = 'md', footer }: Props) {
-  const box = useDialog(open, onClose);
+export function Modal({ title, open, onClose, busy = false, children, size = 'md', footer }: Props) {
+  const close = () => { if (!busy) onClose(); };
+  const box = useDialog(open, close);
   const titleId = useId();
   if (!open) return null;
   const sizeClass = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-2xl', xl: 'max-w-4xl' }[size];
@@ -85,7 +89,7 @@ export function Modal({ title, open, onClose, children, size = 'md', footer }: P
   return createPortal(
     <div
       className={`workspace fixed inset-0 z-40 flex items-center justify-center bg-[rgb(25_20_50/0.55)] sm:px-4 sm:py-6 ${fullOnPhone ? '' : 'px-4 py-6'}`}
-      onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}
+      onMouseDown={e => { if (e.target === e.currentTarget) close(); }}
       onClick={e => e.stopPropagation()}
     >
       <div
@@ -100,7 +104,7 @@ export function Modal({ title, open, onClose, children, size = 'md', footer }: P
       >
         <div className="flex items-center justify-between gap-3 border-b border-ink-800 px-4 py-3 sm:px-5">
           <h2 id={titleId} className="text-base">{title}</h2>
-          <button type="button" onClick={onClose} className="-mr-1.5 rounded-md p-1.5 text-ink-400 hover:bg-ink-850 hover:text-ink-50" aria-label="Close">
+          <button type="button" onClick={close} disabled={busy} className="-mr-1.5 rounded-md p-1.5 text-ink-400 hover:bg-ink-850 hover:text-ink-50 disabled:opacity-40" aria-label="Close">
             <X className="size-[18px]" />
           </button>
         </div>

@@ -23,6 +23,7 @@ export function Confirm({ title, body, confirmLabel = 'Confirm', destructive, op
       title={title}
       open={open}
       onClose={onClose}
+      busy={busy}
       size="sm"
       footer={<>
         <button type="button" onClick={onClose} className="btn-secondary" disabled={busy} data-autofocus>Cancel</button>

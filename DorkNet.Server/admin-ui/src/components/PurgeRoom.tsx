@@ -29,7 +29,7 @@ export function PurgeRoomDialog({ room, onClose, onDeleted }: { room: { id: numb
     }
   };
   return (
-    <Modal title={`Delete ${room.name} for good`} open onClose={onClose} size="sm" footer={<>
+    <Modal title={`Delete ${room.name} for good`} open onClose={onClose} busy={busy} size="sm" footer={<>
       <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button type="submit" form="purge-room" className="btn-danger" disabled={!ready || busy}>{busy ? 'Deleting…' : 'Delete for good'}</button>
     </>}>

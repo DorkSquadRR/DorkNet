@@ -91,7 +91,7 @@ function NameDialog({ player, onClose }: ToolProps) {
     onClose();
   };
   return (
-    <Modal title={`Change the name of ${nameOf(player)}`} open size="sm" onClose={onClose} footer={<>
+    <Modal title={`Change the name of ${nameOf(player)}`} open size="sm" onClose={onClose} busy={busy} footer={<>
       <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button type="submit" form="change-name" className="btn-primary" disabled={busy || !valid || !(newDisplay || newUsername)}>{busy ? 'Saving…' : 'Save'}</button>
     </>}>
@@ -142,7 +142,7 @@ function RoleDialog({ player, onClose }: ToolProps) {
     onClose();
   };
   return (
-    <Modal title={`Change the role of ${nameOf(player)}`} open size="sm" onClose={onClose} footer={<>
+    <Modal title={`Change the role of ${nameOf(player)}`} open size="sm" onClose={onClose} busy={busy} footer={<>
       <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button type="submit" form="change-role" className="btn-primary" disabled={busy || !(admin !== savedAdmin || badgesChanged)}>{busy ? 'Saving…' : 'Save'}</button>
     </>}>
@@ -302,7 +302,7 @@ function GiftsDialog({ player, onClose }: ToolProps) {
 function AvatarDialog({ player, onClose }: ToolProps) {
   const { busy, alert, run } = useRun(player);
   return (
-    <Modal title={`Reset the avatar of ${nameOf(player)}`} open size="sm" onClose={onClose} footer={<>
+    <Modal title={`Reset the avatar of ${nameOf(player)}`} open size="sm" onClose={onClose} busy={busy} footer={<>
       <button type="button" className="btn-secondary" onClick={onClose} disabled={busy} data-autofocus>Cancel</button>
       <button type="button" className="btn-danger" disabled={busy} onClick={async () => { if (await run(() => post(`/players/${player.id}/avatar/reset`), 'Avatar reset.')) onClose(); }}>{busy ? 'Working…' : 'Reset avatar'}</button>
     </>}>
@@ -327,7 +327,7 @@ function DeleteDialog({ player, onClose, onDeleted }: ToolProps & { onDeleted: (
     if (ok) { onClose(); onDeleted(); }
   };
   return (
-    <Modal title={`Delete the account of ${nameOf(player)}`} open size="sm" onClose={onClose} footer={<>
+    <Modal title={`Delete the account of ${nameOf(player)}`} open size="sm" onClose={onClose} busy={busy} footer={<>
       <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
       <button type="submit" form="delete-account" className="btn-danger" disabled={busy || !!blocked || username.trim() !== player.username}>{busy ? 'Deleting…' : 'Delete account'}</button>
     </>}>
