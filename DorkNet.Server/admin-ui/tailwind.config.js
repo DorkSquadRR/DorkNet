@@ -24,7 +24,7 @@ export default {
         sel: v('sel'),
       },
       fontFamily: {
-        sans: ['"IBM Plex Sans"', 'ui-sans-serif', 'system-ui', '-apple-system', '"Segoe UI"', 'Roboto', 'sans-serif'],
+        sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'Arial', 'Roboto', 'sans-serif'],
         mono: ['"IBM Plex Mono"', 'SFMono-Regular', 'Menlo', 'monospace'],
       },
       boxShadow: {

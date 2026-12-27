@@ -42,7 +42,7 @@ export function CommunityBoard({ embedded }: { embedded?: boolean } = {}) {
   return (
     <div>
       {embedded ? (
-        <div className="flex justify-end mb-3">{saveBtn}</div>
+        <div className="flex justify-end mb-4 sm:-mt-14">{saveBtn}</div>
       ) : (
         <PageHeader
           title="Community board"
@@ -128,7 +128,7 @@ function FeaturedPlayer({ state, setState, players }: SectionProps & { players: 
               className="input"
             >
               <option value="">— pick a player —</option>
-              {players.map(p => <option key={p.id} value={p.id}>{p.displayName || p.username} · @{p.username} · #{p.id}</option>)}
+              {players.map(p => <option key={p.id} value={p.id}>{p.displayName || p.username}, @{p.username}, #{p.id}</option>)}
             </select>
           </Field>
           <Field label="Title override (optional)">
@@ -185,7 +185,7 @@ function FeaturedRoomGroup({ state, setState, rooms }: SectionProps & { rooms: R
                     className="input flex-1"
                   >
                     <option value="">— pick a room —</option>
-                    {rooms.map(r => <option key={r.id} value={r.id}>{r.name} · #{r.id}</option>)}
+                    {rooms.map(r => <option key={r.id} value={r.id}>{r.name}, #{r.id}</option>)}
                   </select>
                   <button
                     type="button"
@@ -447,7 +447,7 @@ function VideoRow({
   // include video extensions.
   const videoUrl = assetCdnUrl(video.blobName ? `video/${video.blobName}` : null);
 
-  // Video file picker → POST /communityboard/video/upload (timeout
+  // Video file picker to POST /communityboard/video/upload (timeout
   // generous: 100 MB at 5 MB/s is 20s of body time alone, plus S3
   // PutObject latency on cold cache). If the auto-thumbnail toggle is
   // on we extract the first frame BEFORE the upload kicks off — quick
@@ -517,7 +517,7 @@ function VideoRow({
     }
   };
 
-  // Thumbnail file picker → POST /communityboard/videothumb/upload.
+  // Thumbnail file picker to POST /communityboard/videothumb/upload.
   // Separate endpoint from videos so admins don't accidentally upload a
   // 50 MB poster image (which the watch only renders ~256px wide).
   const handleThumbFile = async (file: File) => {

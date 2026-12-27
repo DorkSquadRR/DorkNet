@@ -145,7 +145,7 @@ export function Rooms() {
       <div className="card overflow-hidden">
         <div className="flex flex-wrap items-center gap-2 border-b border-ink-800 px-3 py-2.5">
           <input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Filter by name…" className="input max-w-xs" />
-          <div className="flex gap-1">
+          <div className="flex flex-wrap gap-1">
             {(['all', 'original', 'custom', 'dorm'] as const).map(k => (
               <button
                 key={k}
@@ -749,7 +749,7 @@ function PurgeRoomModal({
         },
       );
       toast.push(
-        `Purged ${room.name} (${res.blobs} blobs · ${res.scenes} scenes)`,
+        `Purged ${room.name} (${res.blobs} blobs, ${res.scenes} scenes)`,
         'success',
       );
       onPurged();

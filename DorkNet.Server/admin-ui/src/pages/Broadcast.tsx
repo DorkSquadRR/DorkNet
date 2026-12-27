@@ -45,13 +45,13 @@ export function Broadcast() {
         blurb="Message every connected player. The message lands in their in-game notifications from the system account; the optional countdown starts the game's own maintenance timer."
       />
 
-      <form onSubmit={send} className="card !p-5 max-w-2xl">
+      <form onSubmit={send} className="max-w-2xl border-t border-ink-800 pt-5">
         <label className="label">Message</label>
         <textarea
           value={message}
           onChange={e => setMessage(e.target.value)}
           rows={5}
-          className="input mt-1.5 font-mono text-sm"
+          className="input mt-1.5 text-base"
           placeholder="Server going down for maintenance in 5 minutes — log out cleanly to avoid losing your dorm save."
         />
         <div className="mt-2 text-xs text-ink-400">
@@ -70,7 +70,7 @@ export function Broadcast() {
           {minutesValid ? 'Leave empty for no countdown; 0 cancels a running one.' : 'Enter a whole number of minutes.'}
         </div>
 
-        <div className="mt-4 flex gap-2 justify-end">
+        <div className="mt-5 flex flex-wrap gap-2 justify-end">
           <button
             type="button"
             onClick={() => { setMessage(''); setMinutes(''); }}

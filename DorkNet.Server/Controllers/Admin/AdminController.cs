@@ -2487,12 +2487,12 @@ public class AdminController(
             .ToDictionary(x => x.PlayerId, x => x.Room!);
 
         var roomIds = currentRoomsByPlayer.Values.Select(r => r.RoomId).Distinct().ToList();
-        var roomNames = roomIds.Count == 0
-            ? new Dictionary<long, string>()
+        var roomsById = roomIds.Count == 0
+            ? null
             : await db.Rooms
                 .Where(r => roomIds.Contains(r.Id))
-                .Select(r => new { r.Id, r.Name })
-                .ToDictionaryAsync(r => r.Id, r => r.Name);
+                .Select(r => new { r.Id, r.Name, r.ImageName })
+                .ToDictionaryAsync(r => r.Id);
 
         var onlinePlayers = await db.Players
             .Where(p => onlineSet.Contains(p.Id))
@@ -2517,7 +2517,7 @@ public class AdminController(
         var onlinePlayerCards = onlinePlayers.Select(p =>
         {
             currentRoomsByPlayer.TryGetValue(p.Id, out var room);
-            roomNames.TryGetValue(room?.RoomId ?? 0, out var roomName);
+            var details = roomsById?.GetValueOrDefault(room?.RoomId ?? 0);
             return new
             {
                 p.Id,
@@ -2535,7 +2535,8 @@ public class AdminController(
                 CurrentRoom = room is null ? null : new
                 {
                     room.RoomId,
-                    Name = roomName ?? room.Name,
+                    Name = details?.Name ?? room.Name,
+                    ImageName = details?.ImageName,
                     room.SubRoomId,
                     // String — int64 past JS's 2^53 safe range (see the
                     // /instances comment).

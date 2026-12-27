@@ -113,14 +113,14 @@ export function Login() {
   const ssoHref = `/api/auth/external/login?returnUrl=${encodeURIComponent(`/login?sso=1&to=${encodeURIComponent(from)}`)}`;
 
   return (
-    <div className="flex min-h-full items-center justify-center bg-bar px-4 py-12">
+    <div className="flex min-h-full items-center justify-center bg-ink-850 px-4 py-12">
       <div className="w-full max-w-sm">
         <div className="mb-6 flex items-center gap-2.5">
           <BrandMark className="size-9" />
-          <h1 className="text-lg font-semibold text-ink-50">DorkNet admin</h1>
+          <h1 className="text-ink-50">DorkNet admin</h1>
         </div>
 
-        <form onSubmit={onSubmit} className="card flex flex-col gap-4 p-5">
+        <form onSubmit={onSubmit} className="card flex flex-col gap-5 rounded-xl p-7">
           <div className="flex flex-col gap-1.5">
             <label className="label" htmlFor="username">Username</label>
             <input

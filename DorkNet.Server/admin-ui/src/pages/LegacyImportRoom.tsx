@@ -6,7 +6,7 @@ import { PageHeader } from '../components/PageHeader';
 import { useToast } from '../components/Toast';
 
 // Extracts the file's parent folder name from a webkitRelativePath
-// like "YarrHarrHeist/Lobby/abc.room" → "Lobby". Mirrors the C# helper
+// like "YarrHarrHeist/Lobby/abc.room" to "Lobby". Mirrors the C# helper
 // in AdminController.ImportRoom so the preview matches what the server
 // will actually use.
 function extractScene(relPath: string): string {
@@ -116,7 +116,7 @@ export function LegacyImportRoom() {
       const res = await api<{ uniqueRefs: number; downloaded: number; alreadyMirrored: number }>(
         `/rooms/${mirrorRoomId}/mirror-htr`, { method: 'POST', timeoutMs: 600_000 }
       );
-      setMirrorResult(`Scanned ${res.uniqueRefs} refs · ${res.downloaded} downloaded · ${res.alreadyMirrored} already mirrored.`);
+      setMirrorResult(`Scanned ${res.uniqueRefs} refs, ${res.downloaded} downloaded, ${res.alreadyMirrored} already mirrored.`);
       toast.push('Mirror complete', 'success');
     } catch (e) {
       const msg = (e as Error).message;
@@ -149,7 +149,7 @@ export function LegacyImportRoom() {
         <Field label="Owner (account that becomes the room's creator)">
           <select value={ownerId ?? ''} onChange={e => setOwnerId(e.target.value ? parseInt(e.target.value) : null)} required className="input">
             <option value="">— pick an owner —</option>
-            {(players ?? []).map(p => <option key={p.id} value={p.id}>{p.displayName || p.username} · @{p.username} · #{p.id}</option>)}
+            {(players ?? []).map(p => <option key={p.id} value={p.id}>{p.displayName || p.username}, @{p.username}, #{p.id}</option>)}
           </select>
         </Field>
 
@@ -181,7 +181,7 @@ export function LegacyImportRoom() {
         {picks.length > 0 && (
           <div className="card !p-3">
             <div className="text-xs text-ink-400 mb-2">
-              {picks.length} file{picks.length === 1 ? '' : 's'} · {distinctScenes.length} scene{distinctScenes.length === 1 ? '' : 's'} ({distinctScenes.join(', ') || 'none'})
+              {picks.length} file{picks.length === 1 ? '' : 's'}, {distinctScenes.length} scene{distinctScenes.length === 1 ? '' : 's'} ({distinctScenes.join(', ') || 'none'})
             </div>
             <table className="w-full text-xs">
               <thead className="text-ink-400">
@@ -219,7 +219,7 @@ export function LegacyImportRoom() {
           <Field label="Room">
             <select value={mirrorRoomId} onChange={e => setMirrorRoomId(e.target.value ? parseInt(e.target.value) : '')} className="input min-w-[280px]">
               <option value="">— pick a room —</option>
-              {(rooms ?? []).map(r => <option key={r.id} value={r.id}>{r.name} · #{r.id} · {r.blobCount} blobs</option>)}
+              {(rooms ?? []).map(r => <option key={r.id} value={r.id}>{r.name}, #{r.id}, {r.blobCount} blobs</option>)}
             </select>
           </Field>
           <button onClick={runMirror} disabled={mirrorBusy || !mirrorRoomId} className="btn-secondary text-xs">

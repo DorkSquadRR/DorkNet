@@ -106,7 +106,7 @@ export function LoadingTips({ embedded }: { embedded?: boolean } = {}) {
   return (
     <div>
       {embedded ? (
-        <div className="flex justify-end mb-3">{addBtn}</div>
+        <div className="flex justify-end mb-4 sm:-mt-14">{addBtn}</div>
       ) : (
         <PageHeader
           title="Loading screen tips"
@@ -190,7 +190,7 @@ function TipEditor({
 
   return (
     <div className="card !p-4 space-y-3">
-      <div className="flex gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row">
         <div
           className="shrink-0 size-24 rounded bg-ink-900 border border-ink-800 overflow-hidden flex items-center justify-center cursor-pointer hover:border-brand-500"
           onClick={() => fileInput.current?.click()}
@@ -209,7 +209,7 @@ function TipEditor({
           className="hidden"
           onChange={e => { const f = e.target.files?.[0]; if (f) handleFile(f); }}
         />
-        <div className="flex-1 space-y-2">
+        <div className="min-w-0 flex-1 space-y-2">
           <input
             value={tip.title}
             onChange={e => onChange({ ...tip, title: e.target.value })}

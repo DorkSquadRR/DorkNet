@@ -194,7 +194,7 @@ export function Charades({ embedded }: { embedded?: boolean } = {}) {
   return (
     <div>
       {embedded ? (
-        <div className="flex justify-end mb-3">{headerActions}</div>
+        <div className="flex justify-end mb-4 sm:-mt-14">{headerActions}</div>
       ) : (
         <PageHeader
           title="3D Charades words"
@@ -213,7 +213,7 @@ export function Charades({ embedded }: { embedded?: boolean } = {}) {
 
       {lists && bindings && (
         <div className="card !p-5 mb-5">
-          <div className="flex items-start justify-between gap-4">
+          <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-ink-50">Live card slots</h2>
               <p className="mt-1 text-xs text-ink-400">
@@ -415,7 +415,7 @@ function ListEditor({
         </div>
       )}
 
-      <div className="mt-4 flex items-center gap-3">
+      <div className="mt-4 flex flex-wrap items-center gap-3">
         <span className="text-xs text-ink-600 flex-1">
           Last saved {new Date(list.updatedAt).toLocaleString()}
         </span>

@@ -1,5 +1,5 @@
 // Inline SVG icons. Keeping them inline avoids a lucide-react / heroicons
-// dependency for the dozen glyphs the sidebar needs. All icons take a
+// dependency for the dozen glyphs the menu needs. All icons take a
 // className override so the parent's text color cascades via currentColor.
 
 type IconProps = { className?: string };

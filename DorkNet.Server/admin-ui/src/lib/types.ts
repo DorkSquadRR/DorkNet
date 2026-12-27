@@ -236,6 +236,7 @@ export interface Stats {
       bannedUntil: string | null;
       lastSeenAt: string;
       currentRoom: null | {
+        imageName: string | null;
         roomId: number;
         name: string;
         subRoomId: number;

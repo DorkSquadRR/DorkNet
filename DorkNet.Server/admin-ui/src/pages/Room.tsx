@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Tabs, TabPanel, useTabParam } from '../components/Tabs';
+import { useId, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { api } from '../lib/api';
 import type { Player, RoomDetail, RoomInstance, RoomRoleGrant } from '../lib/types';
@@ -19,6 +20,16 @@ import { ArrowLeft, RefreshCw, Trash } from '../components/Icons';
 
 type Tab = 'general' | 'roles' | 'subrooms' | 'instances' | 'leaderboards' | 'visitors' | 'danger';
 
+const roomTabs = [
+  { key: 'general', label: 'General' },
+  { key: 'roles', label: 'Roles & ownership' },
+  { key: 'subrooms', label: 'Sub-rooms' },
+  { key: 'instances', label: 'Live instances' },
+  { key: 'leaderboards', label: 'Leaderboards' },
+  { key: 'visitors', label: 'Recent visitors' },
+  { key: 'danger', label: 'Danger zone' },
+] as const;
+
 const ROLE_LABEL: Record<0 | 1 | 2, string> = {
   0: 'Co-owner',
   1: 'Moderator',
@@ -36,7 +47,8 @@ export function Room() {
   const navigate = useNavigate();
   const roomId = Number(id);
   const { data: room, loading, error, refresh } = useApi<RoomDetail>(`/rooms/${roomId}`);
-  const [tab, setTab] = useState<Tab>('general');
+  const [tab, setTab] = useTabParam<Tab>('general', roomTabs.map(t => t.key));
+  const idBase = useId();
 
   if (Number.isNaN(roomId) || roomId <= 0) {
     return (
@@ -66,35 +78,16 @@ export function Room() {
       {room && (
         <>
           <RoomHeaderCard room={room} />
-          <div className="flex gap-1 mt-4 mb-3 overflow-x-auto border-b border-ink-800">
-            {(['general', 'roles', 'subrooms', 'instances', 'leaderboards', 'visitors', 'danger'] as Tab[]).map(t => (
-              <button
-                key={t}
-                onClick={() => setTab(t)}
-                className={`px-3 py-2 text-sm whitespace-nowrap border-b-2 -mb-px ${
-                  tab === t
-                    ? 'border-brand-500 text-brand-100'
-                    : 'border-transparent text-ink-300 hover:text-ink-50'
-                }`}
-              >
-                {t === 'general' ? 'General' :
-                 t === 'roles' ? 'Roles & ownership' :
-                 t === 'subrooms' ? 'Sub-rooms' :
-                 t === 'instances' ? 'Live instances' :
-                 t === 'leaderboards' ? 'Leaderboards' :
-                 t === 'visitors' ? 'Recent visitors' :
-                 'Danger zone'}
-              </button>
-            ))}
-          </div>
-
-          {tab === 'general' && <GeneralTab room={room} onSaved={refresh} />}
-          {tab === 'roles' && <RolesTab room={room} onChanged={refresh} />}
-          {tab === 'subrooms' && <SubRoomsTab roomId={room.id} roomCapacity={room.maxCapacity} />}
-          {tab === 'instances' && <InstancesTab roomId={room.id} />}
-          {tab === 'leaderboards' && <LeaderboardsTab roomId={room.id} />}
-          {tab === 'visitors' && <VisitorsTab roomId={room.id} />}
-          {tab === 'danger' && <DangerTab room={room} onAfter={() => navigate('/rooms')} />}
+          <Tabs className="mt-4" tabs={roomTabs} active={tab} onChange={setTab} idBase={idBase} />
+          <TabPanel idBase={idBase} active={tab}>
+            {tab === 'general' && <GeneralTab room={room} onSaved={refresh} />}
+            {tab === 'roles' && <RolesTab room={room} onChanged={refresh} />}
+            {tab === 'subrooms' && <SubRoomsTab roomId={room.id} roomCapacity={room.maxCapacity} />}
+            {tab === 'instances' && <InstancesTab roomId={room.id} />}
+            {tab === 'leaderboards' && <LeaderboardsTab roomId={room.id} />}
+            {tab === 'visitors' && <VisitorsTab roomId={room.id} />}
+            {tab === 'danger' && <DangerTab room={room} onAfter={() => navigate('/rooms')} />}
+          </TabPanel>
         </>
       )}
     </div>
@@ -122,7 +115,7 @@ function RoomHeaderCard({ room }: { room: RoomDetail }) {
           {room.state === 1 && <span className="badge-banned">Archived</span>}
         </div>
         <div className="text-xs text-ink-400 mt-1">
-          #{room.id} · {ACCESSIBILITY[room.accessibility] ?? `Access ${room.accessibility}`} · {room.cloningAllowed ? 'Cloning allowed' : 'No cloning'}
+          #{room.id}, {ACCESSIBILITY[room.accessibility] ?? `Access ${room.accessibility}`}, {room.cloningAllowed ? 'Cloning allowed' : 'No cloning'}
         </div>
         <div className="mt-2 flex flex-wrap gap-3 text-xs">
           <StatPill label="Cheers" value={room.cheerCount} />
@@ -617,7 +610,7 @@ function SubRoomsTab({ roomId, roomCapacity }: { roomId: number; roomCapacity: n
         { method: 'POST', formData: fd, timeoutMs: 120000 },
       );
       toast.push(
-        `Uploaded ${res.dataBlobName}: ${res.summary.viewsKept}/${res.summary.viewsIn} objects kept, version ${res.summary.versionIn} → ${res.summary.versionOut}`,
+        `Uploaded ${res.dataBlobName}: ${res.summary.viewsKept}/${res.summary.viewsIn} objects kept, version ${res.summary.versionIn} to ${res.summary.versionOut}`,
         'success',
       );
       refresh();
@@ -1014,7 +1007,7 @@ function LeaderboardsTab({ roomId }: { roomId: number }) {
                   >
                     <div className="text-sm text-ink-50 truncate">{c.name}</div>
                     <div className="text-xs text-ink-400 tabular-nums">
-                      Channel #{c.channel} · {c.entryCount} {c.entryCount === 1 ? 'entry' : 'entries'} · {c.lowerIsBetter ? 'lower is better' : 'higher is better'}
+                      Channel #{c.channel}, {c.entryCount} {c.entryCount === 1 ? 'entry' : 'entries'}, {c.lowerIsBetter ? 'lower is better' : 'higher is better'}
                     </div>
                   </button>
                   <div className="flex items-center gap-3">
@@ -1067,7 +1060,7 @@ function LeaderboardsTab({ roomId }: { roomId: number }) {
               <li key={o.channel} className="flex items-center justify-between gap-2 px-4 py-2.5">
                 <div>
                   <div className="text-sm text-ink-50">Channel #{o.channel}</div>
-                  <div className="text-xs text-ink-400 tabular-nums">{o.entryCount} entries · last update {new Date(o.lastSeen).toLocaleString()}</div>
+                  <div className="text-xs text-ink-400 tabular-nums">{o.entryCount} entries, last update {new Date(o.lastSeen).toLocaleString()}</div>
                 </div>
                 <button onClick={() => setAdoptChannel(o.channel)} className="btn-secondary text-xs">Adopt for this room</button>
               </li>
@@ -1287,7 +1280,7 @@ function DangerTab({ room, onAfter }: { room: RoomDetail; onAfter: () => void })
         `/rooms/${room.id}/purge`,
         { method: 'POST', body: { Reason: 'admin', ConfirmName1: confirm1, ConfirmName2: confirm2 } },
       );
-      toast.push(`Purged ${room.name} (${res.blobs} blobs · ${res.scenes} scenes)`, 'success');
+      toast.push(`Purged ${room.name} (${res.blobs} blobs, ${res.scenes} scenes)`, 'success');
       onAfter();
     } catch (e) {
       toast.push((e as Error).message, 'error');

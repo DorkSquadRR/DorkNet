@@ -345,7 +345,7 @@ export function ImportRoom() {
       setResult(res);
       const ok = res.rooms.filter(r => r.ok).length;
       toast.push(
-        `Imported ${ok}/${res.rooms.length} rooms · ${res.inventions.filter(i => i.ok).length}/${res.inventions.length} inventions`,
+        `Imported ${ok}/${res.rooms.length} rooms, ${res.inventions.filter(i => i.ok).length}/${res.inventions.length} inventions`,
         ok === res.rooms.length ? 'success' : 'info',
       );
     } catch (e) {
@@ -370,7 +370,7 @@ export function ImportRoom() {
       <PageHeader
         title="Import room (zip)"
         blurb="Drop a RecNet-format export archive. Each Rooms/Room_*/ folder is one room; SubRooms/<Scene>/ holds the scene blob + bundled .htr assets + preview images. The original RoomDetails.json + Subroom.json drive everything — no rec.net round-trip."
-        actions={<a href="/import-room-legacy" className="btn-ghost text-xs">Use legacy importer →</a>}
+        actions={<a href="/import-room-legacy" className="btn-ghost text-xs">Use legacy importer</a>}
       />
 
       {!chromium && (
@@ -433,7 +433,7 @@ export function ImportRoom() {
           </div>
           {file && (
             <div className="text-xs text-ink-300 font-mono">
-              {file.name} · {(file.size / 1024 / 1024).toFixed(1)} MB
+              {file.name}, {(file.size / 1024 / 1024).toFixed(1)} MB
             </div>
           )}
         </div>
@@ -467,7 +467,7 @@ export function ImportRoom() {
                 <span className="font-medium">Uploading archive…</span>
                 <span className="ml-auto tabular-nums text-ink-300">
                   {(uploadProgress.loaded / 1024 / 1024).toFixed(1)} / {(uploadProgress.total / 1024 / 1024).toFixed(1)} MB
-                  {' · '}{uploadProgress.percent}%
+                  {', '}{uploadProgress.percent}%
                 </span>
               </div>
               <ProgressBar percent={uploadProgress.percent} />
@@ -697,7 +697,7 @@ export function ImportRoom() {
               <span className="label">Owner (becomes the creator of every imported room + invention)</span>
               <select value={ownerId ?? ''} onChange={e => setOwnerId(e.target.value ? parseInt(e.target.value) : null)} disabled={!chromium} className="input">
                 <option value="">— pick an owner —</option>
-                {(players ?? []).map(p => <option key={p.id} value={p.id}>{p.displayName || p.username} · @{p.username} · #{p.id}</option>)}
+                {(players ?? []).map(p => <option key={p.id} value={p.id}>{p.displayName || p.username}, @{p.username}, #{p.id}</option>)}
               </select>
             </label>
             <button onClick={upload} disabled={busy || !ownerId || !chromium} className="btn-primary text-xs">
@@ -707,7 +707,7 @@ export function ImportRoom() {
                     const selectedRoomsCount = preview.rooms.filter(r => selectedFolders.has(r.folder)).length;
                     const selectedInvCount = preview.inventions.filter(inv => selectedFolders.has(inv.folder)).length;
                     const verb = wipeFirst ? 'Wipe & import' : 'Import';
-                    return `${verb} ${selectedRoomsCount} room${selectedRoomsCount === 1 ? '' : 's'} · ${selectedInvCount} invention${selectedInvCount === 1 ? '' : 's'}`;
+                    return `${verb} ${selectedRoomsCount} room${selectedRoomsCount === 1 ? '' : 's'}, ${selectedInvCount} invention${selectedInvCount === 1 ? '' : 's'}`;
                   })()}
             </button>
           </div>
@@ -798,7 +798,7 @@ export function ImportRoom() {
                 <tbody className="divide-y divide-ink-800">
                   {result.rooms.map(r => (
                     <tr key={r.folder ?? r.name}>
-                      <td className="py-1.5 text-ink-100">{r.name}{r.roomId !== undefined && <span className="text-ink-500 text-xs"> · #{r.roomId}</span>}</td>
+                      <td className="py-1.5 text-ink-100">{r.name}{r.roomId !== undefined && <span className="text-ink-500 text-xs">, #{r.roomId}</span>}</td>
                       <td className="py-1.5">
                         {r.ok
                           ? <span className="badge-online">imported</span>
@@ -856,7 +856,7 @@ function Stat({ label, value }: { label: string; value: number | string }) {
   );
 }
 
-// "16 new · 44 already · 60 total" so admins can see at a glance
+// "16 new, 44 already, 60 total" so admins can see at a glance
 // whether HTR/PV blobs are present even after a re-import where most
 // were already in the DB from a prior run (purge-custom-rooms keeps
 // shared assets by design).
@@ -874,7 +874,7 @@ function AssetCell({ breakdown, legacy }: { breakdown?: AssetBreakdown; legacy?:
       </span>
       <span className="text-ink-500">
         ({breakdown.newlyImported} new
-        {breakdown.alreadyInDb > 0 ? ` · ${breakdown.alreadyInDb} kept` : ''})
+        {breakdown.alreadyInDb > 0 ? `, ${breakdown.alreadyInDb} kept` : ''})
       </span>
     </div>
   );

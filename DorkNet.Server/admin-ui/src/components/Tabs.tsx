@@ -1,8 +1,8 @@
 import { useRef } from 'react';
 import { useSearchParams } from 'react-router';
+import { useActiveInView } from '../lib/useActiveInView';
 
-// Shared horizontal tab strip used by the hub pages (Players / Activity /
-// Content / Settings) and the player panel. Follows the ARIA tabs
+// Shared horizontal tab strip for rooms and player panels. Follows the ARIA tabs
 // pattern: only the active tab is a Tab stop, Left/Right/Home/End move
 // between tabs (and select them), and every tab points at the one
 // <TabPanel> that shows the active tab's content. `idBase` must be
@@ -21,6 +21,7 @@ export function Tabs<T extends string>({
   className?: string;
 }) {
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const strip = useActiveInView<HTMLDivElement>(active);
 
   const onKeyDown = (e: React.KeyboardEvent, index: number) => {
     let next: number;
@@ -35,7 +36,7 @@ export function Tabs<T extends string>({
   };
 
   return (
-    <div className={`mb-4 flex overflow-x-auto border-b border-ink-800 text-[13.5px] ${className}`} role="tablist">
+    <div ref={strip} className={`mb-4 flex overflow-x-auto border-b border-ink-800 text-[13.5px] ${className}`} role="tablist">
       {tabs.map((t, i) => (
         <button
           key={t.key}
@@ -48,9 +49,9 @@ export function Tabs<T extends string>({
           tabIndex={active === t.key ? 0 : -1}
           onClick={() => onChange(t.key)}
           onKeyDown={e => onKeyDown(e, i)}
-          className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 ${
+          className={`whitespace-nowrap border-b-4 px-3 py-3 ${
             active === t.key
-              ? 'border-ink-50 font-medium text-ink-50'
+              ? 'border-brand-300 font-semibold text-brand-300'
               : 'border-transparent text-ink-400 hover:text-ink-100'
           }`}
         >

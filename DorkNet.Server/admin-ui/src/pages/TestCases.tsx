@@ -102,7 +102,8 @@ export function TestCases() {
           <select
             value={status}
             onChange={e => setStatus(e.target.value === '' ? '' : Number(e.target.value))}
-            className="input text-xs"
+            aria-label="Filter by status"
+            className="input !w-auto text-xs"
           >
             <option value="">All statuses</option>
             {Object.entries(STATUS).map(([value, s]) => (
@@ -152,7 +153,7 @@ export function TestCases() {
                     </div>
                     {row.roomName && <div className="text-xs text-ink-500 mt-0.5">{row.roomName}</div>}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {row.issueNumber !== null ? (
                       <>
                         <a

@@ -54,7 +54,7 @@ export function Players({ embedded }: { embedded?: boolean } = {}) {
 
   useEffect(() => { search(query); }, [query, search]);
 
-  // The sidebar's "Find a player" box navigates here with ?query=.
+  // The menu's "Find a player" box navigates here with ?query=.
   const urlQuery = params.get('query') ?? '';
   useEffect(() => { setQuery(urlQuery); }, [urlQuery]);
 
@@ -238,31 +238,34 @@ export function PlayerPanel({ id, online, whereabouts, onChanged, onDeleted }: {
 
   return (
     <div>
-      <h1 className="text-[22px] font-semibold tracking-tight text-ink-50">{data.displayName || data.username}</h1>
-      <div className="mt-0.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[13px] text-ink-400">
-        <span>@{data.username}</span>
+      <div className="membership">
+        <span aria-hidden="true">{Array.from(data.displayName || data.username)[0]}</span>
+        <div className="min-w-0">
+          <h1 className="break-words">{data.displayName || data.username}</h1>
+          <div className="break-words">@{data.username}</div>
+          <div className="mt-2 text-[13.5px]">
+            {banned ? (
+              <><span className="text-danger">Banned</span> <span className="text-ink-300">until {absoluteTime(data.bannedUntil)}</span></>
+            ) : isOnline ? (
+              <><span className="text-success">Online</span>{whereabouts && <span className="text-ink-300"> {whereabouts}</span>}</>
+            ) : (
+              <><span className="text-ink-400">Offline</span><span className="text-ink-300">, last seen {relativeTime(data.lastSeenAt)}</span></>
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-x-4 text-[13px] text-ink-400">
         <span>#{data.id}</span>
         <span>Level {data.level}</span>
         <span>Joined {shortDate(data.createdAt)}</span>
         {roles.length > 0 && <span className="text-ink-300">{roles.join(', ')}</span>}
       </div>
-      <div className="mt-2 text-[13.5px]">
-        {banned ? (
-          <><span className="text-danger">Banned</span> <span className="text-ink-300">until {absoluteTime(data.bannedUntil)}</span></>
-        ) : isOnline ? (
-          <><span className="text-success">Online</span>{whereabouts && <span className="text-ink-300"> {whereabouts}</span>}</>
-        ) : (
-          <><span className="text-ink-400">Offline</span><span className="text-ink-300">, last seen {relativeTime(data.lastSeenAt)}</span></>
-        )}
-      </div>
-
-      <div className="mt-3 grid grid-cols-2 gap-1.5 sm:flex sm:flex-wrap">
-        <button onClick={() => setKickOpen(true)} className="btn-secondary py-2 sm:py-1.5" disabled={!isOnline}>Kick</button>
-        <button onClick={() => setTab('mod')} className="btn-secondary py-2 text-danger sm:py-1.5">{banned ? 'Unban' : 'Ban'}</button>
+      <div className="member-actions">
         <button onClick={() => setTab('gift')} className="btn-secondary py-2 sm:py-1.5">Send gift</button>
         <button onClick={() => setTab('grants')} className="btn-secondary py-2 sm:py-1.5">Grant</button>
+        <button onClick={() => setKickOpen(true)} className="btn-secondary py-2 sm:py-1.5" disabled={!isOnline}>Kick</button>
+        <button onClick={() => setTab('mod')} className="btn-secondary py-2 text-danger sm:py-1.5">{banned ? 'Unban' : 'Ban'}</button>
       </div>
-
       <Tabs
         className="mt-5"
         tabs={[
@@ -307,7 +310,7 @@ export function PlayerPanel({ id, online, whereabouts, onChanged, onDeleted }: {
 
 function OverviewTab({ data }: { data: PlayerDetail }) {
   return (
-    <dl className="grid grid-cols-[110px_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13.5px] sm:grid-cols-[130px_minmax(0,1fr)]">
+    <dl className="member-details">
       <Field label="Display name" value={data.displayName} />
       <Field label="Username" value={`@${data.username}`} />
       <Field label="Email" value={data.email ?? <span className="text-ink-500">none</span>} />

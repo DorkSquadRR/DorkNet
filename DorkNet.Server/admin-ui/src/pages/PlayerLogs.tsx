@@ -56,14 +56,14 @@ export function PlayerLogs({ embedded }: { embedded?: boolean } = {}) {
         />
       )}
 
-      <div className="card !p-4 mb-4 grid grid-cols-1 md:grid-cols-[2fr,1fr,120px,auto,auto] gap-2 items-end">
+      <div className="border-y border-ink-800 py-4 mb-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[2fr,1fr,120px,auto,auto] gap-2 items-end">
         <label className="flex flex-col gap-1">
           <span className="label">Player</span>
           <select value={pid ?? ''} onChange={e => setPid(e.target.value ? parseInt(e.target.value) : null)} className="input">
             <option value="">— pick a player —</option>
             {(players ?? []).map(p => (
               <option key={p.id} value={p.id}>
-                {p.displayName || p.username} · @{p.username} · #{p.id}
+                {p.displayName || p.username}, @{p.username}, #{p.id}
               </option>
             ))}
           </select>

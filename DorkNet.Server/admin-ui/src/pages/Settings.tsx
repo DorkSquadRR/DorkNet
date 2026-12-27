@@ -548,7 +548,7 @@ export function Settings({ embedded }: { embedded?: boolean } = {}) {
   return (
     <div>
       {embedded ? (
-        <div className="flex justify-end mb-3">{refreshBtn}</div>
+        <div className="flex justify-end mb-4 sm:-mt-14">{refreshBtn}</div>
       ) : (
         <PageHeader
           title="Server settings"
@@ -566,7 +566,7 @@ export function Settings({ embedded }: { embedded?: boolean } = {}) {
       )}
 
       {settings && (
-        <section className="max-w-2xl">
+        <section className="max-w-5xl">
           <h2 className="mb-1 text-[15px] font-semibold text-ink-50">Server</h2>
           <div className="divide-y divide-ink-800 border-y border-ink-800">
             <SettingRow
@@ -631,7 +631,7 @@ export function Settings({ embedded }: { embedded?: boolean } = {}) {
       )}
 
       {weekly && (
-        <div id="weekly" className="card !p-5 max-w-5xl mt-8 scroll-mt-4">
+        <div id="weekly" className="border-t border-ink-800 pt-6 max-w-5xl mt-8 scroll-mt-4">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0 flex-1">
               <h2 className="text-sm font-semibold text-ink-50">Weekly challenges</h2>
@@ -670,7 +670,7 @@ export function Settings({ embedded }: { embedded?: boolean } = {}) {
           <div className="mt-5 rounded-lg border border-ink-800 bg-ink-950/30 p-4">
             <div className="mb-3 flex items-center justify-between gap-3">
               <h3 className="text-sm font-semibold text-ink-50">Weekly reward</h3>
-              <span className="badge-admin">{weekly.reward.xp} XP · {weekly.reward.tokens} tokens</span>
+              <span className="badge-admin">{weekly.reward.xp} XP, {weekly.reward.tokens} tokens</span>
             </div>
             <div className="grid gap-3 md:grid-cols-3">
               <label className="block">
@@ -912,12 +912,12 @@ function DiscoveredGameConfigsPanel({
   };
 
   return (
-    <div id="game-config" className="card !p-5 max-w-5xl mt-8 scroll-mt-4">
+    <div id="game-config" className="border-t border-ink-800 pt-6 max-w-5xl mt-8 scroll-mt-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
-          <h2 className="text-sm font-semibold text-ink-50">GameConfig</h2>
+          <h2 className="text-sm font-semibold text-ink-50">Game config</h2>
           <p className="mt-1 text-xs text-ink-400">
-            Typed keys confirmed in the 2020.12 client decomp.
+            These values apply to the game client.
           </p>
           <p className="mt-2 text-xs text-ink-500">
             Last changed {new Date(settings.updatedAt).toLocaleString()}.
@@ -1077,7 +1077,7 @@ function CircuitsV2LimitsPanel({
   };
 
   return (
-    <div id="circuits" className="card !p-5 max-w-5xl mt-8 scroll-mt-4">
+    <div id="circuits" className="border-t border-ink-800 pt-6 max-w-5xl mt-8 scroll-mt-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-ink-50">CircuitsV2 limits</h2>

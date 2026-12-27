@@ -8,9 +8,10 @@ import { BrandMark } from './BrandMark';
 import { CLIENT_BUILD } from '../lib/build';
 import { useTheme } from '../lib/theme';
 import { useOpenReports } from '../lib/useOpenReports';
+import { useActiveInView } from '../lib/useActiveInView';
 
 // Hub pages keep their sub-views behind `?tab=` (see useTabParam) and the
-// settings page behind `#anchors`; the sidebar lists them under the active
+// settings page behind `#anchors`; the menu lists them under the active
 // section so the page itself doesn't need a second menu on desktop.
 interface Sub { label: string; tab?: string; hash?: string; to: string }
 interface Item {
@@ -80,11 +81,7 @@ function subActive(item: Item, sub: Sub, path: string, tab: string | null, hash:
   return sub.hash ? sub.hash === hash : !anchored;
 }
 
-// Two-mode rendering:
-//   * Desktop (md+): always-visible rail to the left of <main>.
-//   * Mobile: a drawer opened from the top bar's menu button. Picking a
-//     destination closes it (onNavigate); Escape and the scrim close it too.
-export function Sidebar({ open, onClose, onNavigate, onLogout, name }: {
+export function Navigation({ open, onClose, onNavigate, onLogout, name }: {
   open: boolean;
   onClose: () => void;
   onNavigate: () => void;
@@ -118,9 +115,9 @@ export function Sidebar({ open, onClose, onNavigate, onLogout, name }: {
     document.addEventListener('keydown', onKey);
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    // Widening past the md breakpoint swaps the drawer for the desktop rail;
+    // Widening past the menu breakpoint replaces the drawer with the desktop menu;
     // close the drawer so its focus trap and scroll lock go with it.
-    const desktop = window.matchMedia('(min-width: 768px)');
+    const desktop = window.matchMedia('(min-width: 1200px)');
     const onDesktop = () => { if (desktop.matches) onClose(); };
     desktop.addEventListener('change', onDesktop);
     return () => {
@@ -152,7 +149,7 @@ export function Sidebar({ open, onClose, onNavigate, onLogout, name }: {
     <>
       {/* Mobile drawer + scrim */}
       <div
-        className={`md:hidden fixed inset-0 z-40 bg-black/50 transition-opacity ${open ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
+        className={`min-[1200px]:hidden fixed inset-0 z-40 bg-black/50 transition-opacity ${open ? 'opacity-100' : 'pointer-events-none opacity-0'}`}
         onClick={onClose}
         aria-hidden="true"
       />
@@ -163,19 +160,19 @@ export function Sidebar({ open, onClose, onNavigate, onLogout, name }: {
         aria-label="Navigation"
         aria-hidden={!open}
         inert={!open}
-        className={`md:hidden fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col border-r border-ink-800 bg-bar shadow-float transition-transform duration-200 ${open ? 'translate-x-0' : '-translate-x-full'}`}
+        className={`min-[1200px]:hidden fixed inset-y-0 left-0 z-50 flex w-72 max-w-[85vw] flex-col border-r border-ink-800 bg-bar transition-transform duration-200 ${open ? 'translate-x-0 shadow-float' : '-translate-x-full'}`}
       >
-        <SidebarBody {...props} onClose={onClose} mobile />
+        <NavigationBody {...props} onClose={onClose} mobile />
       </div>
-      {/* Desktop rail */}
-      <aside className="hidden md:flex w-56 shrink-0 flex-col border-r border-ink-800 bg-bar" aria-label="Navigation">
-        <SidebarBody {...props} searchRef={searchRef} />
-      </aside>
+      {/* Main menu and shared section links */}
+      <header className="shrink-0 border-b border-ink-800 bg-bar" aria-label="Navigation">
+        <NavigationBody {...props} searchRef={searchRef} />
+      </header>
     </>
   );
 }
 
-function SidebarBody({ onNavigate, onLogout, onClose, name, reports, mobile, searchRef }: {
+function NavigationBody({ onNavigate, onLogout, onClose, name, reports, mobile, searchRef }: {
   onNavigate: () => void;
   onLogout: () => void;
   onClose?: () => void;
@@ -188,7 +185,7 @@ function SidebarBody({ onNavigate, onLogout, onClose, name, reports, mobile, sea
   const navigate = useNavigate();
   const [theme, toggleTheme] = useTheme();
   const [query, setQuery] = useState('');
-  const tab = new URLSearchParams(location.search).get('tab');
+  const rawTab = new URLSearchParams(location.search).get('tab');
 
   const search = (e: React.FormEvent) => {
     e.preventDefault();
@@ -198,6 +195,10 @@ function SidebarBody({ onNavigate, onLogout, onClose, name, reports, mobile, sea
     onNavigate();
   };
 
+  const items = [...primary, ...secondary];
+  const current = items.find(item => item.match(location.pathname));
+  const tab = current?.subs?.some(sub => sub.tab === rawTab) ? rawTab : null;
+  const subStrip = useActiveInView<HTMLElement>(location.pathname + location.search + location.hash);
   const renderItem = (item: Item) => {
     const active = item.match(location.pathname);
     return (
@@ -206,7 +207,7 @@ function SidebarBody({ onNavigate, onLogout, onClose, name, reports, mobile, sea
           to={item.to}
           onClick={onNavigate}
           aria-current={active ? 'page' : undefined}
-          className={`flex items-center gap-2.5 rounded-[5px] px-2 text-[13.5px] ${mobile ? 'h-10 text-[15px]' : 'h-8'} ${
+          className={`flex items-center gap-2.5 rounded-[5px] px-2 h-10 text-[15px] ${
             active ? 'bg-ink-800 font-medium text-ink-50' : 'text-ink-100 hover:bg-ink-850'
           }`}
         >
@@ -216,82 +217,83 @@ function SidebarBody({ onNavigate, onLogout, onClose, name, reports, mobile, sea
             <span className="text-xs font-medium text-warn tabular-nums" title={`${reports} open report${reports === 1 ? '' : 's'}`}>{reports}</span>
           )}
         </Link>
-        {active && item.subs && (
-          <div className="mb-1 mt-0.5 flex flex-col">
-            {item.subs.map(sub => {
-              const on = subActive(item, sub, location.pathname, tab, location.hash);
-              return (
-                <Link
-                  key={sub.to}
-                  to={sub.to}
-                  onClick={onNavigate}
-                  aria-current={on ? 'page' : undefined}
-                  className={`flex items-center rounded-[5px] pl-[34px] pr-2 text-[13px] ${mobile ? 'h-9 text-[14px]' : 'h-7'} ${
-                    on ? 'text-ink-50' : 'text-ink-400 hover:bg-ink-850 hover:text-ink-100'
-                  }`}
-                >
-                  <span className="flex-1">{sub.label}</span>
-                  {sub.tab === 'reports' && !!reports && <span className="text-xs font-medium text-warn tabular-nums">{reports}</span>}
-                </Link>
-              );
-            })}
-          </div>
-        )}
       </div>
     );
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col px-2.5 pb-2.5 pt-3">
-      <div className="flex items-center gap-2 px-2 pb-3">
-        <BrandMark className="size-6" />
-        <span className="font-semibold text-ink-50">DorkNet</span>
-        <span className="ml-auto text-xs text-ink-400 tabular-nums" title="Rec Room client build">{CLIENT_BUILD}</span>
-        {mobile && (
-          <button onClick={onClose} className="-mr-1 ml-1 rounded-[5px] p-1 text-ink-400 hover:bg-ink-850 hover:text-ink-100" aria-label="Close menu">
-            <X />
-          </button>
+    <>
+      <div className={mobile ? 'flex h-full min-h-0 flex-col px-2.5 pb-2.5 pt-3' : 'top-menu'}>
+        <div className={mobile ? 'flex items-center gap-2 px-2 pb-3' : 'wordmark'}>
+          <BrandMark className="size-6" />
+          <span className="font-semibold text-ink-50">DorkNet</span>
+          <span className="ml-auto text-xs text-ink-400 tabular-nums" title="Rec Room client build">{CLIENT_BUILD}</span>
+          {mobile && (
+            <button onClick={onClose} className="-mr-1 ml-1 rounded-[5px] p-1 text-ink-400 hover:bg-ink-850 hover:text-ink-100" aria-label="Close menu">
+              <X />
+            </button>
+          )}
+        </div>
+
+        <form onSubmit={search} className={mobile ? 'relative mb-3' : 'relative ml-auto w-44'} role="search">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-400" />
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="Find a player"
+            aria-label="Find a player"
+            className={`input pl-8 pr-7 ${mobile ? 'py-2 text-[15px]' : ''}`}
+          />
+          {!mobile && <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 font-sans text-xs text-ink-500">/</kbd>}
+        </form>
+
+        {mobile ? (
+          <nav className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto">
+            {items.map(renderItem)}
+          </nav>
+        ) : (
+          <nav className="menu-links" aria-label="Main">
+            {items.map(item => (
+              <Link key={item.to} to={item.to} aria-current={current === item ? 'page' : undefined}>
+                {item.label}
+                {item.reports && !!reports && <span className="report-count">{reports}</span>}
+              </Link>
+            ))}
+          </nav>
         )}
+
+        <div className={mobile ? 'mt-2 flex items-center gap-1 border-t border-ink-800 pt-2' : 'flex items-center gap-1 max-w-40 text-sm'}>
+          <span className="min-w-0 flex-1 truncate text-ink-200">{name}</span>
+          <button
+            onClick={toggleTheme}
+            className="rounded-[5px] p-1.5 text-ink-400 hover:bg-ink-850 hover:text-ink-100"
+            aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
+          >
+            {theme === 'dark' ? <Sun /> : <Moon />}
+          </button>
+          <button
+            onClick={onLogout}
+            className="rounded-[5px] p-1.5 text-ink-400 hover:bg-ink-850 hover:text-ink-100"
+            aria-label="Sign out"
+            title="Sign out"
+          >
+            <LogOut />
+          </button>
+        </div>
       </div>
-
-      <form onSubmit={search} className="relative mb-3" role="search">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-400" />
-        <input
-          ref={searchRef}
-          value={query}
-          onChange={e => setQuery(e.target.value)}
-          placeholder="Find a player"
-          aria-label="Find a player"
-          className={`input pl-8 pr-7 ${mobile ? 'py-2 text-[15px]' : ''}`}
-        />
-        {!mobile && <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 font-sans text-xs text-ink-500">/</kbd>}
-      </form>
-
-      <nav className="flex min-h-0 flex-1 flex-col gap-px overflow-y-auto">
-        {primary.map(renderItem)}
-        <div className="mx-2 my-2 h-px bg-ink-800" />
-        {secondary.map(renderItem)}
-      </nav>
-
-      <div className="mt-2 flex items-center gap-0.5 border-t border-ink-800 pl-2 pt-2 text-[13px]">
-        <span className="min-w-0 flex-1 truncate text-ink-200">{name}</span>
-        <button
-          onClick={toggleTheme}
-          className="rounded-[5px] p-1.5 text-ink-400 hover:bg-ink-850 hover:text-ink-100"
-          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-          title={theme === 'dark' ? 'Light theme' : 'Dark theme'}
-        >
-          {theme === 'dark' ? <Sun /> : <Moon />}
-        </button>
-        <button
-          onClick={onLogout}
-          className="rounded-[5px] p-1.5 text-ink-400 hover:bg-ink-850 hover:text-ink-100"
-          aria-label="Sign out"
-          title="Sign out"
-        >
-          <LogOut />
-        </button>
-      </div>
-    </div>
+      {!mobile && current?.subs && (
+        <nav ref={subStrip} className="menu-links sub-menu" aria-label={current.label}>
+          {current.subs.map(sub => (
+            <Link key={sub.to} to={sub.to}
+              aria-current={subActive(current, sub, location.pathname, tab, location.hash) ? 'page' : undefined}>
+              {sub.label}
+              {sub.tab === 'reports' && !!reports && <span className="report-count">{reports}</span>}
+            </Link>
+          ))}
+        </nav>
+      )}
+    </>
   );
 }

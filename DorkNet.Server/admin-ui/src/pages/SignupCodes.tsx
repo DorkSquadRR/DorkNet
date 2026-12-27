@@ -94,7 +94,7 @@ export function SignupCodes({ embedded }: { embedded?: boolean } = {}) {
   return (
     <div>
       {embedded ? (
-        <div className="flex justify-end mb-3">{refreshBtn}</div>
+        <div className="flex justify-end mb-4 sm:-mt-14">{refreshBtn}</div>
       ) : (
         <PageHeader
           title="Signup codes"

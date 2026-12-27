@@ -26,7 +26,7 @@ export function Audit({ embedded }: { embedded?: boolean } = {}) {
   return (
     <div>
       {embedded ? (
-        <div className="flex justify-end gap-2 mb-3">{controls}</div>
+        <div className="flex justify-end gap-2 mb-4 sm:-mt-14">{controls}</div>
       ) : (
         <PageHeader
           title="Audit log"
@@ -62,7 +62,7 @@ export function Audit({ embedded }: { embedded?: boolean } = {}) {
                   </td>
                   <td className="px-4 py-2 text-ink-200">
                     <span className="text-ink-400">{e.targetType}</span>
-                    {e.targetId > 0 && <> · #{e.targetId}</>}
+                    {e.targetId > 0 && <>, #{e.targetId}</>}
                   </td>
                   <td className="px-4 py-2 text-ink-300 text-xs" title={e.reason}>{clip(e.reason, 100)}</td>
                 </tr>

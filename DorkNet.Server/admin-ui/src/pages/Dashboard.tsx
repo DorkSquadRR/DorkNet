@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { get } from '../lib/api';
-import type { Stats } from '../lib/types';
+import { imageCdnUrl, type Stats } from '../lib/types';
 import { absoluteTime, relativeTime } from '../lib/format';
 import { ArrowLeft, RefreshCw } from '../components/Icons';
 import { PlayerPanel } from './Players';
@@ -84,12 +84,12 @@ export function Dashboard() {
   const selectedOnline = online.find(p => p.id === selected);
 
   return (
-    <div className="grid h-full grid-rows-[minmax(0,1fr)] md:grid-cols-[340px_minmax(0,1fr)] lg:grid-cols-[360px_minmax(0,1fr)]">
+    <div className="grid h-full grid-rows-[minmax(0,1fr)] md:grid-cols-[48%_52%] lg:grid-cols-[54%_46%] xl:grid-cols-[56%_44%]">
       {/* Player list */}
-      <section className={`min-h-0 flex-col overflow-y-auto border-ink-800 md:flex md:border-r ${selected ? 'hidden' : 'flex'}`} aria-label="Online players">
-        <div className="border-b border-ink-800 px-4 pb-3 pt-4">
+      <section className={`min-h-0 flex-col overflow-y-auto px-4 pt-5 lg:px-8 lg:pt-6 md:flex ${selected ? 'hidden' : 'flex'}`} aria-label="Online players">
+        <div className="pb-4">
           <div className="flex items-baseline gap-2">
-            <h1 className="text-[15px] font-semibold text-ink-50">{stats ? `${stats.players.onlineNow} online` : 'Online'}</h1>
+            <h1 className="text-ink-50">{stats ? `${stats.players.onlineNow} online` : 'Online'}</h1>
             {stats && <span className="text-[13px] text-ink-400">in {inRooms} {inRooms === 1 ? 'room' : 'rooms'}</span>}
             <button
               onClick={load}
@@ -105,19 +105,19 @@ export function Dashboard() {
             <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[13px] text-ink-400">
               <span>{stats.players.total.toLocaleString()} accounts</span>
               <span>{stats.players.newToday} new today</span>
-              {stats.moderation.openReports > 0 && (
-                <Link to="/players?tab=reports" className="text-warn hover:underline">
-                  {stats.moderation.openReports} open {stats.moderation.openReports === 1 ? 'report' : 'reports'}
-                </Link>
-              )}
-              {stats.players.bannedNow > 0 && (
-                <Link to="/players?tab=bans" className="hover:text-ink-100 hover:underline">{stats.players.bannedNow} banned</Link>
-              )}
+              <Link to="/players?tab=reports" className="font-semibold text-brand-300 hover:underline">
+                {stats.moderation.openReports} open {stats.moderation.openReports === 1 ? 'report' : 'reports'}
+              </Link>
+              <Link to="/players?tab=bans" className="hover:text-ink-100 hover:underline">{stats.players.bannedNow} banned</Link>
             </div>
           )}
         </div>
 
-        {err && <div className="mx-4 mt-3 rounded-md border border-danger/40 px-3 py-2 text-[13px] text-danger">{err}</div>}
+        {err && (
+          <div role="status" className="mb-4 rounded-md border border-danger/40 px-3 py-2 text-[13px] text-danger">
+            {stats ? `Couldn't refresh the list: ${err.trim()}. Showing players from ${new Date(stats.serverTime).toLocaleTimeString()}.` : `Couldn't load the list: ${err}`}
+          </div>
+        )}
         {!stats && !err && <div className="px-4 py-8 text-[13px] text-ink-400">Loading…</div>}
         {stats && online.length === 0 && (
           <div className="px-4 py-8 text-[13px] text-ink-400">Nobody is online right now.</div>
@@ -125,23 +125,8 @@ export function Dashboard() {
 
         <div className="pb-4">
           {groups.map(g => (
-            <div key={g.key}>
-              <div className="flex items-baseline gap-2 px-4 pb-1 pt-3 text-xs text-ink-400">
-                {g.room ? (
-                  <>
-                    <Link to={`/rooms/${g.room.roomId}`} className="truncate text-[13px] font-semibold text-ink-50 hover:underline">{g.room.name}</Link>
-                    <span className="shrink-0">{[g.room.photonRegionId, g.room.isPrivate && 'private'].filter(Boolean).join(', ')}</span>
-                    <span className={`ml-auto shrink-0 tabular-nums ${g.room.maxCapacity > 0 && g.players.length >= g.room.maxCapacity ? 'text-warn' : ''}`}>
-                      {g.players.length}{g.room.maxCapacity > 0 ? `/${g.room.maxCapacity}` : ''}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <span className="text-[13px] font-semibold text-ink-50">Not in a room</span>
-                    <span className="ml-auto tabular-nums">{g.players.length}</span>
-                  </>
-                )}
-              </div>
+            <div key={g.key} className="mb-4">
+              <RoomBanner group={g} compact={inRooms >= 8} />
               {g.players.map(p => {
                 const on = p.id === selected;
                 return (
@@ -150,17 +135,17 @@ export function Dashboard() {
                     type="button"
                     onClick={() => select(p.id)}
                     aria-current={on ? 'true' : undefined}
-                    className={`flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-[14px] md:py-1.5 md:text-[13.5px] ${
-                      on ? 'bg-sel shadow-[inset_2px_0_0_rgb(var(--brand-500))]' : 'hover:bg-ink-850'
+                    className={`flex w-full items-center gap-2 rounded-lg px-3 min-h-12 text-left text-[15px] font-semibold md:min-h-11 ${
+                      on ? 'bg-sel text-brand-300 shadow-[inset_4px_0_0_rgb(var(--brand-500))]' : 'hover:bg-ink-850'
                     }`}
                   >
-                    <span className="min-w-0 flex-1 truncate text-ink-50">
+                    <span className="min-w-0 flex-1 truncate">
                       {p.displayName || p.username}
                       {p.isAdmin && <span className="ml-2 text-xs text-brand-300">admin</span>}
                       {p.isJunior && <span className="ml-2 text-xs text-warn">junior</span>}
                     </span>
-                    <span className="text-xs tabular-nums text-ink-400" title="Level">{p.level}</span>
-                    <span className="w-16 text-right text-xs text-ink-400" title={absoluteTime(p.lastSeenAt)}>{shortAgo(p.lastSeenAt)}</span>
+                    <span className="text-[13px] font-normal tabular-nums text-ink-400" title="Level">Level {p.level}</span>
+                    <span className="w-16 text-right font-normal text-[13px] text-ink-400" title={absoluteTime(p.lastSeenAt)}>{shortAgo(p.lastSeenAt)}</span>
                   </button>
                 );
               })}
@@ -170,9 +155,9 @@ export function Dashboard() {
       </section>
 
       {/* Selected player */}
-      <section className={`min-h-0 overflow-y-auto md:block ${selected ? 'block' : 'hidden'}`} aria-label="Player">
+      <section className={`min-h-0 overflow-y-auto bg-ink-850 md:block ${selected ? 'block' : 'hidden'}`} aria-label="Player">
         {selected ? (
-          <div className="mx-auto max-w-3xl px-4 py-4 sm:px-7 sm:py-6">
+          <div className="mx-auto max-w-3xl px-4 py-4 lg:px-8 lg:py-7">
             <button onClick={back} className="mb-3 inline-flex items-center gap-1.5 text-[14px] text-brand-300 md:hidden">
               <ArrowLeft /> Live
             </button>
@@ -222,4 +207,27 @@ function shortAgo(iso: string | null | undefined): string {
   const r = relativeTime(iso);
   if (r === 'just now') return 'now';
   return r.replace(/ ago$/, '').replace(/ (sec|min|hr|day|wk|mo|yr)$/, (_, u: string) => ({ sec: 's', min: 'm', hr: 'h', day: 'd', wk: 'w', mo: 'mo', yr: 'y' } as Record<string, string>)[u]);
+}
+
+// The illustration and colour follow the room id, not its place in the list,
+// so a room keeps its look when the busiest-first order changes.
+function RoomBanner({ group, compact }: {
+  group: RoomGroup;
+  compact: boolean;
+}) {
+  const { room, players } = group;
+  const url = imageCdnUrl(room?.imageName);
+  const [failed, setFailed] = useState<string | null>(null);
+  return (
+    <div className={`room-banner ${room ? `scene-${room.roomId % 3}` : 'scene-none'} ${compact ? 'compact' : ''}`}>
+      {url && url !== failed && (
+        <img src={url} alt="" loading="lazy" onError={() => setFailed(url)} />
+      )}
+      {room ? (
+        <Link to={`/rooms/${room.roomId}`} className="truncate hover:underline" title={room.name}>{room.name}</Link>
+      ) : <span>Not in a room</span>}
+      {room && <small>{[room.photonRegionId, room.isPrivate && 'private'].filter(Boolean).join(', ')}</small>}
+      <b>{players.length}{room && room.maxCapacity > 0 ? ` / ${room.maxCapacity}` : ''}</b>
+    </div>
+  );
 }

@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { Tabs, TabPanel } from '../components/Tabs';
+import { useId, useState } from 'react';
 import { api } from '../lib/api';
 import type { IpBan, Player } from '../lib/types';
 import { useApi } from '../lib/useApi';
@@ -9,6 +10,7 @@ import { absoluteTime, relativeTime } from '../lib/format';
 import { RefreshCw, Trash } from '../components/Icons';
 
 export function Bans({ embedded }: { embedded?: boolean } = {}) {
+  const idBase = useId();
   const [tab, setTab] = useState<'players' | 'ip'>('players');
   return (
     <div>
@@ -18,19 +20,15 @@ export function Bans({ embedded }: { embedded?: boolean } = {}) {
           blurb="Player bans and IP-level bans, all in one place."
         />
       )}
-      <div className="flex border-b border-ink-800 text-sm mb-4">
-        {(['players', 'ip'] as const).map(t => (
-          <button
-            key={t}
-            onClick={() => setTab(t)}
-            className={`px-4 py-2 -mb-px border-b-2 ${tab === t ? 'border-brand-500 text-ink-50' : 'border-transparent text-ink-300 hover:text-ink-100'}`}
-          >
-            {t === 'players' ? 'Player bans' : 'IP bans'}
-          </button>
-        ))}
-      </div>
-      {tab === 'players' && <PlayerBans />}
-      {tab === 'ip' && <IpBans />}
+      <Tabs
+        idBase={idBase}
+        active={tab}
+        onChange={setTab}
+        tabs={[{ key: 'players', label: 'Player bans' }, { key: 'ip', label: 'IP bans' }]}
+      />
+      <TabPanel idBase={idBase} active={tab}>
+        {tab === 'players' ? <PlayerBans /> : <IpBans />}
+      </TabPanel>
     </div>
   );
 }
@@ -79,7 +77,7 @@ function PlayerBans() {
               <tr key={p.id} className="table-row-hover">
                 <td className="px-4 py-2.5">
                   <div className="font-medium text-ink-50">{p.displayName || p.username}</div>
-                  <div className="text-xs text-ink-400">@{p.username} · #{p.id}</div>
+                  <div className="text-xs text-ink-400">@{p.username}, #{p.id}</div>
                 </td>
                 <td className="px-4 py-2.5 text-ink-200 text-xs" title={absoluteTime(p.bannedUntil)}>
                   {relativeTime(p.bannedUntil)} <span className="text-ink-500">({absoluteTime(p.bannedUntil)})</span>
@@ -149,7 +147,7 @@ function IpBans() {
 
       <div className="card overflow-hidden">
         <div className="flex items-center justify-between border-b border-ink-800 px-4 py-2.5">
-          <div className="text-xs text-ink-400">{data ? `${data.length} total · ${data.filter(active).length} active` : ''}</div>
+          <div className="text-xs text-ink-400">{data ? `${data.length} total, ${data.filter(active).length} active` : ''}</div>
           <button onClick={refresh} className="btn-ghost text-xs" disabled={loading}>
             <RefreshCw className={loading ? 'animate-spin' : ''} /> Refresh
           </button>

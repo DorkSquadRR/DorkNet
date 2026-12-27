@@ -59,38 +59,45 @@ that outer check.
 
 ## Navigation
 
-The sidebar lists the sections below. The section you're in expands to
-show its sub-pages (the `?tab=` views and the settings anchors), so hub
-pages don't repeat that menu on desktop. On phones the sidebar is a
-drawer behind the menu button and the hub pages show their tabs inline.
-The "Find a player" box at the top of the sidebar (shortcut: `/`) opens
-the player directory filtered by name.
+The top menu opens each section. A second row links to its sub-pages
+and settings anchors. Below 1200 pixels, the main menu moves into a drawer.
+Section links remain below the header. The player search opens the directory filtered
+by name. Press `/` to focus the desktop search outside a field or dialog.
+Players and Reports show the number of open reports when there are any;
+Live always shows it.
 
 | Section | Routes | Workflows |
 |---|---|---|
 | Live | `/`, `/?player=<id>` | Online players grouped by the room instance they're in, with the selected player's account, kick/ban/gift and full moderation tools beside the list. On a phone the list and the player are two screens. |
-| Players | `/players`, `?tab=bans`, `?tab=reports`, `?query=<name>` | Player directory, bans, reports, per-player ban/grant/gift/password/avatar/account actions |
-| Rooms | `/rooms`, `/rooms/:id`, `/import-room` | Room list/detail, room import, instances, leaderboards |
+| Players | `/players`, `?tab=bans`, `?tab=reports`, `?query=<name>`, `?focus=<id>` | Player directory, bans, reports, per-player ban/grant/gift/password/avatar/account actions |
+| Rooms | `/rooms`, `/rooms/:id`, `/rooms/:id?tab=roles`, `/import-room`, `/import-room-legacy` | Room list/detail, room import, instances, leaderboards |
 | Content | `/content`, `?tab=tips`, `?tab=charades` | Community board, loading tips, 3D Charades word lists |
 | Broadcast | `/broadcast` | Server-wide message to every connected player |
 | Activity | `/activity`, `?tab=logs`, `?tab=testcases` | Admin audit log, per-player request logs, QA test cases + GitHub issue linking |
 | Settings | `/settings`, `#game-config`, `#circuits`, `#weekly`, `?tab=signup` | Server switches (signups, everyone-is-friends, all avatar items, profanity filter, imported-room version clamp), game config values, CircuitsV2 limits, weekly challenges, Play menu tags, Rec Center doors, signup codes |
 
+Live polls `GET /api/admin/v1/stats` every ten seconds. The admin client
+normalizes the response keys to camel case. Each online player's
+`currentRoom` is null or includes `imageName` and a string
+`roomInstanceId`. Players are grouped by room, sub-room and instance,
+with a separate group for players outside rooms. At eight occupied
+groups, banners shrink from 58 to 38 pixels. Missing or broken room
+pictures fall back to illustrations. A room keeps the same colour while it
+moves up and down the list.
+
 ### Theme
 
-The admin UI has a light and a dark theme. It follows the operating
-system until an admin picks one with the sun/moon button at the bottom of
-the sidebar; the choice is kept in `localStorage` (`dorknet.admin.theme`)
-and applied by an inline script in `index.html` before first paint.
+The sun or moon button in the top menu or drawer switches themes.
+The initial theme follows the operating system. The pre-paint script in
+`index.html` applies the saved `dorknet.admin.theme` choice from
+`localStorage` on subsequent visits.
 
-All colours are RGB-channel CSS variables defined in
-`admin-ui/src/index.css` (`:root` for light, `[data-theme='dark']` for
-dark) and exposed to Tailwind under the existing names (`ink-*`,
-`brand-*`, `success`, `warn`, `danger`, plus `bar` and `sel`). The `ink`
-scale is ordered by contrast rather than lightness: `ink-950` is the page
-background and `ink-50` the strongest text in both themes, so one class
-name works in either theme. Status is shown as coloured text, not filled
-badges.
+Archivo Black headings and Inter text use system fallbacks while the
+web fonts load. The plum and violet palette uses RGB channels in
+`admin-ui/src/index.css` for light and dark themes. The strongest text
+is `ink-50` and the page background is `ink-950` in both. Room banners
+use peach, mint and lavender, dimmed in dark mode. A violet card marks
+the selected player on Live and in the directory dialog.
 
 Several older admin URLs are kept as redirects:
 

@@ -22,7 +22,7 @@ export function Reports({ embedded }: { embedded?: boolean } = {}) {
   return (
     <div>
       {embedded ? (
-        <div className="flex justify-end mb-3">{refreshBtn}</div>
+        <div className="flex justify-end mb-4 sm:-mt-14">{refreshBtn}</div>
       ) : (
         <PageHeader
           title="Open reports"
@@ -118,7 +118,7 @@ function ResolveModal({ report, onClose, onResolved }: { report: Report; onClose
         )}
         <label className="block">
           <div className="label mb-1">Resolution note (logged to audit)</div>
-          <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} className="input" placeholder="warned · dismissed · banned 7d · etc." />
+          <textarea value={note} onChange={e => setNote(e.target.value)} rows={3} className="input" placeholder="warned, dismissed, banned 7d, etc." />
         </label>
       </div>
     </Modal>
