@@ -276,6 +276,9 @@ namespace DorkNet.Server.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("Type")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ThreadKey", "SentAt");
@@ -611,6 +614,9 @@ namespace DorkNet.Server.Migrations
                         .HasColumnType("INTEGER");
 
                     b.Property<long>("ClubId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("InvitedByPlayerId")
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime>("JoinedAt")
@@ -1209,6 +1215,9 @@ namespace DorkNet.Server.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("Accessibility")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("CheerCount")
                         .HasColumnType("INTEGER");
 
@@ -1294,6 +1303,35 @@ namespace DorkNet.Server.Migrations
                     b.HasIndex("CreatorPlayerId");
 
                     b.ToTable("Inventions");
+                });
+
+            modelBuilder.Entity("DorkNet.Server.Data.Entities.InventionUsageEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Count")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("InventionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("PlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("RoomId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InventionId", "PlayerId", "RoomId")
+                        .IsUnique();
+
+                    b.ToTable("InventionUsages");
                 });
 
             modelBuilder.Entity("DorkNet.Server.Data.Entities.InventionVersionEntity", b =>
@@ -1439,6 +1477,43 @@ namespace DorkNet.Server.Migrations
                     b.HasIndex("PlayerId", "EventKey");
 
                     b.ToTable("Keepsakes");
+                });
+
+            modelBuilder.Entity("DorkNet.Server.Data.Entities.KickVoteEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Response")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("RoomInstanceId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("StartedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("StartedByPlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("TargetPlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("VoterPlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RoomInstanceId", "TargetPlayerId", "VoterPlayerId")
+                        .IsUnique();
+
+                    b.ToTable("KickVotes");
                 });
 
             modelBuilder.Entity("DorkNet.Server.Data.Entities.LeaderboardChannelMetaEntity", b =>
@@ -2444,6 +2519,11 @@ namespace DorkNet.Server.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("AppBundleId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
@@ -2455,6 +2535,11 @@ namespace DorkNet.Server.Migrations
                     b.Property<long>("PlayerId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("RegionCode")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Token")
                         .IsRequired()
                         .HasMaxLength(256)
@@ -2462,6 +2547,9 @@ namespace DorkNet.Server.Migrations
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");
+
+                    b.Property<int>("UtcOffsetMinutes")
+                        .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
 
@@ -2827,6 +2915,9 @@ namespace DorkNet.Server.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("Order")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("Price")
                         .HasColumnType("INTEGER");
 
@@ -2863,6 +2954,14 @@ namespace DorkNet.Server.Migrations
                     b.Property<byte[]>("Bytes")
                         .HasColumnType("BLOB");
 
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("PersistenceVersion")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("ReferencedFilenamesCsv")
                         .IsRequired()
                         .HasMaxLength(2048)
@@ -2873,6 +2972,11 @@ namespace DorkNet.Server.Migrations
 
                     b.Property<long?>("SubRoomId")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("UnityAssetId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
 
                     b.Property<DateTime>("UploadedAt")
                         .HasColumnType("TEXT");
@@ -2933,6 +3037,12 @@ namespace DorkNet.Server.Migrations
                         .HasColumnType("TEXT");
 
                     b.Property<bool>("DisableMicAutoMute")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("DisableRoomComments")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("EncryptVoiceChat")
                         .HasColumnType("INTEGER");
 
                     b.Property<int>("FavoriteCount")
@@ -3068,6 +3178,11 @@ namespace DorkNet.Server.Migrations
                         .HasMaxLength(174)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ImageName")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
                     b.Property<bool>("IsDeleted")
                         .HasColumnType("INTEGER");
 
@@ -3078,6 +3193,9 @@ namespace DorkNet.Server.Migrations
 
                     b.Property<int>("Price")
                         .HasColumnType("INTEGER");
+
+                    b.Property<Guid?>("PurchaseCurrencyId")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("ReplicationId")
                         .IsRequired()
@@ -3212,6 +3330,9 @@ namespace DorkNet.Server.Migrations
                 {
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("Accessibility")
                         .HasColumnType("INTEGER");
 
                     b.Property<bool>("CanMatchmakeInto")

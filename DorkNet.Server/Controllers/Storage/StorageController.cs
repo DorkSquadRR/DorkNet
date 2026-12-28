@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -38,6 +40,7 @@ public class StorageController(
     DorkNetDbContext db,
     PlayerPresenceService presence,
     IObjectStorage objectStorage,
+    IConfiguration config,
     ILogger<StorageController> logger) : ControllerBase
 {
     /// <summary>
@@ -118,10 +121,7 @@ public class StorageController(
             FileType.Holotar => await UploadGenericAsync(playerId, bytes, "holotar"),
             FileType.Video => await UploadGenericAsync(playerId, bytes, "video"),
             FileType.RoomMetadata => await UploadGenericAsync(playerId, bytes, "roommeta"),
-            _ => Ok(new
-            {
-                filename = $"stub_{Guid.NewGuid():N}.{Extension(fileType)}",
-            }),
+            _ => await UploadGenericAsync(playerId, bytes, "file"),
         };
     }
 
@@ -225,19 +225,16 @@ public class StorageController(
         };
         db.RoomDataBlobs.Add(entry);
 
-        // Update RoomEntity.CurrentDataBlobName so the next visitor's
-        // /api/rooms/v4/details/{id} response carries the new name and
-        // the persistence flow downloads the latest bytes.
-        room.CurrentDataBlobName = blobName;
-        room.UpdatedAt = DateTime.UtcNow;
-
+        // The upload does not say which sub-room it is for, so it only stores
+        // the bytes. The commit that follows (rooms/{id}/subrooms/{id}/data)
+        // makes them live.
         await db.SaveChangesAsync();
 
         logger.LogInformation(
             "[storage] room save: room={RoomId} player={PlayerId} blob={Blob} size={Size}B",
             roomId, playerId, blobName, bytes.Length);
 
-        return Ok(new { filename = blobName });
+        return Uploaded(playerId, blobName, bytes);
     }
 
     /// <summary>
@@ -310,7 +307,7 @@ public class StorageController(
             "[storage] dorm save: player={PlayerId} blob={Blob} size={Size}B",
             playerId, blobName, bytes.Length);
 
-        return Ok(new { filename = blobName });
+        return Uploaded(playerId, blobName, bytes);
     }
 
     /// <summary>
@@ -346,7 +343,7 @@ public class StorageController(
         logger.LogInformation(
             "[storage] invention upload: player={PlayerId} blob={Blob} size={Size}B",
             playerId, blobName, bytes.Length);
-        return Ok(new { filename = blobName });
+        return Uploaded(playerId, blobName, bytes);
     }
 
     /// <summary>Profile image / screenshot upload. Stored as bytes on
@@ -375,7 +372,7 @@ public class StorageController(
         logger.LogInformation(
             "[storage] image upload: player={PlayerId} blob={Blob} size={Size}B",
             playerId, blobName, bytes.Length);
-        return Ok(new { filename = blobName });
+        return Uploaded(playerId, blobName, bytes);
     }
 
     /// <summary>Catch-all bytes-on-disk upload used for FileTypes that
@@ -407,7 +404,19 @@ public class StorageController(
         logger.LogInformation(
             "[storage] {Kind} upload: player={PlayerId} blob={Blob} size={Size}B",
             kind, playerId, blobName, bytes.Length);
-        return Ok(new { filename = blobName });
+        return Uploaded(playerId, blobName, bytes);
+    }
+
+    /// <summary>The upload reply (reader FLELPHJDLNG): the stored name, the
+    /// content's SHA-256, and a signature tying both to the uploader. The 2023
+    /// client carries the last two along and checks neither.</summary>
+    private IActionResult Uploaded(long playerId, string blobName, byte[] bytes)
+    {
+        var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        var key = Encoding.UTF8.GetBytes(config["Jwt:Secret"] ?? string.Empty);
+        var proof = Convert.ToHexStringLower(HMACSHA256.HashData(key,
+            Encoding.UTF8.GetBytes($"upload:{playerId}:{blobName}:{hash}")));
+        return Ok(new { filename = blobName, hash, ownershipProof = proof });
     }
 
     private async Task StoreBlobObjectAsync(string bucket, string key, byte[] bytes, string contentType)
@@ -433,13 +442,4 @@ public class StorageController(
         }
     }
 
-    private static string Extension(FileType type) => type switch
-    {
-        FileType.RoomSave => "dat",
-        FileType.Image => "png",
-        FileType.Video => "mp4",
-        FileType.Holotar => "holotar",
-        FileType.Invention => "inv",
-        _ => "bin",
-    };
 }

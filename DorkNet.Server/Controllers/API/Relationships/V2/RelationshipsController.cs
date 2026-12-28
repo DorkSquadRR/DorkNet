@@ -396,7 +396,7 @@ public class RelationshipsController(
     {
         var me = this.RequireCurrentPlayerId();
         if (otherId <= 0 || otherId == me)
-            return Ok(new Models.Auth.RecNetResult { Success = false, Error = "invalid_id" });
+            return BadRequest(new Models.Auth.RecNetResult { Success = false, Error = "invalid_id" });
 
         var row = await db.Relationships.FirstOrDefaultAsync(r =>
             r.RequesterId == me && r.TargetId == otherId);
@@ -420,11 +420,10 @@ public class RelationshipsController(
         if (ignored is bool i) row.Ignored = i;
         row.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-        // The HTTP reply is only an ack; the updated row reaches the client
-        // through RelationshipChanged. A preference is the caller's own bit,
-        // so only the caller is told.
-        await PushPairAsync(me, otherId, notifyOther: false);
-        return Ok(new Models.Auth.RecNetResult { Success = true, Error = string.Empty });
+        // A preference is the caller's own bit, so only the caller is told.
+        // favorite/unfavorite read the updated relationship from this body
+        // (ECGNEHMCGCN, EEGNOHOELBG.txt:2767); mute/ignore ignore it.
+        return Ok(await PushPairAsync(me, otherId, notifyOther: false));
     }
 
     public sealed class BulkIgnoreRequest
@@ -485,23 +484,43 @@ public class RelationshipsController(
         return Ok(players);
     }
 
+    public sealed class FriendIntroductionsRequest
+    {
+        public List<long>? ToPlayerIds { get; set; }
+        public long AboutPlayerId { get; set; }
+    }
+
+    /// <summary>POST <c>api/relationships/sendfriendintroductions</c>, JSON
+    /// <c>{ToPlayerIds, AboutPlayerId}</c> (EEGNOHOELBG.txt:2288): introduce
+    /// one friend to several others. Each recipient gets a FriendIntroduction
+    /// (130) message whose Data names the introduced player; the answer is
+    /// <c>{Success, Message}</c>.</summary>
     [HttpPost("api/relationships/sendfriendintroductions")]
-    public async Task<IActionResult> SendFriendIntroductions(
-        [FromForm] long playerId,
-        [FromForm] long introducedPlayerId)
+    public async Task<IActionResult> SendFriendIntroductions([FromBody] FriendIntroductionsRequest req)
     {
         var me = CurrentPlayerId;
-        if (playerId <= 0 || introducedPlayerId <= 0)
-            return BadRequest("missing_player");
-        db.Messages.Add(new MessageEntity
+        var about = req.AboutPlayerId;
+        if (about <= 0 || req.ToPlayerIds is not { Count: > 0 }) return BadRequest("missing_player");
+
+        // Only between the caller's own friends, so this cannot be used to
+        // message strangers. With "everyone is friends" on, everyone is.
+        var asked = req.ToPlayerIds.Where(id => id > 0 && id != me && id != about).Distinct().Take(100).ToList();
+        var everyone = await settings.IsGlobalFriendsEnabledAsync();
+        var friends = everyone ? [] : await FriendIdsAsync(me);
+        if (!everyone && !friends.Contains(about))
+            return Ok(new { Success = false, Message = "You can only introduce your friends." });
+        var recipients = everyone
+            ? await db.Players.Where(p => asked.Contains(p.Id)).Select(p => p.Id).ToListAsync()
+            : asked.Where(friends.Contains).ToList();
+
+        foreach (var id in recipients)
+            await systemNotifications.SendAsync(id, SystemNotificationService.MessageType.FriendIntroduction,
+                fromPlayerId: me, data: about.ToString());
+        return Ok(new
         {
-            SenderPlayerId = me,
-            RecipientPlayerId = playerId,
-            Type = 30,
-            Body = $"Friend introduction:{introducedPlayerId}",
+            Success = recipients.Count > 0,
+            Message = recipients.Count > 0 ? string.Empty : "You can only introduce your friends to each other.",
         });
-        await db.SaveChangesAsync();
-        return Ok(new { Success = true });
     }
 
     [HttpPost("api/relationships/v1/addfriendwithcode")]
@@ -528,8 +547,9 @@ public class RelationshipsController(
     /// <paramref name="other"/>) after a change, each side getting its OWN view
     /// of the relationship. Without this a friend request, accept or unfriend
     /// only showed up after the friends list was refetched, and the client
-    /// never re-subscribed to the new friend's presence.</summary>
-    private async Task PushPairAsync(long me, long other, bool notifyOther = true)
+    /// never re-subscribed to the new friend's presence. Returns
+    /// <paramref name="me"/>'s view.</summary>
+    private async Task<Dictionary<string, object>> PushPairAsync(long me, long other, bool notifyOther = true)
     {
         var pair = await db.Relationships
             .Where(r => (r.RequesterId == me && r.TargetId == other) ||
@@ -537,9 +557,11 @@ public class RelationshipsController(
             .ToListAsync();
         var globalFriends = await settings.IsGlobalFriendsEnabledAsync();
 
-        await notifications.RelationshipChanged(me, ViewOf(me, other, pair, globalFriends));
+        var mine = ViewOf(me, other, pair, globalFriends);
+        await notifications.RelationshipChanged(me, mine);
         if (notifyOther)
             await notifications.RelationshipChanged(other, ViewOf(other, me, pair, globalFriends));
+        return mine;
     }
 
     /// <summary>The relationship from <paramref name="viewer"/>'s side, the way

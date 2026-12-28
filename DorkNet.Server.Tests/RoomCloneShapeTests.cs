@@ -186,29 +186,6 @@ public sealed class RoomCloneShapeTests : IClassFixture<DorkNetServerFactory>
         }
     }
 
-    /// <summary>Minimal in-memory <see cref="IObjectStorage"/>. The suite runs
-    /// with S3 unconfigured, so without this the clone's copy path short-circuits
-    /// and never gets exercised.</summary>
-    private sealed class InMemoryObjectStorage : IObjectStorage
-    {
-        private readonly Dictionary<string, byte[]> _objects = new(StringComparer.Ordinal);
-
-        public bool IsS3Configured => true;
-
-        public Task<long> PutAsync(
-            string bucket, string key, byte[] bytes, string contentType, CancellationToken ct = default)
-        {
-            _objects[$"{bucket}/{key}"] = bytes;
-            return Task.FromResult((long)bytes.Length);
-        }
-
-        public Task<byte[]?> GetAsync(string bucket, string key, CancellationToken ct = default) =>
-            Task.FromResult(_objects.TryGetValue($"{bucket}/{key}", out var bytes) ? bytes : null);
-
-        public Task<bool> ExistsAsync(string bucket, string key, CancellationToken ct = default) =>
-            Task.FromResult(_objects.ContainsKey($"{bucket}/{key}"));
-    }
-
     [Fact]
     public async Task Clone_refusal_is_a_200_envelope_with_a_message()
     {

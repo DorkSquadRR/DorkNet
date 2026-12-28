@@ -107,14 +107,27 @@ public class ProgressionEventsController(
                 && o.IsCompleted
                 && o.Key.StartsWith(claimPrefix));
 
+        var xpKey = LevelService.EventXpKey(progressionEventId);
+        var xp = await db.PlayerSettings
+            .Where(s => s.PlayerId == me && s.Key == xpKey)
+            .Select(s => s.Value)
+            .FirstOrDefaultAsync();
+        var boostPrefix = $"progressionEvent:{progressionEventId}:xpBoost:";
+        var lastBoost = await db.ObjectiveProgress
+            .Where(o => o.PlayerId == me && o.Key.StartsWith(boostPrefix))
+            .MaxAsync(o => o.ClearedAt);
+
+        // Reader GFGKDCENJMB.
         return Ok(new
         {
-            ProgressionEventId = progressionEventId,
-            Xp = 0,
-            ClaimedRewardIndex = collected > 0 ? collected - 1 : -1,
-            PurchasedXpBoostCount = 0,
-            DailyBoostGameplayMinutes = 0,
-            XpBoostExpiresAt = (DateTime?)null,
+            AccountId = (int)me,
+            Xp = int.TryParse(xp, out var earned) ? earned : 0,
+            // Play time isn't measured; it only matters with a daily limit,
+            // and the event advertises none (BoostDailyGameplayMinutesLimit).
+            GameMinutesToday = 0,
+            RewardsCollected = collected,
+            BonusRewardsCollected = 0, // BuildRewards has no bonus track
+            XpBoostLastPurchasedAt = lastBoost,
         });
     }
 
@@ -324,21 +337,27 @@ public class ProgressionEventsController(
         var offer = BoostCatalogue(eventId).FirstOrDefault(b => b.Id == boostId);
         if (offer is null) return Ok(0);
 
-        // Same key StorefrontsBuyController.BuyProgressionEventXpBoost writes.
-        var purchaseKey = $"progressionEvent:{eventId}:xpBoost:{boostId:N}";
-        var lastPurchase = await db.ObjectiveProgress
-            .Where(o => o.PlayerId == me && o.Key == purchaseKey)
+        return Ok(await BoostIsCoolingDownAsync(db, me, eventId, offer) ? 0 : offer.XpCap);
+    }
+
+    /// <summary>The purchase stamp
+    /// <c>StorefrontsBuyController.BuyProgressionEventXpBoost</c> writes. The
+    /// preview and the purchase both read it, so what the sheet shows is what
+    /// the purchase does.</summary>
+    internal static string BoostPurchaseKey(long eventId, Guid boostId) =>
+        $"progressionEvent:{eventId}:xpBoost:{boostId:N}";
+
+    internal static async Task<bool> BoostIsCoolingDownAsync(
+        DorkNetDbContext db, long playerId, long eventId, XpBoostOffer offer)
+    {
+        if (offer.CooldownDurationTicks <= 0) return false;
+        var key = BoostPurchaseKey(eventId, offer.Id);
+        var last = await db.ObjectiveProgress
+            .Where(o => o.PlayerId == playerId && o.Key == key)
             .Select(o => o.ClearedAt)
             .FirstOrDefaultAsync();
-
-        if (offer.CooldownDurationTicks > 0
-            && lastPurchase is DateTime at
-            && DateTime.UtcNow - at < TimeSpan.FromTicks(offer.CooldownDurationTicks))
-        {
-            return Ok(0);
-        }
-
-        return Ok(offer.XpCap);
+        return last is DateTime at
+            && DateTime.UtcNow - at < TimeSpan.FromTicks(offer.CooldownDurationTicks);
     }
 
     // ── Shared shape helpers ─────────────────────────────────────────────
@@ -394,7 +413,9 @@ public class ProgressionEventsController(
     /// and the built-in NUX checklist). Set
     /// <c>ProgressionEvents:EnableXpBoosts</c> to false to sell none — the
     /// event then reports <c>UsesBoost=false</c> and the sheet stays shut.</summary>
-    private IReadOnlyList<XpBoostOffer> BoostCatalogue(long eventId)
+    private IReadOnlyList<XpBoostOffer> BoostCatalogue(long eventId) => BoostCatalogue(config, eventId);
+
+    internal static IReadOnlyList<XpBoostOffer> BoostCatalogue(IConfiguration config, long eventId)
     {
         if (!config.GetValue("ProgressionEvents:EnableXpBoosts", true))
             return [];
@@ -445,11 +466,7 @@ public class ProgressionEventsController(
                 System.Text.Encoding.UTF8.GetBytes($"dorknet:progressionEventXpBoost:{eventId}:{index}"))
             .AsSpan(0, 16));
 
-    private static long CurrentProgressionEventId()
-    {
-        var (start, _) = CurrentWeekWindow();
-        return long.Parse(start.ToString("yyyyMMdd"));
-    }
+    private static long CurrentProgressionEventId() => LevelService.CurrentEventId(DateTime.UtcNow);
 
     private static (DateTime Start, DateTime End) CurrentWeekWindow()
     {

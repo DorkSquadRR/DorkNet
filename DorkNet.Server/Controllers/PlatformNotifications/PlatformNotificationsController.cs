@@ -55,6 +55,73 @@ public class PlatformNotificationsController(DorkNetDbContext db) : ControllerBa
         (4, "Announcements", "News and announcements from Rec Room"),
     };
 
+    public sealed class DeviceRegistration
+    {
+        public string? DeviceToken { get; set; }
+        public string? AppBundleId { get; set; }
+        public string? PushNotificationServiceType { get; set; }
+        public int UtcOffsetMinutes { get; set; }
+        public string? RegionCode { get; set; }
+    }
+
+    /// <summary>PUT <c>device</c> - the mobile client's push token. One row per
+    /// player and push service, so a reinstall replaces the old token.</summary>
+    [HttpPut("/device")]
+    [HttpPut("/platformnotifications/device")]
+    public async Task<IActionResult> RegisterDevice(
+        [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] DeviceRegistration req)
+    {
+        var token = req.DeviceToken?.Trim() ?? string.Empty;
+        if (token.Length is 0 or > 256)
+            return BadRequest(new { error = "invalid_device_token" });
+
+        var me = Me;
+        var service = Cap(req.PushNotificationServiceType, 16);
+        if (service.Length == 0) service = "unknown";
+        var row = await db.PushTokens.FirstOrDefaultAsync(t => t.PlayerId == me && t.Platform == service);
+        if (row is null)
+        {
+            row = new PushTokenEntity { PlayerId = me, Platform = service };
+            db.PushTokens.Add(row);
+        }
+        row.Token = token;
+        row.AppBundleId = Cap(req.AppBundleId, 128);
+        row.UtcOffsetMinutes = Math.Clamp(req.UtcOffsetMinutes, -14 * 60, 14 * 60);
+        row.RegionCode = Cap(req.RegionCode, 16);
+        row.UpdatedAt = DateTime.UtcNow;
+
+        // A device belongs to whoever signed in on it last.
+        var otherOwners = await db.PushTokens
+            .Where(t => t.Token == token && t.PlayerId != me).ToListAsync();
+        db.PushTokens.RemoveRange(otherOwners);
+        await db.SaveChangesAsync();
+        return Ok();
+    }
+
+    /// <summary>DELETE <c>device</c> - sent without a body on sign-out: forget
+    /// the caller's push tokens.</summary>
+    [HttpDelete("/device")]
+    [HttpDelete("/platformnotifications/device")]
+    public async Task<IActionResult> UnregisterDevice()
+    {
+        var me = Me;
+        await db.PushTokens.Where(t => t.PlayerId == me).ExecuteDeleteAsync();
+        return Ok();
+    }
+
+    /// <summary>DELETE <c>badge</c> - "the app was opened, reset its icon
+    /// badge". The count a phone shows comes with a push, and this server
+    /// sends none, so there is never one to reset.</summary>
+    [HttpDelete("/badge")]
+    [HttpDelete("/platformnotifications/badge")]
+    public IActionResult ClearBadge() => Ok();
+
+    private static string Cap(string? value, int max)
+    {
+        var trimmed = (value ?? string.Empty).Trim();
+        return trimmed.Length <= max ? trimmed : trimmed[..max];
+    }
+
     [HttpGet("/preferences")]
     [HttpGet("/platformnotifications/preferences")]
     public async Task<IActionResult> Preferences()

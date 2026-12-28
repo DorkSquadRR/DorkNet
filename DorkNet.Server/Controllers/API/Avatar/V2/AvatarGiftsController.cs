@@ -50,6 +50,15 @@ public class AvatarGiftsController(
         return Ok(rows.Select(ToWire));
     }
 
+    /// <summary>The box shows the text the game sent for it; without one it
+    /// keeps the server's own.</summary>
+    private static void ApplyMessage(GiftPackageEntity gift, string? message)
+    {
+        message = message?.Trim();
+        if (string.IsNullOrEmpty(message)) return;
+        gift.Message = message.Length <= 256 ? message : message[..256];
+    }
+
     /// <summary>Body keys are the client's AFGEDDANEKP param literals
     /// (GiftContext / IsGameGift / AlternateGiftContext / Message). A class
     /// with settable properties, not a positional record, because
@@ -93,34 +102,48 @@ public class AvatarGiftsController(
         {
             var gift = BuildGiftFromItem(pid, questItem, req?.GiftContext ?? 0, rng);
             gift.SourceStoreItemId = questItem.Id;
+            ApplyMessage(gift, req?.Message);
             db.GiftPackages.Add(gift);
             await db.SaveChangesAsync();
             await notifications.NotifyAsync(pid, PushNotificationId.GiftPackageReceived, ToWire(gift));
             return Ok(ToWire(gift));
         }
 
-        // Fallback: random wardrobe StoreItem (Slug "wardrobe-{guid}").
-        var pool = await db.StoreItems
-            .Where(s => s.IsActive && s.Slug.StartsWith("wardrobe-"))
-            .Select(s => new { s.Slug, s.DisplayName })
-            .ToListAsync();
-        if (pool.Count == 0) return StatusCode(503, "no wardrobe items in catalogue");
+        var randomGift = await RandomWardrobeGiftAsync(db, pid, req?.GiftContext ?? 0, rng);
+        if (randomGift is null) return StatusCode(503, "no wardrobe items in catalogue");
+        ApplyMessage(randomGift, req?.Message);
+        db.GiftPackages.Add(randomGift);
+        await db.SaveChangesAsync();
 
-        var pick = pool[rng.Next(pool.Count)];
-        var guid = pick.Slug["wardrobe-".Length..];
+        // Push so the watch shows the new-gift toast.
+        await notifications.NotifyAsync(pid,
+            PushNotificationId.GiftPackageReceived, ToWire(randomGift));
+        return Ok(ToWire(randomGift));
+    }
 
-        // Bare GUIDs crash AvatarItem.FromRecNetString — append `,,,`
-        // so the watch's parse-and-iterate doesn't blow up in
-        // GiftManager.DequeueGift. See AvatarItemsController.cs:31-40
-        // for the canonical wire-format note.
-        var randomGift = new GiftPackageEntity
+    /// <summary>An unsaved gift box holding a random wardrobe StoreItem (Slug
+    /// "wardrobe-{guid}"); null when the catalogue has none.</summary>
+    public static async Task<GiftPackageEntity?> RandomWardrobeGiftAsync(
+        DorkNetDbContext db, long recipient, int giftContext, Random rng)
+    {
+        var pool = db.StoreItems.Where(s => s.IsActive && s.Slug.StartsWith("wardrobe-"));
+        var count = await pool.CountAsync();
+        if (count == 0) return null;
+        var pick = await pool.OrderBy(s => s.Id).Skip(rng.Next(count))
+            .Select(s => new { s.Slug, s.DisplayName }).FirstAsync();
+
+        return new GiftPackageEntity
         {
-            RecipientPlayerId = pid,
+            RecipientPlayerId = recipient,
             FromPlayerId = null,
             AvatarItemType = 0, // Outfit
-            AvatarItemDescOrHairDyeDesc = guid + ",,,",
+            // Bare GUIDs crash AvatarItem.FromRecNetString — append `,,,`
+            // so the watch's parse-and-iterate doesn't blow up in
+            // GiftManager.DequeueGift. See AvatarItemsController.cs:31-40
+            // for the canonical wire-format note.
+            AvatarItemDescOrHairDyeDesc = pick.Slug["wardrobe-".Length..] + ",,,",
             CurrencyType = 0, // Invalid (no currency in this gift)
-            GiftContext = req?.GiftContext ?? 0,
+            GiftContext = giftContext,
             GiftRarity = RollRarity(rng),
             Message = $"Enjoy your new {pick.DisplayName}!",
             Platform = -1,
@@ -129,13 +152,6 @@ public class AvatarGiftsController(
             IsValid = true,
             SupportsCurrentPlatform = true,
         };
-        db.GiftPackages.Add(randomGift);
-        await db.SaveChangesAsync();
-
-        // Push so the watch shows the new-gift toast.
-        await notifications.NotifyAsync(pid,
-            PushNotificationId.GiftPackageReceived, ToWire(randomGift));
-        return Ok(ToWire(randomGift));
     }
 
     /// <summary>Build a gift package for a specific store item, filling

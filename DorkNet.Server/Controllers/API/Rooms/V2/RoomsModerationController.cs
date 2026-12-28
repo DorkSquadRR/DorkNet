@@ -59,6 +59,8 @@ public class RoomsModerationController(
         public bool? SupportsWalkVR { get; set; }
         public bool? SupportsTeleportVR { get; set; }
         public bool? DisableMicAutoMute { get; set; }
+        public bool? DisableRoomComments { get; set; }
+        public bool? EncryptVoiceChat { get; set; }
     }
 
     [HttpPost("api/rooms/v2/modify")]
@@ -78,6 +80,8 @@ public class RoomsModerationController(
         if (req.SupportsWalkVR.HasValue) room.SupportsWalkVR = req.SupportsWalkVR.Value;
         if (req.SupportsTeleportVR.HasValue) room.SupportsTeleportVR = req.SupportsTeleportVR.Value;
         if (req.DisableMicAutoMute.HasValue) room.DisableMicAutoMute = req.DisableMicAutoMute.Value;
+        if (req.DisableRoomComments.HasValue) room.DisableRoomComments = req.DisableRoomComments.Value;
+        if (req.EncryptVoiceChat.HasValue) room.EncryptVoiceChat = req.EncryptVoiceChat.Value;
         room.UpdatedAt = DateTime.UtcNow;
 
         try
@@ -1043,13 +1047,13 @@ public class RoomsModerationController(
     [RecNetEnvelope]
     public async Task<IActionResult> BareMaxPlayerCalculationMode(long roomId)
     {
-        var value = await ReadBareIntAsync(
+        var value = Binding.WireEnum.Parse<Binding.WireMaxPlayerCalculationMode>(await ReadStringValueAsync(
             "maxPlayerCalculationMode", "MaxPlayerCalculationMode",
             "mode", "Mode",
-            "value", "Value");
+            "value", "Value"));
         return await ApplyAndReturn(roomId, r =>
         {
-            if (value is int v) r.MaxPlayerCalculationMode = Math.Max(0, v);
+            if (value is int v) r.MaxPlayerCalculationMode = v;
         });
     }
 
@@ -1268,34 +1272,43 @@ public class RoomsModerationController(
         return true;
     }
 
-    /// <summary><c>rooms/{id}/comments</c> (form key <c>disable</c>, Boolean —
-    /// NLDBPDCNNCF/EKLEDLOPLJB:015/:020) and
-    /// <c>rooms/{id}/voice_chat_encryption</c> (form key
-    /// <c>encryptVoiceChat</c>, Boolean — NLDBPDCNNCF/NDKDDENPHJP:015/:020).
-    /// Both are PUT (verb byte 3 at NLDBPDCNNCF.txt:6879 and :7033) and both
-    /// are issued under the roomserver/ prefix by the 2023 in-room settings
-    /// panel — the missing twins made them 404 there.
-    ///
-    /// The VALUES still aren't persisted: RoomEntity has no
-    /// DisableRoomComments / EncryptVoiceChat column, so RoomService.cs:1122
-    /// and RoomsController.cs:2130 hardcode both to false on the wire.
-    /// Adding those columns (plus a migration and the two detail builders)
-    /// is outside this file. Until then this stays an owner-gated
-    /// acknowledgement that answers with the full details object the call
-    /// site's reader [0x1884C1948] expects, so the panel doesn't report a
-    /// save failure on top of the toggle not sticking.</summary>
+    /// <summary>PUT <c>rooms/{id}/comments</c> - form key <c>disable</c>
+    /// (Boolean, NLDBPDCNNCF/EKLEDLOPLJB:015/:020; PUT at NLDBPDCNNCF.txt:6879).
+    /// True turns the room's comments off, and
+    /// <c>comments/create/{roomId}</c> refuses new ones.</summary>
     [HttpPost("rooms/{roomId:long}/comments")]
     [HttpPut("rooms/{roomId:long}/comments")]
     [HttpPost("roomserver/rooms/{roomId:long}/comments")]
     [HttpPut("roomserver/rooms/{roomId:long}/comments")]
+    [Consumes("application/x-www-form-urlencoded", "multipart/form-data", "application/json")]
+    [RecNetEnvelope]
+    public async Task<IActionResult> BareComments(long roomId)
+    {
+        var value = await ReadBareBoolAsync("disable", "Disable", "disableRoomComments", "DisableRoomComments");
+        return await ApplyAndReturn(roomId, r =>
+        {
+            if (value is bool v) r.DisableRoomComments = v;
+        });
+    }
+
+    /// <summary>PUT <c>rooms/{id}/voice_chat_encryption</c> - form key
+    /// <c>encryptVoiceChat</c> (Boolean, NLDBPDCNNCF/NDKDDENPHJP:015/:020; PUT
+    /// at NLDBPDCNNCF.txt:7033). Players get it with the next room instance
+    /// they are matched into.</summary>
     [HttpPost("rooms/{roomId:long}/voice_chat_encryption")]
     [HttpPut("rooms/{roomId:long}/voice_chat_encryption")]
     [HttpPost("roomserver/rooms/{roomId:long}/voice_chat_encryption")]
     [HttpPut("roomserver/rooms/{roomId:long}/voice_chat_encryption")]
     [Consumes("application/x-www-form-urlencoded", "multipart/form-data", "application/json")]
     [RecNetEnvelope]
-    public async Task<IActionResult> BareAck(long roomId) =>
-        await ApplyAndReturn(roomId, _ => { /* value not persistable: no column */ });
+    public async Task<IActionResult> BareVoiceChatEncryption(long roomId)
+    {
+        var value = await ReadBareBoolAsync("encryptVoiceChat", "EncryptVoiceChat");
+        return await ApplyAndReturn(roomId, r =>
+        {
+            if (value is bool v) r.EncryptVoiceChat = v;
+        });
+    }
 
     /// <summary>PUT <c>rooms/{id}/modify</c> — the room-settings panel's bulk
     /// save (verb byte 3 = PUT at NLDBPDCNNCF.txt:10829, "modify room"), and
@@ -1314,11 +1327,7 @@ public class RoomsModerationController(
     /// form body before the handler ran, was missing four of the fields, and
     /// answered <c>{Result, Room}</c> — but the call site attaches the full
     /// details reader [0x1884C1948] (:10826), the same one clone uses, so
-    /// the response must be BuildRoomServerDetails.
-    ///
-    /// disableRoomComments / encryptVoiceChat are deliberately NOT read here:
-    /// RoomEntity has no column for either, so there is nowhere to put them
-    /// (see <see cref="BareAck"/> above).</summary>
+    /// the response must be BuildRoomServerDetails.</summary>
     [HttpPost("rooms/{roomId:long}/modify")]
     [HttpPut("rooms/{roomId:long}/modify")]
     [HttpPost("roomserver/rooms/{roomId:long}/modify")]
@@ -1339,6 +1348,8 @@ public class RoomsModerationController(
         var juniors = BoolValue(payload, "supportsJuniors", "AllowsJuniors");
         var cloning = BoolValue(payload, "cloningAllowed", "CloningAllowed");
         var autoMute = BoolValue(payload, "disableMicAutoMute", "DisableMicAutoMute");
+        var noComments = BoolValue(payload, "disableRoomComments", "DisableRoomComments");
+        var encryptVoice = BoolValue(payload, "encryptVoiceChat", "EncryptVoiceChat");
         var mobile = BoolValue(payload, "supportsMobile", "SupportsMobile");
         var vrLow = BoolValue(payload, "supportsVRLow", "SupportsVRLow");
 
@@ -1355,6 +1366,8 @@ public class RoomsModerationController(
         if (juniors is bool j) room.AllowsJuniors = j;
         if (cloning is bool c) room.CloningAllowed = c;
         if (autoMute is bool m) room.DisableMicAutoMute = m;
+        if (noComments is bool nc) room.DisableRoomComments = nc;
+        if (encryptVoice is bool ev) room.EncryptVoiceChat = ev;
         if (mobile is bool mo) room.SupportsMobile = mo;
         if (vrLow is bool vl) room.SupportsVRLow = vl;
         room.UpdatedAt = DateTime.UtcNow;
@@ -1477,6 +1490,8 @@ public class RoomsModerationController(
             RoomWarningMask = source.RoomWarningMask,
             CustomRoomWarning = source.CustomRoomWarning,
             DisableMicAutoMute = source.DisableMicAutoMute,
+            DisableRoomComments = source.DisableRoomComments,
+            EncryptVoiceChat = source.EncryptVoiceChat,
             LocationReplicationId = source.LocationReplicationId,
             IsStudioRoom = source.IsStudioRoom,
             IsRoomLinkedToRecRoomStudio = source.IsRoomLinkedToRecRoomStudio,
@@ -1534,6 +1549,7 @@ public class RoomsModerationController(
             MaxPlayers = s.MaxPlayers,
             IsSandbox = s.IsSandbox,
             CanMatchmakeInto = s.CanMatchmakeInto,
+            Accessibility = s.Accessibility,
             DataModifiedAt = DateTime.UtcNow,
         }).ToList();
         // A template with no scene rows still has to give the new room a

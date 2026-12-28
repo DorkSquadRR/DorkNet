@@ -226,6 +226,12 @@ public class CommerceCatalogController(StoreService store, DomainConfig domain) 
             // → store times out waiting for a usable catalog).
             ["XboxProductId"]    = string.Empty,
             ["xboxProductId"]    = string.Empty,
+            // The 2023 reader (BGFBJCIOIFP) adds the other stores' ids. The
+            // token packs are sold here, not in the in-game token store.
+            ["XboxStoreId"]      = string.Empty,
+            ["GooglePlaySkuId"]  = string.Empty,
+            ["PicoSkuId"]        = string.Empty,
+            ["ShouldAppearInTokenStore"] = false,
             ["IsSingleUse"]      = false,
             ["isSingleUse"]      = false,
             ["DisplayPrice"]     = i.Price.ToString(),

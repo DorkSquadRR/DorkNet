@@ -68,5 +68,23 @@ public class RoomSceneEntity
     public bool IsSandbox { get; set; } = false;
     public bool CanMatchmakeInto { get; set; } = true;
 
+    /// <summary>Sub-room accessibility as the owner set it: Private 0,
+    /// Public 1, Unlisted 2. Null until someone sets it, in which case the
+    /// sub-room follows its room. <see cref="CanMatchmakeInto"/> alone can't
+    /// tell Unlisted from Public.</summary>
+    public int? Accessibility { get; set; }
+
+    /// <summary>Store an accessibility and the matchmaking bit that goes
+    /// with it.</summary>
+    public void SetAccessibility(int value)
+    {
+        Accessibility = Math.Clamp(value, 0, 2);
+        CanMatchmakeInto = Accessibility != 0;
+    }
+
+    /// <summary>What the client is told: the owner's choice, or the room's.</summary>
+    public int WireAccessibility(int roomAccessibility) =>
+        Accessibility ?? (CanMatchmakeInto ? roomAccessibility : 0);
+
     public DateTime DataModifiedAt { get; set; } = DateTime.UtcNow;
 }

@@ -75,7 +75,8 @@ public class PlayerCheerController(
             anonymous
                 ? SystemNotificationService.MessageType.PlayerCheerAnonymous
                 : SystemNotificationService.MessageType.PlayerCheer,
-            fromPlayerId: anonymous ? 0 : Me);
+            fromPlayerId: anonymous ? 0 : Me,
+            data: cheerCategory.ToString(System.Globalization.CultureInfo.InvariantCulture));
         return CheerResult(true, "");
     }
 

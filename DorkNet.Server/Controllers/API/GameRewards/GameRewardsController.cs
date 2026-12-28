@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using DorkNet.Server.Auth;
+using DorkNet.Server.Binding;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
@@ -124,7 +125,7 @@ public class GameRewardsController(DorkNetDbContext db, LevelService level, Stor
             .ToDictionaryAsync(i => i.Id);
     }
 
-    private static object ToWire(GameRewardSelectionEntity row, IReadOnlyDictionary<long, StoreItemEntity> items) => new
+    internal static object ToWire(GameRewardSelectionEntity row, IReadOnlyDictionary<long, StoreItemEntity> items) => new
     {
         RewardSelectionId = row.Id,
         row.Message,
@@ -149,8 +150,8 @@ public class GameRewardsController(DorkNetDbContext db, LevelService level, Stor
             var form = await Request.ReadFormAsync();
             return new RewardRequest
             {
-                RewardType = int.TryParse(form["rewardType"].FirstOrDefault(), out var rt) ? rt : 0,
-                GiftContext = int.TryParse(form["giftContext"].FirstOrDefault(), out var gc) ? gc : 0,
+                RewardType = WireEnum.Parse<WireGameRewardType>(form["rewardType"].FirstOrDefault()) ?? 0,
+                GiftContext = WireEnum.Parse<WireGiftContext>(form["giftContext"].FirstOrDefault()) ?? 0,
                 Message = form["Message"].FirstOrDefault() ?? form["message"].FirstOrDefault(),
             };
         }

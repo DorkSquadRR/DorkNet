@@ -15,6 +15,12 @@ public class RoomKeyEntity
     [MaxLength(40)] public string Name { get; set; } = string.Empty;
     [MaxLength(174)] public string Description { get; set; } = string.Empty;
     public int Price { get; set; }
+
+    /// <summary>Room currency the key is priced in
+    /// (<see cref="RoomCurrencyEntity.PublicId"/>); null = tokens.</summary>
+    public Guid? PurchaseCurrencyId { get; set; }
+
+    [MaxLength(256)] public string ImageName { get; set; } = string.Empty;
     public bool IsDeleted { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;

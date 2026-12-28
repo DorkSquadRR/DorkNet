@@ -239,6 +239,7 @@ public class MatchController(
             IsInProgress = true,
             DataBlob = dataBlob ?? string.Empty,
             EventId = 0,
+            EncryptVoiceChat = personal.EncryptVoiceChat,
         };
     }
 

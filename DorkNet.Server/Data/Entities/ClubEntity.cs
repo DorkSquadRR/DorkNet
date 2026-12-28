@@ -100,8 +100,9 @@ public class ClubEntity
 
 /// <summary>One row per (club, player). Permissions is the
 /// <c>GroupMembershipPermissions</c> flags enum (Member=0, Moderator=24,
-/// CoOwner=124, Owner=127, Pending=128 for join-requests on private
-/// groups).</summary>
+/// CoOwner=124, Owner=127), plus three server-side markers: Pending=128 (not a
+/// member yet), Banned=256, and Invited=512, which only appears with Pending and
+/// tells an invite from a join request.</summary>
 public class ClubMembershipEntity
 {
     public long Id { get; set; }
@@ -111,5 +112,10 @@ public class ClubMembershipEntity
     /// <summary>GroupMembershipPermissions flags enum value.</summary>
     public int Permissions { get; set; } = 0;
 
+    /// <summary>Who invited this player; null when they asked or walked in.</summary>
+    public long? InvitedByPlayerId { get; set; }
+
+    /// <summary>When they joined. While pending, when they asked or were
+    /// invited.</summary>
     public DateTime JoinedAt { get; set; } = DateTime.UtcNow;
 }

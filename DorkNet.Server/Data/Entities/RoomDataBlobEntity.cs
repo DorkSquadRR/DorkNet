@@ -54,6 +54,18 @@ public class RoomDataBlobEntity
     [MaxLength(2048)]
     public string ReferencedFilenamesCsv { get; set; } = string.Empty;
 
+    /// <summary>What the player typed when saving; shown in the save list.</summary>
+    [MaxLength(512)]
+    public string Description { get; set; } = string.Empty;
+
+    /// <summary>The save format version the client reported. Null for blobs
+    /// that were imported or saved before it was recorded.</summary>
+    public int? PersistenceVersion { get; set; }
+
+    /// <summary>The baked Studio scene this save was made on, if any.</summary>
+    [MaxLength(64)]
+    public string UnityAssetId { get; set; } = string.Empty;
+
     /// <summary>
     /// Legacy bytes column. The codebase no longer writes to this — S3
     /// is the canonical store — but rows imported / uploaded before the

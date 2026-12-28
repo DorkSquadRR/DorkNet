@@ -671,7 +671,7 @@ public class MessagesController(
             // routes it through TextMessageController and renders
             // "Message : <instanceId>" with no Accept button.
             Type:          m.Type,
-            Data:          m.Body,
+            Data:          MessageWire.Data(m.Type, m.Body),
             RoomId:        roomId ?? m.RoomId,
             PlayerEventId: null);
 }

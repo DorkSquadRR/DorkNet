@@ -79,6 +79,15 @@ public class RoomEntity
 
     public bool DisableMicAutoMute { get; set; } = false;
 
+    /// <summary>Room settings &gt; "disable comments"
+    /// (<c>PUT rooms/{id}/comments</c>, form key <c>disable</c>).</summary>
+    public bool DisableRoomComments { get; set; } = false;
+
+    /// <summary>Room settings &gt; "encrypt voice chat"
+    /// (<c>PUT rooms/{id}/voice_chat_encryption</c>). Reaches the players
+    /// through the room instance they are matched into.</summary>
+    public bool EncryptVoiceChat { get; set; } = false;
+
     /// <summary>RoomScene.RoomSceneLocationId GUID — foreign-keys to a
     /// Locations[] entry in resources.assets. This is what
     /// AGRoomSettings.TryGetRoomSceneLocationById matches.

@@ -93,7 +93,7 @@ public class EconController(DorkNetDbContext db, LevelService level) : Controlle
 
         return Ok(new
         {
-            Results = rows.Select(ToCustomAvatarItemWire),
+            Results = rows.Select(API.CustomAvatarItems.CustomAvatarItemsController.ToWire),
             TotalResults = total,
         });
     }
@@ -106,20 +106,6 @@ public class EconController(DorkNetDbContext db, LevelService level) : Controlle
     [HttpGet("/econ/customAvatarItems/v1/itemOwnershipLimit")]
     public IActionResult CustomAvatarItemOwnershipLimit()
         => Content("1000", "application/json");
-
-    private static object ToCustomAvatarItemWire(DorkNet.Server.Data.Entities.CustomAvatarItemEntity i) => new
-    {
-        CustomAvatarItemId = i.PublicId,
-        Id = i.PublicId,
-        CreatorPlayerId = (int)i.CreatorPlayerId,
-        i.Name,
-        i.Description,
-        i.Price,
-        i.ItemType,
-        i.ImageName,
-        i.AssetName,
-        i.Color,
-    };
 }
 
 public class TokenBalance

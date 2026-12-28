@@ -243,6 +243,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
             // CurrencyId/Name/Amount/Price/Order, MIHKAJFMIPE.txt:2336-2383); the
             // default 2 = tokens is what the v2/purchase path debits.
             CurrencyType = Math.Max(0, ReadInt(fields, "currencyType", "CurrencyType") ?? 2),
+            Order = ReadInt(fields, "order", "Order") ?? 0,
         };
         db.RoomCurrencyPurchaseOffers.Add(offer);
         await db.SaveChangesAsync();
@@ -265,6 +266,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
         if (ReadLong(fields, "amount", "Amount") is long amount) offer.Amount = Math.Max(1, ClampToInt(amount));
         if (ReadLong(fields, "price", "Price") is long price) offer.Price = ClampToInt(price);
         if (ReadInt(fields, "currencyType", "CurrencyType") is int currencyType) offer.CurrencyType = Math.Max(0, currencyType);
+        if (ReadInt(fields, "order", "Order") is int order) offer.Order = order;
         offer.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
         return Ok(ToOfferWire(offer, currency));
@@ -315,11 +317,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
         if (offerIds.Count > 0) query = query.Where(x => offerIds.Contains(x.o.PublicId));
         if (currencyIds.Count > 0) query = query.Where(x => currencyIds.Contains(x.c.PublicId));
 
-        // The client reads an "Order" key (AALDCAANEMM.txt:550) but there is no
-        // column to persist it into yet, so ToOfferWire reports 0 for every pack
-        // and the client keeps the order it received them in — order by insertion
-        // id so that fallback is at least stable across fetches.
-        var rows = await query.OrderBy(x => x.o.Id).Take(200).ToListAsync();
+        var rows = await query.OrderBy(x => x.o.Order).ThenBy(x => x.o.Id).Take(200).ToListAsync();
 
         // The response is GROUPED: List<{CurrencyId, PurchaseOffers}> (formatter
         // LKBGCOELLIN.txt:215-258 reads only those two keys). A flat offer list
@@ -691,18 +689,12 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
     /// <c>CurrencyId</c>, <c>Order</c>, <c>Name</c>, <c>CurrencyAmount</c>,
     /// <c>Price</c>, <c>ModifiedAt</c>. <c>CurrencyType</c>/<c>CreatedAt</c> are
     /// not read by the client and are kept only for DorkNet's admin UI, as are
-    /// the legacy aliases (see <see cref="ToWire"/>).
-    ///
-    /// <c>Order</c> (Int32, sent by the client on createPurchaseOffer —
-    /// MIHKAJFMIPE.txt:2379-2383) has no column on
-    /// <c>RoomCurrencyPurchaseOfferEntity</c> yet, so it always reports 0 and the
-    /// pack list falls back to insertion order. Persisting it needs a schema
-    /// change in Data/Entities/RoomEconomyEntities.cs.</summary>
+    /// the legacy aliases (see <see cref="ToWire"/>).</summary>
     private static object ToOfferWire(RoomCurrencyPurchaseOfferEntity offer, RoomCurrencyEntity currency) => new
     {
         CurrencyPurchaseOfferId = offer.PublicId,
         CurrencyId = currency.PublicId,
-        Order = 0,
+        offer.Order,
         offer.Name,
         CurrencyAmount = offer.Amount,
         offer.Price,

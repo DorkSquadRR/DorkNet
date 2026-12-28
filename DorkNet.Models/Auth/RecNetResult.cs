@@ -70,6 +70,11 @@ public class RecNetAccount
     [JsonPropertyName("isJunior")]
     public bool TreatAsJunior { get; set; } = false;
 
+    // The 2023-03-21 account readers (AEGCKMKICFG, CICAKEDCJLA) do read
+    // "treatAsJunior" and never "isJunior", so both keys go out.
+    [JsonPropertyName("treatAsJunior")]
+    public bool TreatAsJunior2023 => TreatAsJunior;
+
     // PlatformManager.PlatformMask: Steam=1, Oculus=2, etc.
     [JsonPropertyName("platforms")]
     public int Platforms { get; set; } = 1;
