@@ -30,9 +30,10 @@
 // All game and engine members go through reflection (this project never
 // references game assemblies) and are looked up in one place, Bindings.
 //
-// This file, VideoRoom, VideoVolume, VideoWatchPage and WatchUi are also compiled into the
-// Quest build (DorkNet.Quest/mod), which has its own Type and MethodInfo that
-// talk to IL2CPP directly. What differs between the two is in Game and Web.
+// This file, VideoRoom, VideoVolume, VideoWatchPage, WatchUi and YouTubeVideo
+// are also compiled into the Quest build (DorkNet.Quest/mod), which has its own
+// Type and MethodInfo that talk to IL2CPP directly. What differs between the
+// two is in Game and Web, and MpvScreens and YouTube, which do nothing there.
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
@@ -249,6 +250,7 @@ internal static class Plex
     {
         // No answer (server restarting) keeps what we had.
         if (answer is not { } json) return;
+        YouTube.Allowed = json.TryGetProperty("YouTube", out var y) && y.ValueKind == JsonValueKind.True;
         var enabled = json.TryGetProperty("Enabled", out var e) && e.ValueKind == JsonValueKind.True;
         if (enabled != _enabled || !_answered)
             Mod.Log.Msg(enabled
@@ -264,6 +266,9 @@ internal static class Plex
         content => JsonDocument.Parse(content).RootElement,
         // An older server, or one without Plex, doesn't know these.
         missing: path is "status" or "continue" or "history" or "room/suggestions" or "room/control" ? JsonDocument.Parse("{}").RootElement : null);
+
+    /// <summary>Runs something on the main thread; from any.</summary>
+    public static void Later(Action what) => Finished.Enqueue(what);
 
     /// <summary>The same for a picture.</summary>
     public static void Fetch(Bindings b, string path, Action<byte[]?> done) =>

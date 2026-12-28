@@ -58,6 +58,16 @@ Third-party components
   under the GNU GPL version 3 or later. Its license text, and where to get
   its source code, are in tools/mpv/ and next to the DLL in the packages.
 
+  It can also run yt-dlp (https://github.com/yt-dlp/yt-dlp), copyright its
+  contributors, with QuickJS-ng (https://github.com/quickjs-ng/quickjs),
+  copyright Fabrice Bellard, Charlie Gordon, Ben Noordhuis and Saúl Ibarra
+  Corretgé. The binaries aren't in this repository; tools/build_pc.py adds
+  both projects' own unmodified builds to the PC packages. yt-dlp's Windows
+  build is under the GNU GPL version 3 or later, QuickJS-ng under the MIT
+  License. Their license texts, and where to get their source code, are in
+  tools/yt-dlp/, tools/mpv/COPYING.GPLv3.txt and next to the programs in the
+  packages.
+
 --------------------------------------------------------------------------
 
 Acknowledgements

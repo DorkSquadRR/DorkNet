@@ -32,7 +32,7 @@ public sealed class PlexVideoController(
     [HttpHead("/video/plex/{link}")]
     public async Task Get(string link, CancellationToken ct)
     {
-        if (Opens(link) is not var (ratingKey, kbps, _))
+        if (Opens(link) is not var (ratingKey, kbps, _, _))
         {
             Response.StatusCode = StatusCodes.Status404NotFound;
             return;
@@ -78,7 +78,7 @@ public sealed class PlexVideoController(
     [HttpGet("/video/plex/{link}/subtitles/{id:long}")]
     public async Task<IActionResult> Subtitles(string link, long id, CancellationToken ct)
     {
-        if (Opens(link) is not var (ratingKey, _, _)) return NotFound();
+        if (Opens(link) is not var (ratingKey, _, _, _)) return NotFound();
         try
         {
             if (await plex.GetItemAsync(ratingKey, ct) is not { } item

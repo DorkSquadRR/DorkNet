@@ -2,8 +2,8 @@
 """Build the DorkNet PC client packages.
 
   patcher   dorknet-clientpatch-<VersionKey>.zip, what the DorkNet launcher
-            installs: MelonLoader.zip (for 2023 with mpv added, which plays
-            Plex titles), DorkNet.ClientMod.dll (built from this repo), the
+            installs: MelonLoader.zip (for 2023 with mpv and yt-dlp added,
+            which play Plex titles and YouTube videos), DorkNet.ClientMod.dll (built from this repo), the
             config template, the Goldberg Steam stub and a manifest.json
             saying where each piece goes. No game files.
 
@@ -65,6 +65,18 @@ MPV_SHA256 = "7c147cb7ceaba717414e782ef4398de728f679db6e86daaa8aeb175670cb7994"
 MPV_DLL = "libmpv-2.dll"
 MPV_DEST = "UserData/mpv"  # where the mod looks, from the install root
 
+# yt-dlp and the JavaScript engine it needs, for the mod's YouTube. Pinned by
+# hash. yt-dlp updates itself once installed, so an old pin still works. With
+# another one, also update tools/yt-dlp/README.txt.
+YTDLP_KEYS = ("march_2023_03_21",)
+YTDLP_DEST = "UserData/yt-dlp"
+YTDLP_FILES = {
+    "yt-dlp.exe": ("https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
+                   "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"),
+    "qjs.exe": ("https://github.com/quickjs-ng/quickjs/releases/download/v0.19.0/qjs-windows-x86_64.exe",
+                "b1315b129faab4fd7fa466946289f33446917476e86cbb5ad523124318e6628c"),
+}
+
 
 def step(msg: str) -> None:
     print(f"==> {msg}", flush=True)
@@ -97,7 +109,15 @@ def download(url: str, out: Path) -> None:
         shutil.copyfileobj(r, f)
 
 
-# ---- mpv ------------------------------------------------------------------
+def download_pinned(url: str, sha256: str, out: Path) -> None:
+    download(url, out)
+    with open(out, "rb") as f:
+        found = hashlib.file_digest(f, "sha256").hexdigest()
+    if found != sha256:
+        fail(f"{url} isn't the pinned build (sha256 {found})")
+
+
+# ---- mpv and yt-dlp -------------------------------------------------------
 
 def sevenzip_command(archive: Path, name: str, out: Path) -> list[str]:
     """The command that takes one file out of a .7z archive."""
@@ -118,11 +138,7 @@ def add_mpv(loader_zip: Path, tmp: Path) -> None:
     install root. The mod works without it, so no manifest entry: launchers
     that don't know about mpv install it all the same."""
     archive, out = tmp / "mpv.7z", tmp / "mpv"
-    download(MPV_URL, archive)
-    with open(archive, "rb") as f:
-        found = hashlib.file_digest(f, "sha256").hexdigest()
-    if found != MPV_SHA256:
-        fail(f"the mpv download isn't the pinned build (sha256 {found})")
+    download_pinned(MPV_URL, MPV_SHA256, archive)
     out.mkdir()
     if subprocess.run(sevenzip_command(archive, MPV_DLL, out)).returncode or not (out / MPV_DLL).exists():
         fail(f"couldn't take {MPV_DLL} out of the mpv archive")
@@ -130,6 +146,19 @@ def add_mpv(loader_zip: Path, tmp: Path) -> None:
     with zipfile.ZipFile(loader_zip, "a", zipfile.ZIP_DEFLATED) as z:
         for f in (out / MPV_DLL, *texts):
             z.write(f, f"{MPV_DEST}/{f.name}")
+
+
+def add_ytdlp(loader_zip: Path, tmp: Path) -> None:
+    """Adds yt-dlp and QuickJS, with their licences, the way add_mpv does."""
+    out = tmp / "yt-dlp"
+    out.mkdir()
+    for name, (url, sha256) in YTDLP_FILES.items():
+        download_pinned(url, sha256, out / name)
+    texts = sorted(need(REPO / "tools" / "yt-dlp", "yt-dlp licence texts").glob("*.txt"))
+    gpl = need(REPO / "tools" / "mpv" / "COPYING.GPLv3.txt", "GPL text")
+    with zipfile.ZipFile(loader_zip, "a", zipfile.ZIP_DEFLATED) as z:
+        for f in (*(out / name for name in YTDLP_FILES), *texts, gpl):
+            z.write(f, f"{YTDLP_DEST}/{f.name}")
 
 
 # ---- patcher --------------------------------------------------------------
@@ -181,9 +210,11 @@ def cmd_patcher(a: argparse.Namespace) -> None:
                           (CLIENT_MOD / "steam-stub" / "steam_appid.txt", "Steam appid file")):
             shutil.copy2(need(src, what), stage / src.name)
 
-        # 5. mpv
+        # 5. mpv and yt-dlp
         if a.version_key in MPV_KEYS:
             add_mpv(ml_zip, Path(tmp))
+        if a.version_key in YTDLP_KEYS:
+            add_ytdlp(ml_zip, Path(tmp))
 
         # 6. manifest.json, read by the launcher and by `client` below.
         manifest = {

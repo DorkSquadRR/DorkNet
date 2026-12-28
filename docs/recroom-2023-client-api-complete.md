@@ -2817,7 +2817,10 @@ is kept, which is what DorkNet's Plex links rely on
 (`video/plex/{id}-{expiry}-{signature}.mp4`, or `{id}-{kbps}-{expiry}-{signature}`
 for a conversion the room picked, `PlexVideoController`; the PC mod's
 mpv player adds `?original=1` to get the unconverted file, and reads subtitle
-files from `{link}/subtitles/{stream id}`). What picks them is
+files from `{link}/subtitles/{stream id}`). A YouTube video is
+`video/youtube/{video id}-{expiry}-{signature}.mp4`: nothing is served there
+(404), the PC mod takes the id from the synchronized value and gets the video
+from YouTube itself. What picks them is
 DorkNet's own and not part of the game's contract, called by the client mods:
 
 - the library (`PlexLibraryController`), under `api/plex/v1/`: `GET status`,
@@ -2825,8 +2828,10 @@ DorkNet's own and not part of the game's contract, called by the client mods:
   `items/{id}`, `items/{id}/children`, `items/{id}/image`, and
   `POST items/{id}/play`, `nowplaying`. They answer 404 without a configured
   Plex server, 403 to a player who may not use it and 503 while Plex is down.
-  `status` (`{Enabled}`: whether the caller may browse) and `nowplaying` (the
-  title behind a signed link) are open to every signed-in player.
+  `status` (`{Enabled,YouTube}`: whether the caller may browse, and whether
+  rooms may play YouTube videos) and `nowplaying` (the title behind a signed
+  link) are open to every signed-in player, and like all of `room/` work without
+  a Plex server unless YouTube is turned off as well.
   - `continue` lists what the caller hasn't finished, newest first, in the
     shape of `recent`; a show appears once, with the episode to go on with.
   - `history` is the same for the last 60 titles the caller watched, finished
@@ -2846,18 +2851,22 @@ DorkNet's own and not part of the game's contract, called by the client mods:
     every 3 seconds and when the state changes; `State` is `loading`,
     `buffering`, `playing`, `paused` or `failed`, `Length` the whole video in
     seconds (0: unknown). Also saves the caller's place. Answers
-    `{Screens:[{VideoUrl,Subtitles,Sound,Next}]}` with the picked tracks, each
-    `{Id,Index}` or null (`Index` null: a subtitle file), and in the last
-    minute the name of what follows, else null.
+    `{Screens:[{VideoUrl,Subtitles,Sound,Next,NextVideo}]}` with the picked
+    tracks, each `{Id,Index}` or null (`Index` null: a subtitle file), and in
+    the last minute the name of what follows, with its id if it is a YouTube
+    video, else null.
   - `ready` `{VideoUrl}` → `{Players,Watching,Ready}`: how many are in the
-    room, report this title, and have loaded it. Any player in the room.
+    room, report this title (other than as `failed`), and have loaded it. Any
+    player in the room.
   - `view` `{VideoUrl}` → `{Subtitles,Sounds,Subtitle,Sound,Adding,Qualities,Quality,Players,Next,Autoplay,Queue}`:
     tracks (`[{Id,Title}]`, subtitles also with a `Detail` that tells those in
     one language apart, or ""), qualities (`[{Kbps,Title}]`, 0 = the original),
     picks, subtitles on their way (`Adding`, see `subtitles/add`), everyone's
     state and what follows: `Next` `{Title,Queued}` or null, `Queue`
     `[{Id,Title,By,Suggested}]`. With an empty `VideoUrl` only the queue is
-    filled in. Any player in the room; only owners get suggestions.
+    filled in. Any player in the room; only owners get suggestions. A YouTube
+    video has no tracks and no qualities, and `choose`, `subtitles/*` and
+    `quality` answer 404 for it.
   - `choose` `{VideoUrl,Kind,Track}`: `Kind` is `subtitles` or `sound`, `Track`
     an id or null for off / the usual one. Who may control.
   - `subtitles/search` `{VideoUrl,Language}` → `{Found:[{Id,Name,Detail}]}`:
@@ -2872,6 +2881,10 @@ DorkNet's own and not part of the game's contract, called by the client mods:
   - `quality` `{VideoUrl,Kbps}` → `{Url}`: the link to the same title in that
     quality, with the same expiry; 404 for one `view` didn't offer. The mod then
     sets it as the gadget's Video Url. Who may control.
+  - `youtube` `{Video,Name}` → `{Url,Title}`: the link to a YouTube video, from
+    its 11-character id. `Name` is what the room sees it called, one line of at
+    most 120 characters. 400 for something else than an id. Owner and co-owners
+    only; 403 for anyone else, and when an admin has turned YouTube off.
   - `next` `{VideoUrl,Now}` → `{Url,Title}`: the link to what follows, taken
     from the queue or else the next episode. Every mod in the room asks at the
     end of a video (`Now` false); one owner's gets the link, everyone else null.
@@ -2881,7 +2894,9 @@ DorkNet's own and not part of the game's contract, called by the client mods:
     itself. Owner and co-owners only.
   - `queue` `{Title}` (a library id) → `{Result}`: `added` by an owner,
     `suggested` by anyone else, `there` (already) or `full` (50 titles, 3
-    suggestions per player). For players who may browse the library.
+    suggestions per player). For players who may browse the library. With
+    `{Video,Name}` as for `youtube` instead, it adds a YouTube video: owner and
+    co-owners only.
   - `queue/edit` `{Entry,Change}` → `{Queue}`: `Change` is `accept`, `first` or
     `remove`. Owner and co-owners only.
   - `GET suggestions` → `{Count}`: how many wait for the caller's answer; 0 in

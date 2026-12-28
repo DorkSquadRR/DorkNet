@@ -11,34 +11,45 @@ namespace DorkNet.Server.Services.Plex;
 /// new link (<see cref="PlexRooms.TakeTurn"/>), so it doesn't matter who is
 /// there or who leaves.
 /// </summary>
-public sealed class PlexUpNext(PlexService plex, PlexLinks links, PlexRooms rooms, DorkNetDbContext db)
+public sealed class PlexUpNext(PlexService plex, PlexLinks links, PlexRooms rooms, ServerSettingsService settings, DorkNetDbContext db)
 {
+    /// <param name="Item">The Plex title; null for a YouTube video.</param>
     /// <param name="Queued">Its entry in the queue; null for a next episode.</param>
-    public sealed record Upcoming(PlexItem Item, string? Queued);
+    public sealed record Upcoming(PlexItem? Item, string Title, PlexQueued? Queued);
+
+    /// <summary>The queue without what can't play now: YouTube videos while an
+    /// admin has that off, titles while there is no Plex server.</summary>
+    public async Task<IReadOnlyList<PlexQueued>> QueueAsync(string instance)
+    {
+        var queue = rooms.Queue(instance);
+        var youTube = queue.Any(q => q.Video is not null) && !await settings.IsYouTubeDisabledAsync();
+        return queue.Where(q => q.Video is null ? plex.IsConfigured : youTube).ToList();
+    }
 
     /// <summary>Titles that are gone from the library leave the queue here.</summary>
     public async Task<Upcoming?> FindAsync(string instance, PlexLink? link, CancellationToken ct)
     {
-        foreach (var entry in rooms.Queue(instance).Where(q => !q.Suggested))
+        foreach (var entry in (await QueueAsync(instance)).Where(q => !q.Suggested))
         {
-            if (await plex.GetItemAsync(entry.Title, ct) is { } item && plex.CanPlay(item)) return new(item, entry.Id);
+            if (entry.Video is not null) return new(null, entry.Name ?? "", entry);
+            if (await plex.GetItemAsync(entry.Title, ct) is { } item && plex.CanPlay(item)) return new(item, item.FullTitle, entry);
             rooms.EditQueue(instance, q => q.Where(e => e.Id != entry.Id).ToList());
         }
-        return link is { } on && await plex.GetItemAsync(on.Title, ct) is { } current
+        return link is { Video: null } on && await plex.GetItemAsync(on.Title, ct) is { } current
                && await plex.NextEpisodeAsync(current, ct) is { } next && plex.CanPlay(next)
-            ? new(next, null) : null;
+            ? new(next, next.FullTitle, null) : null;
     }
 
     /// <summary>What everyone may be told comes next: only when it will.
     /// That takes an owner whose game reports, as theirs starts it.</summary>
-    public async Task<string?> AnnounceAsync(string instance, long roomId, PlexLink link, CancellationToken ct)
+    public async Task<Upcoming?> AnnounceAsync(string instance, long roomId, PlexLink link, CancellationToken ct)
     {
         if (!rooms.Autoplay(instance, link)) return null;
         var watching = rooms.Viewers(instance, roomId, link.Title).Where(v => v.Value is not null).Select(v => v.Key).ToList();
         if (await db.Rooms.AsNoTracking().FirstOrDefaultAsync(r => r.Id == roomId, ct) is not { } room) return null;
         var roles = await db.RoomRoles.AsNoTracking().Where(r => r.RoomId == roomId && watching.Contains(r.PlayerId)).ToListAsync(ct);
         return watching.Any(id => RoomRoleRules.CanEditRoom(room, roles.Where(r => r.PlayerId == id), id))
-            ? (await FindAsync(instance, link, ct))?.Item.FullTitle : null;
+            ? await FindAsync(instance, link, ct) : null;
     }
 
     /// <summary>The link that follows, or null when there is none or someone
@@ -52,7 +63,7 @@ public sealed class PlexUpNext(PlexService plex, PlexLinks links, PlexRooms room
         Upcoming? next = null;
         string after;
         if (link is { } on) after = $"{on.Title}:{on.Kbps}:{on.Expires}";
-        else if ((next = await FindAsync(instance, null, ct)) is { Queued: { } entry }) after = entry;
+        else if ((next = await FindAsync(instance, null, ct)) is { Queued: { } entry }) after = entry.Id;
         else return null;
 
         // Again after a while: whoever got it may have left before using it.
@@ -62,20 +73,26 @@ public sealed class PlexUpNext(PlexService plex, PlexLinks links, PlexRooms room
         next ??= await FindAsync(instance, link, ct);
         if (next is null) return null;
         string url;
-        if (next.Queued is not null || link is not { } from) url = links.Create(next.Item.Id);
+        if (next.Item is not { } item)
+        {
+            if (links.CreateVideo(next.Queued!.Video) is not { } video) return null;
+            rooms.SetName(instance, next.Queued.Title, next.Title);
+            url = video;
+        }
+        else if (next.Queued is not null || link is not { } from) url = links.Create(item.Id);
         else
         {
             // Someone with library access picked the show. The room may go on
             // without them for as long as the link they made lasts.
             var allowed = await PlexAccess.AllowedAsync(db, playerId, ct);
             if (!allowed && !live) return null;
-            var kbps = plex.Qualities(next.Item).Any(q => q.Kbps == from.Kbps) ? from.Kbps : 0;
-            url = allowed ? links.Create(next.Item.Id, kbps) : links.Create(new PlexLink(next.Item.Id, kbps, from.Expires));
-            await KeepTracksAsync(instance, from, links.Open(url)!.Value, next.Item, ct);
+            var kbps = plex.Qualities(item).Any(q => q.Kbps == from.Kbps) ? from.Kbps : 0;
+            url = allowed ? links.Create(item.Id, kbps) : links.Create(new PlexLink(item.Id, kbps, from.Expires));
+            await KeepTracksAsync(instance, from, links.Open(url)!.Value, item, ct);
         }
-        var play = new PlexPlay(url, next.Item.FullTitle);
+        var play = new PlexPlay(url, next.Title);
         if (!rooms.TakeTurn(instance, after, play)) return null;
-        if (next.Queued is { } used) rooms.EditQueue(instance, q => q.Where(e => e.Id != used).ToList());
+        if (next.Queued is { } used) rooms.EditQueue(instance, q => q.Where(e => e.Id != used.Id).ToList());
         return play;
     }
 
