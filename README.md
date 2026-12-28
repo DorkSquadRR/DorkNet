@@ -307,9 +307,8 @@ The mod side is on by default, and the library shows only once the server says
 the player may use it. `"WatchVideoPage": false` in `dorknet-clientmod.json`
 turns the page off. Server setup: [`docs/deploy.md`](docs/deploy.md#plex-on-remote-video-players).
 
-**On Quest** the patched client has the same page in the watch. Videos play in the game's own player there: Plex
-converts them, subtitles and other sound tracks aren't shown, and Stats for
-nerds has nothing to show. See [`DorkNet.Quest`](DorkNet.Quest/README.md).
+**On Quest** the patched client has the same page in the watch, and mpv too,
+drawing at 720p. See [`DorkNet.Quest`](DorkNet.Quest/README.md).
 
 **Any format, with mpv.** The game's own player only opens what
 Windows can decode, so the server has Plex convert most titles for it. With
@@ -318,8 +317,8 @@ AV1, any sound format, styled subtitles. The PC packages built by
 `tools/build_pc.py` include it. If you installed the mod by hand, put
 `libmpv-2.dll` (64-bit, from the `mpv-dev-x86_64` archive of a
 [Windows build](https://github.com/shinchiro/mpv-winbuild-cmake/releases)) in
-`UserData/mpv/`. Players without it, or on Quest, see the converted video at
-the same position. Sound gets quieter with
+`UserData/mpv/`. The Quest build has mpv in it. Players without it see the
+converted video at the same position. Sound gets quieter with
 distance but has no direction. `"MpvPlayer": false` turns it off. Only Plex and
 YouTube videos go to mpv; others stay with the game's player.
 

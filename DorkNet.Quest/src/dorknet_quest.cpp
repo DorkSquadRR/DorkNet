@@ -67,6 +67,7 @@ static bool g_tls_bypass         = DN_TLS_TRUST_BYPASS;
 static bool g_accept_images      = DN_ACCEPT_UNSIGNED_IMAGES;
 static bool g_auto_create_account = DN_AUTO_CREATE_ACCOUNT;
 static bool g_watch_page         = DN_WATCH_VIDEO_PAGE;
+static bool g_mpv                = DN_MPV_PLAYER;
 static bool g_log_http           = DN_LOG_HTTP;
 static bool g_debug_http         = DN_DEBUG_HTTP;
 static int  g_body_max           = DN_LOG_BODY_MAX;
@@ -243,11 +244,13 @@ static void format_body(const unsigned char *d, size_t n, char *out, size_t cap)
 // the hooks here; the game's own code always runs outside of it, so none of
 // its exceptions can pass through .NET code.
 typedef void (*mod_log_t)(int level, const char *text);
-static void (*mod_start)(void *il2cpp, mod_log_t log);
+static void (*mod_start)(void *il2cpp, mod_log_t log, bool mpv, bool trust_all);
 static void (*mod_frame)();
 static void (*mod_request)(void *request);
 static void (*mod_page)(void *contents, void *route);
 static void (*mod_player)(void *player);
+static void (*mod_address)(void *closure, void *address);
+static bool (*mod_load)(void *coroutine);
 static void *g_il2cpp;
 static bool g_mod_running;
 
@@ -261,7 +264,7 @@ static void (*orig_HttpUpdate)(void *self, void *method);
 static void hk_HttpUpdate(void *self, void *method) {
     orig_HttpUpdate(self, method);
     if (!g_mod_running) {
-        mod_start(g_il2cpp, mod_log);
+        mod_start(g_il2cpp, mod_log, g_mpv, g_tls_bypass);
         g_mod_running = true;
     }
     mod_frame();
@@ -279,6 +282,21 @@ static void (*orig_VideoPlayerAwake)(void *self, void *method);
 static void hk_VideoPlayerAwake(void *self, void *method) {
     orig_VideoPlayerAwake(self, method);
     if (g_mod_running) mod_player(self);
+}
+
+// The address behind a player's "Video Url" is known.
+static void (*orig_VideoAddress)(void *self, void *address, void *method);
+static void hk_VideoAddress(void *self, void *address, void *method) {
+    if (g_mod_running) mod_address(self, address);
+    orig_VideoAddress(self, address, method);
+}
+
+// The coroutine that starts the game's own video player. It ends here when
+// mpv plays the video instead.
+static bool (*orig_VideoLoad)(void *self, void *method);
+static bool hk_VideoLoad(void *self, void *method) {
+    if (g_mod_running && mod_load(self)) return false;
+    return orig_VideoLoad(self, method);
 }
 
 static void *(*orig_SendRequest)(void *request);
@@ -734,8 +752,14 @@ static void arm_watch_page(void *il2cpp) {
     *(void **)&mod_request = dlsym(mod, "dorknet_mod_request");
     *(void **)&mod_page = dlsym(mod, "dorknet_mod_page");
     *(void **)&mod_player = dlsym(mod, "dorknet_mod_player");
-    if (!mod_start || !mod_frame || !mod_request || !mod_page || !mod_player) { LOGE("no Video page: libdorknet_mod.so is another version"); return; }
+    *(void **)&mod_address = dlsym(mod, "dorknet_mod_address");
+    *(void **)&mod_load = dlsym(mod, "dorknet_mod_load");
+    if (!mod_start || !mod_frame || !mod_request || !mod_page || !mod_player || !mod_address || !mod_load) { LOGE("no Video page: libdorknet_mod.so is another version"); return; }
     g_il2cpp = il2cpp;
+    // The first alone changes nothing, and the second does nothing without it.
+    if (g_mpv)
+        g_mpv = arm(&dn_targets.video_address, (void *)hk_VideoAddress, (void **)&orig_VideoAddress) &&
+                arm(&dn_targets.video_load, (void *)hk_VideoLoad, (void **)&orig_VideoLoad);
     if (arm(&dn_targets.page_initialize, (void *)hk_PageInitialize, (void **)&orig_PageInitialize) &&
         arm(&dn_targets.video_player_awake, (void *)hk_VideoPlayerAwake, (void **)&orig_VideoPlayerAwake))
         arm(&dn_targets.http_update, (void *)hk_HttpUpdate, (void **)&orig_HttpUpdate);
@@ -808,7 +832,7 @@ static void *init_thread(void *) {
                            g_photon_realtime, g_photon_voice, g_photon_chat,
                            g_photon_server, sizeof(g_photon_server), &g_photon_port,
                            g_photon_region, sizeof(g_photon_region),
-                           &g_tls_bypass, &g_accept_images, &g_auto_create_account, &g_watch_page, &g_log_http, &g_debug_http, &g_body_max);
+                           &g_tls_bypass, &g_accept_images, &g_auto_create_account, &g_watch_page, &g_mpv, &g_log_http, &g_debug_http, &g_body_max);
 
     LOGI("DorkNet.Quest init: build %s/%s il2cpp @ 0x%lx; host-rewrite -> *.%s",
          DN_TARGET_VERSION_NAME, DN_TARGET_VERSION_CODE, (unsigned long)g_il2cpp_base, g_server_host);

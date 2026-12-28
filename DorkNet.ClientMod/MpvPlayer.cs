@@ -1,7 +1,7 @@
 // One video played by libmpv (mpv.io) into memory.
 //
-// mpv decodes and times the video and plays its sound straight to the Windows
-// sound device; the picture comes out of its software renderer as plain
+// mpv decodes and times the video and plays its sound straight to the
+// computer's or headset's sound device; the picture comes out of its software renderer as plain
 // pixels, which the caller copies into a texture. Nothing in here touches the
 // game, so it can be tested without it. See MpvScreens for the game side.
 //
@@ -31,6 +31,19 @@ internal sealed unsafe class MpvPlayer : IDisposable
     private const ulong SeekReply = 1;
     private const string Apart = "1"; // the sound track, when it's a file of its own
 
+    // What the Quest build does differently. Set before the first player.
+    /// <summary>mpv options on top of the usual ones, or instead of them.</summary>
+    public static (string Name, string Value)[] Options = Array.Empty<(string, string)>();
+    /// <summary>Pictures are drawn at 720 or 1080 lines, but not above this.</summary>
+    public static int Tallest = 1080;
+    /// <summary>Holds the video while <see cref="StillHere"/> isn't called:
+    /// a headset stops the game when it's taken off, but not mpv.</summary>
+    public static bool StopsWithGame { get; set; }
+    /// <summary>Has our calls to a library go to one that's loaded.</summary>
+    public static Action<string, IntPtr> Use = (library, loaded) =>
+        NativeLibrary.SetDllImportResolver(typeof(MpvPlayer).Assembly, (name, _, _) => name == library ? loaded : IntPtr.Zero);
+    private const int GoneMilliseconds = 2000;
+
     private static readonly object LibraryLock = new();
     private static IntPtr _library;
 
@@ -59,6 +72,9 @@ internal sealed unsafe class MpvPlayer : IDisposable
 
     // What was last asked for, so repeating it costs nothing.
     private bool _paused = true, _looping;
+    private readonly object _pauseLock = new();
+    private long _here = Environment.TickCount64;
+    private bool _gone;
     private string? _overlay, _drawn;
     private double _volume = -1, _seekTarget;
     private long _seekStarted;
@@ -70,8 +86,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
         {
             if (_library != IntPtr.Zero) return;
             var library = NativeLibrary.Load(path);
-            NativeLibrary.SetDllImportResolver(typeof(MpvPlayer).Assembly,
-                (name, _, _) => name == Native.Library ? library : IntPtr.Zero);
+            Use(Native.Library, library);
             var version = Native.mpv_client_api_version();
             // From mpv 0.38 on "loadfile" takes a place in the playlist, as Open uses it.
             if (version >> 16 != 2 || (version & 0xFFFF) < 3)
@@ -112,7 +127,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
                          ("audio-client-name", "Rec Room video"), ("tls-verify", verifyTls ? "yes" : "no"),
                          ("cache", "yes"), ("demuxer-max-bytes", "128MiB"), ("demuxer-max-back-bytes", "32MiB"),
                          ("network-timeout", "60"),
-                     })
+                     }.Concat(Options))
                 if (Native.mpv_set_option_string(_mpv, name, value) is < 0 and var code)
                     _log($"option {name}: {Native.Error(code)}");
             Check(Native.mpv_request_log_messages(_mpv, "warn"), "log");
@@ -202,7 +217,26 @@ internal sealed unsafe class MpvPlayer : IDisposable
         set
         {
             if (value == _paused) return;
-            Command(0, "set", "pause", (_paused = value) ? "yes" : "no");
+            lock (_pauseLock)
+            {
+                _paused = value;
+                if (!_gone) Command(0, "set", "pause", value ? "yes" : "no");
+            }
+        }
+    }
+
+    /// <summary>The game is running. See <see cref="StopsWithGame"/>.</summary>
+    public void StillHere() => Volatile.Write(ref _here, Environment.TickCount64);
+
+    /// <summary>On the event thread, about once a second.</summary>
+    private void LookForGame()
+    {
+        var gone = Environment.TickCount64 - Volatile.Read(ref _here) > GoneMilliseconds;
+        if (gone == _gone) return;
+        lock (_pauseLock)
+        {
+            _gone = gone;
+            if (!_paused) Command(0, "set", "pause", gone ? "yes" : "no");
         }
     }
 
@@ -355,7 +389,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
 
                 // The TV's screen is 16:9; mpv adds the black bars. No larger
                 // than the video needs, as every pixel is copied twice.
-                var wanted = Volatile.Read(ref _videoHeight) > 720 ? 1080 : 720;
+                var wanted = Tallest >= 1080 && Volatile.Read(ref _videoHeight) > 720 ? 1080 : 720;
                 if (wanted != height)
                 {
                     (width, height) = (wanted * 16 / 9, wanted);
@@ -418,7 +452,11 @@ internal sealed unsafe class MpvPlayer : IDisposable
     {
         try
         {
-            while (!_stopping) Handle(Native.mpv_wait_event(_mpv, 60));
+            while (!_stopping)
+            {
+                Handle(Native.mpv_wait_event(_mpv, StopsWithGame ? 1 : 60));
+                if (StopsWithGame) LookForGame();
+            }
         }
         catch (Exception ex) { _error ??= "events: " + ex.Message; }
 

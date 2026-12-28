@@ -1,9 +1,9 @@
 // Plays Plex titles on Remote Video Players with mpv instead of the game's
-// own video player, which only opens what Windows can decode. Also YouTube
-// videos, which nothing but the PC mod plays.
+// own video player, which only opens what Windows can decode, and on some
+// headsets nothing at all. Also YouTube videos, on PC.
 //
 // The room notices nothing: link, play state and position stay in the
-// player's synchronized values, so people without mpv (Quest, or no library
+// player's synchronized values, so people without mpv (no library
 // installed) watch the same thing at the same place through the game's own
 // player. What the game does there, and what we do instead (2023-03-21, ISIL
 // RemoteVideoPlayer.txt):
@@ -35,7 +35,6 @@ using System.Linq;
 using System.Numerics;
 using System.Reflection;
 using System.Text.RegularExpressions;
-using Il2CppInterop.Runtime.InteropTypes;
 
 namespace DorkNet.ClientMod;
 
@@ -43,7 +42,6 @@ internal static class MpvScreens
 {
     private const string PictureSlot = "_BaseMap";
     private const float ScanSeconds = 1f;
-    private const int MaxPlaying = 2;          // each one streams and decodes the whole file
     private const double MaxDrift = 3;         // seconds from the room before jumping
     private const double MaxPausedDrift = 0.25; // on a still picture everyone can match it
     private const double JoinTolerance = 1.5;
@@ -58,6 +56,8 @@ internal static class MpvScreens
 
     /// <summary>Shows how the video plays, on the screen. Only for us.</summary>
     public static bool ShowStats;
+    /// <summary>At once; each one streams and decodes the whole file.</summary>
+    public static int MaxPlaying = 2;
 
     private static Bindings? _b;
     private static string? _library;
@@ -70,10 +70,11 @@ internal static class MpvScreens
     private static readonly List<object> Loaders = new(); // gadgets whose ended coroutine is still noted
     private static readonly Dictionary<IntPtr, object> Ended = new(); // gadgets whose coroutine we ended, until the game's runs again
 
-    /// <summary>Looks everything up; false leaves the game as it is.</summary>
+    /// <summary>False leaves the game as it is.</summary>
+    /// <param name="libraryPath">Or just a name, for the system to look up.</param>
     public static bool Prepare(string libraryPath)
     {
-        if (!File.Exists(libraryPath))
+        if (Path.IsPathRooted(libraryPath) && !File.Exists(libraryPath))
         {
             Mod.Log.Msg("[mpv] not installed; Remote Video Players use the game's own player");
             return false;
@@ -113,8 +114,7 @@ internal static class MpvScreens
         if (_library is null) return;
         try
         {
-            var owner = __instance.GetType().GetProperty("__4__this")?.GetValue(__instance);
-            if (owner is Il2CppObjectBase gadget) Addresses[gadget.Pointer] = __0;
+            if (Game.Outer(__instance) is { } gadget) Addresses[Game.Pointer(gadget)] = __0;
         }
         catch (Exception ex) { TurnOff("reading a video's address", ex); }
     }
@@ -126,10 +126,10 @@ internal static class MpvScreens
         if (_library is null) return true;
         try
         {
-            var gadget = __instance.GetType().GetProperty("__4__this")?.GetValue(__instance);
+            var gadget = Game.Outer(__instance);
             if (gadget is null || !Wants(gadget)) return true;
             Loaders.Add(gadget);
-            Ended[Pointer(gadget)] = gadget;
+            Ended[Game.Pointer(gadget)] = gadget;
             _nextScan = 0; // take it up now
             __result = false; // finished
             return false;
@@ -142,12 +142,12 @@ internal static class MpvScreens
     }
 
     private static bool Wants(object gadget) =>
-        LinkOf(gadget) is { } link && (YouTube.Here || YouTube.IdOf(link) is null) && Ready() && !GivenUp.Contains((Pointer(gadget), link));
+        LinkOf(gadget) is { } link && (YouTube.Here || YouTube.IdOf(link) is null) && Ready() && !GivenUp.Contains((Game.Pointer(gadget), link));
 
     private static string? LinkOf(object gadget)
     {
         // Also asked before Ready, so without the bindings.
-        var link = gadget.GetType().GetMethod("get_VideoUrl", Type.EmptyTypes)?.Invoke(gadget, null) as string;
+        var link = Game.Method(gadget, "get_VideoUrl")?.Invoke(gadget, null) as string;
         return link is not null && (Link.IsMatch(link) || YouTube.IdOf(link) is not null) ? link : null;
     }
 
@@ -167,13 +167,13 @@ internal static class MpvScreens
     /// <summary>Where a gadget's mpv is, for the page's controls; null
     /// when the game's own player is in charge.</summary>
     public static (double Position, double Duration, double FrameRate)? Playing(object gadget) =>
-        Screens.TryGetValue(Pointer(gadget), out var s) && s.Player.Loaded
+        Screens.TryGetValue(Game.Pointer(gadget), out var s) && s.Player.Loaded
             ? (s.Player.Position, s.Player.Duration, s.PicturesPerSecond)
             : null;
 
     /// <summary>What a gadget's mpv is doing, or null without one.</summary>
     public static string? StateOf(object gadget) =>
-        !Screens.TryGetValue(Pointer(gadget), out var s) ? null
+        !Screens.TryGetValue(Game.Pointer(gadget), out var s) ? null
             : s.Problem is not null ? "failed"
             : !s.Player.Loaded ? "loading"
             : s.Player.Buffering || s.Player.Seeking || s.Player.Paused && !s.Player.Ready ? "buffering" : "playing";
@@ -213,7 +213,7 @@ internal static class MpvScreens
         foreach (var gadget in Plex.VideoPlayers(b).OrderBy(g => Vector3.Distance(ear, b.Position(b.ComponentTransform.Invoke(g, null)!))))
         {
             if (Screens.Count >= MaxPlaying) return;
-            var key = Pointer(gadget);
+            var key = Game.Pointer(gadget);
             if (Screens.ContainsKey(key) || !Wants(gadget) || Playback(b, gadget) == 0) continue;
             var link = LinkOf(gadget)!;
             static void Log(string s) => Mod.Log.Msg("[mpv] " + s);
@@ -242,6 +242,7 @@ internal static class MpvScreens
         if (playback == 0) return false; // the game has hidden the screen
 
         var player = s.Player;
+        player.StillHere();
         if (s.Problem is not null) // the room goes on without us
         {
             player.Volume = 0;
@@ -270,7 +271,7 @@ internal static class MpvScreens
         if (error is not null && s.Video is { } broken)
         {
             // An address can stop working half-way, when it's hours old.
-            var key = (Pointer(s.Gadget), s.Link);
+            var key = (Game.Pointer(s.Gadget), s.Link);
             var tries = Tries[key] = (now - s.Opened > OpenSeconds * 2 ? 0 : Tries.GetValueOrDefault(key)) + 1;
             Mod.Log.Warning($"[mpv] couldn't play a YouTube video ({error}), try {tries} of {MaxTries}");
             YouTube.Forget(broken);
@@ -282,7 +283,7 @@ internal static class MpvScreens
         if (error is not null)
         {
             Mod.Log.Warning($"[mpv] couldn't play it ({error}); leaving it to the game's own player");
-            GivenUp.Add((Pointer(s.Gadget), s.Link));
+            GivenUp.Add((Game.Pointer(s.Gadget), s.Link));
             s.GameTakesOver = true;
             return false;
         }
@@ -466,8 +467,6 @@ internal static class MpvScreens
         }
     }
 
-    private static IntPtr Pointer(object o) => ((Il2CppObjectBase)o).Pointer;
-
     /// <summary>One gadget being played by mpv.</summary>
     private sealed class Screen
     {
@@ -537,7 +536,7 @@ internal static class MpvScreens
             }
             var block = b.NewBlock.Invoke(null);
             b.GetBlock.Invoke(_renderer, new[] { block });
-            b.SetBlockTexture.Invoke(block, new[] { PictureSlot, Bindings.As(_texture!, b.TextureType) });
+            b.SetBlockTexture.Invoke(block, new[] { PictureSlot, Game.As(_texture!, b.TextureType) });
             b.SetBlock.Invoke(_renderer, new[] { block });
             b.SetActive.Invoke(b.ScreenObject.Invoke(Gadget, null), new object[] { true });
             Mod.Log.Msg($"[mpv] drawing at {width}x{height}");

@@ -20,6 +20,9 @@ internal static unsafe class Game
     /// <summary>A method of whatever this object is.</summary>
     public static MethodInfo? Method(object on, string name) => Type.Of(il2cpp_object_get_class(Pointer(on))).GetMethod(name);
 
+    /// <summary>What a coroutine or lambda of the game belongs to.</summary>
+    public static object? Outer(object inner) => Type.Of(il2cpp_object_get_class(Pointer(inner))).GetField("<>4__this")?.GetValue(inner);
+
     /// <summary>A string the game keeps as a plain object.</summary>
     public static string Text(object o) => ReadString(Pointer(o));
 

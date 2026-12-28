@@ -135,6 +135,18 @@
       "length": 1132,
       "fingerprint": "0x7f19b6f679738097",
       "why": "A Remote Video Player appeared (PC: same method). Postfixed so the Video page knows them all."
+    },
+    "video_address": {
+      "rva": 69556168,
+      "length": 148,
+      "fingerprint": "0x511a5ff4a6dfbc43",
+      "why": "The address of a Remote Video Player's video is known (PC: same method). Prefixed to note it for mpv."
+    },
+    "video_load": {
+      "rva": 69556364,
+      "length": 304,
+      "fingerprint": "0x9ed985a3a1be7d8b",
+      "why": "The coroutine that starts the game's own video player (PC: same method). Ended early where mpv plays the video."
     }
   }
 }
