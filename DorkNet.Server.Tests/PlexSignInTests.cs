@@ -203,7 +203,7 @@ public sealed partial class PlexTests
         using var app = tv.Host(factory, clock);
         var admin = await AdminAsync(app, factory, tv, admin: true);
         await admin.SignInAsync();
-        var cinema = await Cinema.OpenAsync(app, factory, tv.Server);
+        var cinema = await Cinema.OpenAsync(app, factory);
         var (owner, guest) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: false));
         var pilot = cinema.Links.Create(FakePlex.Episode);
         async Task<string[]> Sent(int count)

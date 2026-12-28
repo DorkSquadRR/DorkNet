@@ -38,6 +38,7 @@ Photon-byte-patch jobs with one native library (`libdorknet.so`) injected via a
 - loads a second library, `libdorknet_mod.so`, with the PC mod's **Video** page
   for the watch ([Plex on Remote Video Players](deploy.md#plex-on-remote-video-players)).
   The server decides who can use it, with the same per-player switch as on PC.
+  YouTube videos play on PC only; the page says so when one is on.
 
 So the **same DNS, TLS, Photon and image-signing setup from
 [`deploy.md`](deploy.md) serves Quest** — every `*.<apex>` subdomain the PC

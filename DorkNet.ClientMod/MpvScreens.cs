@@ -1,5 +1,6 @@
 // Plays Plex titles on Remote Video Players with mpv instead of the game's
-// own video player, which only opens what Windows can decode.
+// own video player, which only opens what Windows can decode. Also YouTube
+// videos, which nothing but the PC mod plays.
 //
 // The room notices nothing: link, play state and position stay in the
 // player's synchronized values, so people without mpv (Quest, or no library
@@ -22,7 +23,10 @@
 //
 // mpv is only ever given an address the game itself resolved from a link of
 // our server's form. The value is synchronized, so anyone who may edit the
-// gadget can set it: anything else is left to the game.
+// gadget can set it: anything else is left to the game. A YouTube video's
+// link has only an id for us; the address comes from yt-dlp (YouTube.Look).
+// Viewers can get different versions of one, so the room counts its position
+// in sixtieths of a second there, not in the file's own pictures.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -45,6 +49,9 @@ internal static class MpvScreens
     private const double JoinTolerance = 1.5;
     private const float SeekPause = 5f;
     private const float OpenSeconds = 60f;     // then the game's own player gets a try
+    private const double YouTubeRate = 60;
+    private const int YouTubePart = 10 << 20;  // bytes; as yt-dlp asks for them
+    private const int MaxTries = 3;            // to play a YouTube video, before giving up
     private const float SpinnerDelay = 0.3f, SpinnerFade = 0.25f, SpinnerStep = 0.04f;
 
     private static readonly Regex Link = new(@"^plex/[0-9]{1,18}(-[0-9]{1,6})?-[0-9]{1,18}-[0-9a-f]{8,64}\.mp4\z", RegexOptions.CultureInvariant);
@@ -59,6 +66,7 @@ internal static class MpvScreens
     private static readonly Dictionary<IntPtr, string> Addresses = new(); // by gadget, as the game resolved them
     private static readonly Dictionary<IntPtr, Screen> Screens = new();
     private static readonly HashSet<(IntPtr, string)> GivenUp = new();
+    private static readonly Dictionary<(IntPtr, string), int> Tries = new(); // of YouTube videos
     private static readonly List<object> Loaders = new(); // gadgets whose ended coroutine is still noted
 
     /// <summary>Looks everything up; false leaves the game as it is.</summary>
@@ -132,13 +140,13 @@ internal static class MpvScreens
     }
 
     private static bool Wants(object gadget) =>
-        LinkOf(gadget) is { } link && Ready() && !GivenUp.Contains((Pointer(gadget), link));
+        LinkOf(gadget) is { } link && (YouTube.Here || YouTube.IdOf(link) is null) && Ready() && !GivenUp.Contains((Pointer(gadget), link));
 
     private static string? LinkOf(object gadget)
     {
         // Also asked before Ready, so without the bindings.
         var link = gadget.GetType().GetMethod("get_VideoUrl", Type.EmptyTypes)?.Invoke(gadget, null) as string;
-        return link is not null && Link.IsMatch(link) ? link : null;
+        return link is not null && (Link.IsMatch(link) || YouTube.IdOf(link) is not null) ? link : null;
     }
 
     /// <summary>The https address for a link, or null while the game hasn't
@@ -158,12 +166,13 @@ internal static class MpvScreens
     /// when the game's own player is in charge.</summary>
     public static (double Position, double Duration, double FrameRate)? Playing(object gadget) =>
         Screens.TryGetValue(Pointer(gadget), out var s) && s.Player.Loaded
-            ? (s.Player.Position, s.Player.Duration, s.Player.FrameRate)
+            ? (s.Player.Position, s.Player.Duration, s.PicturesPerSecond)
             : null;
 
     /// <summary>What a gadget's mpv is doing, or null without one.</summary>
     public static string? StateOf(object gadget) =>
         !Screens.TryGetValue(Pointer(gadget), out var s) ? null
+            : s.Problem is not null ? "failed"
             : !s.Player.Loaded ? "loading"
             : s.Player.Buffering || s.Player.Seeking || s.Player.Paused && !s.Player.Ready ? "buffering" : "playing";
 
@@ -204,9 +213,18 @@ internal static class MpvScreens
             var key = Pointer(gadget);
             if (Screens.ContainsKey(key) || !Wants(gadget) || Playback(b, gadget) == 0) continue;
             var link = LinkOf(gadget)!;
+            static void Log(string s) => Mod.Log.Msg("[mpv] " + s);
+            if (YouTube.IdOf(link) is { } video)
+            {
+                // Its address comes later; the loading animation shows already.
+                Screens[key] = new Screen(gadget, link, "", new MpvPlayer(verifyTls: true, Log)) { Video = video };
+                continue;
+            }
             if (Address(link, Addresses.GetValueOrDefault(key)) is not { } address) continue;
             Mod.Log.Msg("[mpv] opening a video");
-            Screens[key] = new Screen(gadget, link, address, new MpvPlayer(address, !Mod.Cfg.EnableTlsTrustBypass, s => Mod.Log.Msg("[mpv] " + s)));
+            var player = new MpvPlayer(!Mod.Cfg.EnableTlsTrustBypass, Log);
+            player.Open(address);
+            Screens[key] = new Screen(gadget, link, address, player);
         }
     }
 
@@ -221,8 +239,42 @@ internal static class MpvScreens
         if (playback == 0) return false; // the game has hidden the screen
 
         var player = s.Player;
+        if (s.Problem is not null) // the room goes on without us
+        {
+            player.Volume = 0;
+            player.Drawing(Spinner.Say(s.Problem), Spinner.Width, Spinner.Height);
+            s.Draw(b);
+            return true;
+        }
         if (s.Opened == 0) s.Opened = now;
+        if (s.Video is { } video && !s.Asked)
+        {
+            var found = YouTube.Look(video);
+            s.Problem = found.Problem;
+            if (found.Stream is { } stream)
+            {
+                Mod.Log.Msg("[mpv] opening a YouTube video");
+                player.Open(stream.Address, stream.Sound, stream.Agent, YouTubePart);
+                s.Asked = true;
+            }
+            s.Opened = s.Asked ? now : s.Opened;
+            Spin(s, now);
+            s.Draw(b);
+            return true;
+        }
         var error = player.Error ?? (!player.Loaded && now - s.Opened > OpenSeconds ? $"not open after {OpenSeconds:0} s" : null);
+        if (error is not null && s.Video is { } broken)
+        {
+            // An address can stop working half-way, when it's hours old.
+            var key = (Pointer(s.Gadget), s.Link);
+            var tries = Tries[key] = (now - s.Opened > OpenSeconds * 2 ? 0 : Tries.GetValueOrDefault(key)) + 1;
+            Mod.Log.Warning($"[mpv] couldn't play a YouTube video ({error}), try {tries} of {MaxTries}");
+            YouTube.Forget(broken);
+            if (tries < MaxTries) return false; // Scan starts over, at the room's place
+            Tries.Remove(key);
+            s.Problem = "YouTube stopped sending this video.";
+            return true;
+        }
         if (error is not null)
         {
             Mod.Log.Warning($"[mpv] couldn't play it ({error}); leaving it to the game's own player");
@@ -237,8 +289,8 @@ internal static class MpvScreens
             if (s.Rate == 0)
             {
                 // Fixed from here on: frame numbers mean nothing if it moves.
-                s.Rate = player.FrameRate;
-                Mod.Log.Msg($"[mpv] playing: {TimeSpan.FromSeconds(player.Duration):h\\:mm\\:ss} at {s.Rate:0.###} pictures per second");
+                s.Rate = s.PicturesPerSecond;
+                Mod.Log.Msg($"[mpv] playing: {TimeSpan.FromSeconds(player.Duration):h\\:mm\\:ss} at {player.FrameRate:0.###} pictures per second");
             }
             player.Looping = b.GetLooping.Invoke(controls, null) is true;
             Sync(b, s, controls, now);
@@ -285,10 +337,10 @@ internal static class MpvScreens
     {
         var (player, room) = (s.Player, frame / s.Rate);
         return string.Create(System.Globalization.CultureInfo.InvariantCulture, $$$"""
-            Picture: ${video-format}, ${video-params/w}x${video-params/h}, {{{s.Rate:0.###}}} fps${?video-bitrate:, ${video-bitrate}}
+            Picture: ${video-format}, ${video-params/w}x${video-params/h}, {{{player.FrameRate:0.###}}} fps${?video-bitrate:, ${video-bitrate}}
             Decoder: ${?hwdec-current==no:software}${!hwdec-current==no:${hwdec-current}}, drawn at ${osd-width}x${osd-height}
             Sound: ${audio-codec-name}, ${audio-params/hr-channels}, ${audio-params/samplerate} Hz${?audio-bitrate:, ${audio-bitrate}}, volume {{{player.Volume * 100:0}}}%
-            Source: {{{(s.Link.Count(c => c == '-') == 3 ? "converted by Plex" : "original")}}}, ${?file-format==mov,mp4,m4a,3gp,3g2,mj2:mp4}${!file-format==mov,mp4,m4a,3gp,3g2,mj2:${file-format}}
+            Source: {{{(s.Video is not null ? "YouTube" : s.Link.Count(c => c == '-') == 3 ? "converted by Plex" : "original")}}}, ${?file-format==mov,mp4,m4a,3gp,3g2,mj2:mp4}${!file-format==mov,mp4,m4a,3gp,3g2,mj2:${file-format}}
             Loaded ahead: {{{player.Ahead:0}}} s, ${cache-speed}{{{(player.Ready ? "" : ", not enough yet")}}}
             Dropped: ${decoder-frame-drop-count} decoding, ${frame-drop-count} drawing
             Sound to picture: ${avsync} s
@@ -387,7 +439,10 @@ internal static class MpvScreens
         public readonly string Link;
         private readonly string _address;
         public readonly MpvPlayer Player;
-        public double Rate;       // pictures per second, once known
+        public string? Video;     // a YouTube video's id
+        public bool Asked;        // whether it has the address of that
+        public string? Problem;   // why that doesn't play, to show instead
+        public double Rate;       // of the synced position, once the video is open
         public int? Frame;        // the synced position as we last saw or left it
         public bool Mine;
         public int? Held;         // the picture we stopped at with the room
@@ -404,6 +459,9 @@ internal static class MpvScreens
 
         public Screen(object gadget, string link, string address, MpvPlayer player) =>
             (Gadget, Link, _address, Player) = (gadget, link, address, player);
+
+        /// <summary>How many the room counts a second.</summary>
+        public double PicturesPerSecond => Video is null ? Player.FrameRate : YouTubeRate;
 
         /// <summary>To the tracks the room picked. Subtitle files are below
         /// the video's own address, so nothing else is ever opened.</summary>

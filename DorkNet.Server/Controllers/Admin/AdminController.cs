@@ -1881,6 +1881,7 @@ public class AdminController(
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
+            row.YouTubeDisabled,
             row.UpdatedAt,
         });
     }
@@ -1909,6 +1910,7 @@ public class AdminController(
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
+            row.YouTubeDisabled,
             row.UpdatedAt,
         });
     }
@@ -1936,6 +1938,7 @@ public class AdminController(
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
+            row.YouTubeDisabled,
             row.UpdatedAt,
         });
     }
@@ -1964,6 +1967,32 @@ public class AdminController(
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
+            row.YouTubeDisabled,
+            row.UpdatedAt,
+        });
+    }
+
+    public sealed record YouTubeToggleRequest(bool Disabled);
+
+    /// <summary>POST <c>api/admin/v1/settings/youtube</c> — whether room
+    /// owners can play YouTube videos on Remote Video Players. Turning it off
+    /// lets what's on play to its end, within a minute for players' mods to
+    /// hear of it.</summary>
+    [HttpPost("settings/youtube")]
+    public async Task<ActionResult> SetYouTubeDisabled([FromBody] YouTubeToggleRequest body)
+    {
+        var row = await serverSettings.SetYouTubeDisabledAsync(body.Disabled);
+        await LogAsync(body.Disabled ? "youtube_disabled" : "youtube_enabled", "system", 0, "");
+        await db.SaveChangesAsync();
+        return Ok(new
+        {
+            row.SignupsDisabled,
+            row.GlobalFriendsEnabled,
+            row.WeeklyChallengesCompletedRequired,
+            row.ProfanityFilterDisabled,
+            row.AllAvatarItemsOwned,
+            row.RoomBlobVersionClampDisabled,
+            row.YouTubeDisabled,
             row.UpdatedAt,
         });
     }
@@ -2080,6 +2109,7 @@ public class AdminController(
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
+            row.YouTubeDisabled,
             row.UpdatedAt,
         });
     }
@@ -2104,6 +2134,7 @@ public class AdminController(
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
+            row.YouTubeDisabled,
             row.UpdatedAt,
         });
     }

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Data;
+using DorkNet.Server.Services;
 using DorkNet.Server.Services.Plex;
 
 namespace DorkNet.Server.Controllers.API.Plex.V1;
@@ -18,7 +19,8 @@ namespace DorkNet.Server.Controllers.API.Plex.V1;
 [Authorize]
 [Route("api/plex/v1")]
 [PlexErrors]
-public sealed class PlexLibraryController(PlexService plex, PlexLinks links, PlexHistory history, DorkNetDbContext db) : ControllerBase
+public sealed class PlexLibraryController(
+    PlexService plex, PlexLinks links, PlexHistory history, PlexRooms rooms, ServerSettingsService settings, DorkNetDbContext db) : ControllerBase
 {
     private const int MaxPageSize = 100;
     private const int MaxResults = 40;
@@ -37,11 +39,16 @@ public sealed class PlexLibraryController(PlexService plex, PlexLinks links, Ple
     public sealed record NowPlayingRequest(string? VideoUrl);
 
     /// <summary>GET api/plex/v1/status: whether this player may use the
-    /// library. 404 without a Plex server.</summary>
+    /// library, and whether room owners may play YouTube videos. 404 when
+    /// there is neither.</summary>
     [HttpGet("status")]
     [PlexOpen]
     public async Task<IActionResult> Status(CancellationToken ct) =>
-        Ok(new { Enabled = await PlexAccess.AllowedAsync(db, this.RequireCurrentPlayerId(), ct) });
+        Ok(new
+        {
+            Enabled = plex.IsConfigured && await PlexAccess.AllowedAsync(db, this.RequireCurrentPlayerId(), ct),
+            YouTube = !await settings.IsYouTubeDisabledAsync(),
+        });
 
     /// <summary>GET api/plex/v1/continue: what this player left part-way, and
     /// the next episodes of what they follow, last watched first.</summary>
@@ -167,9 +174,12 @@ public sealed class PlexLibraryController(PlexService plex, PlexLinks links, Ple
     public async Task<IActionResult> NowPlaying([FromBody] NowPlayingRequest body, CancellationToken ct) =>
         Ok(new
         {
-            Title = links.Read(body.VideoUrl, allowExpired: true) is long id
-                ? (await plex.GetItemAsync(id, ct))?.FullTitle
-                : null,
+            Title = links.Open(body.VideoUrl, allowExpired: true) switch
+            {
+                { Video: not null } link => rooms.Where(this.RequireCurrentPlayerId()) is var (instance, _) ? rooms.Name(instance, link) : null,
+                { } link => (await plex.GetItemAsync(link.Title, ct))?.FullTitle,
+                null => null,
+            },
         });
 
     private static TilePage Page(IReadOnlyList<PlexItem> items, int total, bool wide = false, bool inside = false) =>
@@ -185,19 +195,21 @@ public sealed class PlexLibraryController(PlexService plex, PlexLinks links, Ple
 internal sealed class PlexOpenAttribute : Attribute, IFilterMetadata;
 
 /// <summary>404 without a Plex server, 403 without access, 503 while Plex
-/// doesn't answer.</summary>
+/// doesn't answer. What's open works without Plex, for YouTube videos.</summary>
 [AttributeUsage(AttributeTargets.Class)]
 internal sealed class PlexErrorsAttribute : Attribute, IAsyncActionFilter
 {
     public async Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
     {
         var (controller, http) = ((ControllerBase)context.Controller, context.HttpContext);
-        if (!http.RequestServices.GetRequiredService<PlexService>().IsConfigured)
+        var open = context.Filters.OfType<PlexOpenAttribute>().Any();
+        if (!http.RequestServices.GetRequiredService<PlexService>().IsConfigured
+            && (!open || await http.RequestServices.GetRequiredService<ServerSettingsService>().IsYouTubeDisabledAsync()))
         {
             context.Result = controller.NotFound();
             return;
         }
-        if (!context.Filters.OfType<PlexOpenAttribute>().Any()
+        if (!open
             && !await PlexAccess.AllowedAsync(http.RequestServices.GetRequiredService<DorkNetDbContext>(),
                 controller.RequireCurrentPlayerId(), http.RequestAborted))
         {

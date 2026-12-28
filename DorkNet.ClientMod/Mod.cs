@@ -176,6 +176,10 @@ public class Mod : MelonMod
         // file: the game's own player and the server's converted MP4. See
         // MpvScreens.
         public static bool   MpvPlayer = true;
+
+        // Play YouTube videos too, which takes mpv and UserData/yt-dlp. false:
+        // this PC never asks YouTube for anything. See YouTube.
+        public static bool   YouTube = true;
     }
     public override void OnInitializeMelon()
     {
@@ -279,6 +283,7 @@ public class Mod : MelonMod
                                        prefix: nameof(MpvScreens.Resolved_Prefix))
                         && TryPatchByName(gadget + "+PFGECCOMNCL", "MoveNext",
                                           prefix: nameof(MpvScreens.Load_Prefix));
+            if (_mpvArmed && Cfg.YouTube) YouTube.Prepare(Path.Combine(ResolveUserDataDirectory(), "yt-dlp"));
         }
 
         // Rec Royale night mode: armed when enabled OR when a hotkey is set
@@ -525,6 +530,7 @@ public class Mod : MelonMod
             if (TryGetConfigValue(r, "AutoCreateAccount", out v))                 Cfg.AutoCreateAccount = v.GetBoolean();
             if (TryGetConfigValue(r, "WatchVideoPage", out v))                    Cfg.WatchVideoPage = v.GetBoolean();
             if (TryGetConfigValue(r, "MpvPlayer", out v))                         Cfg.MpvPlayer = v.GetBoolean();
+            if (TryGetConfigValue(r, "YouTube", out v))                           Cfg.YouTube = v.GetBoolean();
             if (TryGetConfigValue(r, "QuestMaxTeamSize", out v))                  Cfg.QuestMaxTeamSize = v.GetInt32();
             if (TryGetConfigValue(r, "QuestMaxTeamSizeRooms", out v) && v.ValueKind == JsonValueKind.Array)
             {

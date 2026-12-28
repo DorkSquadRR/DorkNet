@@ -266,6 +266,19 @@ public class ServerSettingsService(DorkNetDbContext db)
         return existing;
     }
 
+    /// <summary>See <see cref="ServerSettingsEntity.YouTubeDisabled"/>.</summary>
+    public Task<bool> IsYouTubeDisabledAsync() =>
+        db.ServerSettings.AsNoTracking().AnyAsync(s => s.Id == RowId && s.YouTubeDisabled);
+
+    public async Task<ServerSettingsEntity> SetYouTubeDisabledAsync(bool disabled)
+    {
+        var existing = await GetTrackedRowAsync();
+        existing.YouTubeDisabled = disabled;
+        existing.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        return existing;
+    }
+
     /// <summary>Whether the CDN's PersistedRoomData version clamp for the
     /// March-2023 client is bypassed. Off by default (clamp active) — see
     /// <see cref="ServerSettingsEntity.RoomBlobVersionClampDisabled"/> and

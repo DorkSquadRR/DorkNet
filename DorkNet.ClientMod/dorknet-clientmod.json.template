@@ -4,6 +4,7 @@
   "AutoCreateAccount": false,
   "WatchVideoPage": true,
   "MpvPlayer": true,
+  "YouTube": true,
   "EnableDebugConsole": false,
   "DebugConsoleToggleKey": "BackQuote",
   "DevCommands": [],

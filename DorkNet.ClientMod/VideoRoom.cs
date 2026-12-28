@@ -4,7 +4,8 @@
 // Every few seconds each viewer's mod tells the server how its video players
 // are doing, and hears which subtitles and sound the room's owner picked (see
 // POST api/plex/v1/room/report). VideoWatchPage shows the owner the result.
-// Only the server's own links are reported.
+// Only the server's own links are reported, and YouTube videos only by those
+// whose mod can play them.
 //
 // A title starts for everyone at once: whoever picks it holds it at the first
 // picture until every viewer has loaded the beginning (POST room/ready), then
@@ -167,7 +168,7 @@ internal static class VideoRoom
                     h.Room = (json.GetProperty("Players").GetInt32(), json.GetProperty("Watching").GetInt32(), json.GetProperty("Ready").GetInt32());
             });
         }
-        var here = StateOf(b, h.Gadget) is "playing" or "paused";
+        var here = StateOf(b, h.Gadget) is "playing" or "paused" or "failed"; // the others can go on
         if (Enough(now - h.Since, here, h.NoAnswer ? null : h.Room, h.NoAnswer)) StopWaiting(b);
     }
 
@@ -195,7 +196,7 @@ internal static class VideoRoom
             : noAnswer && waited >= SilentSeconds);
 
     private static string StateOf(Plex.Bindings b, object gadget) =>
-        MpvScreens.StateOf(gadget) is ("loading" or "buffering") and var busy ? busy
+        MpvScreens.StateOf(gadget) is ("loading" or "buffering" or "failed") and var busy ? busy
             : Plex.Progress(b, gadget) is null ? "loading"
             : Plex.Playback(b, gadget) == 2 ? "playing" : "paused";
 
@@ -238,7 +239,7 @@ internal static class VideoRoom
         {
             if (now.Count == MaxReported) break;
             var url = Plex.VideoUrl(b, gadget);
-            if (!url.StartsWith("plex/", StringComparison.Ordinal) || Plex.Playback(b, gadget) == 0) continue;
+            if (!(YouTube.IdOf(url) is null ? url.StartsWith("plex/", StringComparison.Ordinal) : YouTube.Here) || Plex.Playback(b, gadget) == 0) continue;
             var known = Playing.FirstOrDefault(w => Game.Pointer(w.Gadget) == Game.Pointer(gadget) && w.Url == url);
             if (known is null) AskSoon(); // its tracks, before the first picture if possible
             now.Add(known ?? new Watched(gadget, url));
@@ -323,6 +324,8 @@ internal static class VideoRoom
                 Picked[url] = new(Read(s.GetProperty("Subtitles")), Read(s.GetProperty("Sound")));
                 var next = s.TryGetProperty("Next", out var title) ? title.GetString() : null;
                 foreach (var w in Playing.Where(w => w.Url == url && w.NextTries == 0)) w.Next = next;
+                // Finding its address takes a while, so begin now.
+                if (YouTube.Here && s.TryGetProperty("NextVideo", out var video) && video.GetString() is { Length: > 0 } id) YouTube.Look(id);
             }
         });
     }

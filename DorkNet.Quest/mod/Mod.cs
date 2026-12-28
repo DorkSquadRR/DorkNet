@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -30,6 +31,18 @@ internal static class MpvScreens
     public static bool ShowStats;
     public static string? StateOf(object _) => null;
     public static (double Position, double Duration, double Rate)? Playing(object _) => null;
+}
+
+/// <summary>Nor yt-dlp: YouTube videos play for players on PC.</summary>
+internal static partial class YouTube
+{
+    public const string Unavailable = "This is a YouTube video. Those only play for players on PC.";
+    public static bool Allowed;
+    public static bool Here => false;
+    public static Opened Look(string _) => new(null, Unavailable);
+    public static Video? Known(string _) => null;
+    public static void Search(string _, Action<IReadOnlyList<Video>?> done) => done(null);
+    public static void Picture(string _, bool _1, Action<byte[]?> done) => done(null);
 }
 
 /// <summary>Called by libdorknet.so on the game's main thread.
