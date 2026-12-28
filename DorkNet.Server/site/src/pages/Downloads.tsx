@@ -14,6 +14,7 @@ const fmtDate = (iso?: string) => {
 const PLATFORMS = [
   { id: 'pc', title: 'PC', hint: 'Windows, with or without a VR headset.' },
   { id: 'quest', title: 'Meta Quest', hint: 'Needs developer mode on your headset and a USB cable.' },
+  { id: 'frame', title: 'Steam Frame', hint: 'Experimental. Installed from your computer with FramePort.' },
 ];
 
 // What each file is for, in players' terms. Keyed by the ids publish.py writes.
@@ -42,6 +43,13 @@ function describe(f: DownloadFile, rel: DownloadRelease): { title: string; prima
         title: 'Install scripts',
         body: <>Prefer the command line? Unzip these next to the Quest app and run <code className="text-ink-200">install.cmd</code> (Windows)
           or <code className="text-ink-200">install.sh</code> (macOS / Linux). Needs adb.</>,
+      };
+    case 'frame':
+      return {
+        title: 'Steam Frame app', primary: true,
+        body: <>The Quest app, converted for the Steam Frame. Add the file
+          in <a className="text-brand-300 hover:text-brand-200" href="https://github.com/spoopyghosty0/frameport" target="_blank" rel="noreferrer">FramePort</a>,
+          leave its patches as they are, and install it on your headset. Allow the microphone when the game asks.</>,
       };
     default:
       return { title: f.name, body: null };

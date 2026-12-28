@@ -23,6 +23,7 @@ read, and the same files are kept as Jenkins artifacts
 | `DorkNet-2023.03-PC-Patch.zip` | MelonLoader, mpv, yt-dlp, mod, config template, Steam stub, `manifest.json`; no game files | `tools/build_pc.py patcher` → `dorknet-clientpatch-march_2023_03_21.zip` |
 | `DorkNet-2023.03-Quest.xapk` | patched APK + OBB, for the browser installer or SideQuest | `DorkNet.Quest/scripts/build.py build` → `DorkNet-Quest-<ver>/DorkNet-<ver>.xapk` |
 | `DorkNet-2023.03-Quest-Installer.zip` | `install.cmd` / `install.ps1` / `install.sh` + README, unzipped next to the `.xapk` | the same package folder |
+| `DorkNet-2023.03-Steam-Frame.xapk` | the Quest build converted for the Steam Frame, installed with FramePort (`docs/quest.md` → Steam Frame) | `DorkNet.Quest/scripts/build_frame.py` → `DorkNet-Frame-<ver>/DorkNet-<ver>-Steam-Frame.xapk` |
 
 The build scripts keep their own names: the launcher downloads
 `dorknet-clientpatch-<VersionKey>.zip` from GitHub Releases by that exact
@@ -37,7 +38,13 @@ build stops with "can't open .7z files". They also include pinned builds of
 The Quest package has mpv too; `DorkNet.Quest/scripts/build.py` downloads and
 checks that one.
 
-The full PC client and the Quest packages contain game files. Keep the bucket
+The Steam Frame version is made with
+[FramePort](https://github.com/spoopyghosty0/frameport) and OVRPort.
+They aren't in the agent image: `build_frame.py` downloads them once into the
+`dorknet_cache` volume, each pinned by hash, so an existing agent needs no
+rebuild. It does need Python 3.11, which the image has.
+
+The full PC client and the Quest and Steam Frame packages contain game files. Keep the bucket
 internal and the site behind an access proxy; don't publish them anywhere
 public.
 
@@ -74,7 +81,7 @@ Resolve a table for another build locally with `build.py build --dump-cs`.
   - `DorkNet.ClientMod/`, `tools/build_pc.py` and `tools/patch_metadata.py`
     (plus its tests, `tools/test_patch_metadata.py`, which every PC build runs
     first) rebuild PC;
-  - `DorkNet.Quest/` rebuilds Quest, and so do the `DorkNet.ClientMod/`
+  - `DorkNet.Quest/` rebuilds Quest and the Steam Frame version, and so do the `DorkNet.ClientMod/`
     files compiled into it (`MpvPlayer.cs`, `MpvScreens.cs`, `Plex.cs`,
     `Spinner.cs`, `VideoRoom.cs`, `VideoVolume.cs`, `VideoWatchPage.cs`,
     `WatchUi.cs`, `YouTubeVideo.cs`);
@@ -90,7 +97,9 @@ Resolve a table for another build locally with `build.py build --dump-cs`.
   and its scratch folders after each run; without a checkout, Jenkins treats
   every push as a change.
 - **Build with Parameters** runs a manual build:
-  - `PLATFORMS` (both / pc / quest), and `PC_FULL_CLIENT` for the full PC client;
+  - `PLATFORMS` (both / pc / quest), `PC_FULL_CLIENT` for the full PC client, and
+    `STEAM_FRAME` to convert the Quest build for the Steam Frame too (both on by
+    default);
   - snapshot tags, and per-run repository overrides;
   - `PUBLISH_DOWNLOADS` (on by default) to publish to the downloads bucket.
 
