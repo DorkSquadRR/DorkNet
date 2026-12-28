@@ -233,9 +233,11 @@ shows together on a Remote Video Player (the Maker Pen gadget). While one
 stands in the room, the room's page in the watch has a **Video** button, in VR
 and in screen mode. It opens a page in the watch's own style:
 
-- **The library**, for players an admin allows: posters, seasons and episodes,
+- **The Plex library**, for players an admin allows: posters, seasons and episodes,
   and search. What you pick plays for everyone in the room, also for players
   without the mod.
+- **YouTube**, for the room's owners and co-owners, also on a server without
+  Plex: see [below](#youtube-on-remote-video-players).
 - **What's playing**, for everyone in the room while something is on: a bar at
   the bottom, and the **Now playing** tab. With several players in the room,
   the bar switches between them. It works for any video.
@@ -318,8 +320,35 @@ AV1, any sound format, styled subtitles. The PC packages built by
 [Windows build](https://github.com/shinchiro/mpv-winbuild-cmake/releases)) in
 `UserData/mpv/`. Players without it, or on Quest, see the converted video at
 the same position. Sound gets quieter with
-distance but has no direction. `"MpvPlayer": false` turns it off. Only Plex
-links go to mpv; other videos stay with the game's player.
+distance but has no direction. `"MpvPlayer": false` turns it off. Only Plex and
+YouTube videos go to mpv; others stay with the game's player.
+
+### YouTube on Remote Video Players
+
+The same **Video** page has a **YouTube** tab for the room's owners and
+co-owners. Search, or paste a video's link, and press play. It works like a
+Plex title: everyone starts together and stays in sync, with the same seek bar,
+queue, volume, **Everyone can control** and Stats for nerds.
+
+- **Each PC gets the video from YouTube itself**, up to 1080p. The server only
+  passes on which video is on, so it carries none of the traffic. YouTube sees
+  each viewer's address, as it does when they open its website.
+- **PC only, and it needs the mod with mpv.** Players on Quest see
+  "YouTube videos play for players on PC only." in the watch, and nobody waits
+  for them.
+- **Public videos only.** Private, members-only and age-restricted videos and
+  livestreams don't play. There are no subtitles, quality menu, or places in
+  Continue watching and History.
+
+The mod uses [yt-dlp](https://github.com/yt-dlp/yt-dlp) for this, which the PC
+packages include. If you installed the mod by hand, put `yt-dlp.exe` from its
+[releases](https://github.com/yt-dlp/yt-dlp/releases) in `UserData/yt-dlp/`,
+and next to it, as `qjs.exe`, the `qjs-windows-x86_64.exe` of
+[QuickJS-ng](https://github.com/quickjs-ng/quickjs/releases). YouTube changes
+often, so the mod lets yt-dlp update itself from those releases, at most once a
+day and only when someone uses it. `"YouTube": false` in
+`dorknet-clientmod.json` turns all of it off for you, and an admin can turn it
+off for the server ([`docs/admin.md`](docs/admin.md#youtube-on-video-players)).
 
 ### RRO quest team size (opt-in)
 

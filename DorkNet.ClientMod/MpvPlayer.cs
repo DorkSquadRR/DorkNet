@@ -15,6 +15,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace DorkNet.ClientMod;
@@ -31,7 +32,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
     private static IntPtr _library;
 
     private readonly Action<string> _log;
-    private readonly string _url, _secret; // the secret is what mustn't be logged
+    private volatile string _secret = ""; // what mustn't be logged
     private readonly IntPtr _mpv;
     private readonly IntPtr _render;
     private readonly AutoResetEvent _wake = new(false);
@@ -73,11 +74,12 @@ internal sealed unsafe class MpvPlayer : IDisposable
         }
     }
 
-    /// <summary>Starts loading, paused. <paramref name="log"/> may be called
-    /// from any thread, and never gets to see the address.</summary>
-    public MpvPlayer(string url, bool verifyTls, Action<string> log)
+    /// <summary>Paused, and without a video until <see cref="Open"/>. A
+    /// <see cref="Drawing"/> shows already. <paramref name="log"/> may be
+    /// called from any thread, and never gets to see an address.</summary>
+    public MpvPlayer(bool verifyTls, Action<string> log)
     {
-        (_url, _secret, _log) = (url, url.Split('?')[0], log);
+        _log = log;
         _mpv = Native.mpv_create();
         if (_mpv == IntPtr.Zero) throw new InvalidOperationException("mpv didn't start");
         try
@@ -143,7 +145,26 @@ internal sealed unsafe class MpvPlayer : IDisposable
         // A black picture until the first one is there, for Drawing. Not an
         // option above: it needs the renderer.
         Command(0, "set", "force-window", "immediate");
-        Command(0, "loadfile", url);
+    }
+
+    /// <summary>Starts loading a video. Once for each player.</summary>
+    /// <param name="sound">Where its sound is, when that's a file of its own.</param>
+    /// <param name="agent">The browser to ask as.</param>
+    /// <param name="part">Asks for this many bytes at a time, for servers that
+    /// send a whole file slowly.</param>
+    public void Open(string url, string? sound = null, string? agent = null, int part = 0)
+    {
+        _secret = url.Split('?')[0];
+        if (agent is not null) Command(0, "set", "user-agent", agent);
+        if (part > 0)
+        {
+            // Depending on the build, one or the other does the downloading.
+            Command(0, "set", "stream-lavf-o", FormattableString.Invariant($"request_size={part}"));
+            Command(0, "set", "curl-max-request-size", part.ToString(CultureInfo.InvariantCulture));
+        }
+        // "%n%" says how long a value is, whatever is in it.
+        if (sound is null) Command(0, "loadfile", url);
+        else Command(0, "loadfile", url, "replace", "-1", $"audio-files-append=%{Encoding.UTF8.GetByteCount(sound)}%{sound}");
     }
 
     /// <summary>The file is open, and its length and frame rate are known.</summary>
@@ -476,7 +497,13 @@ internal sealed unsafe class MpvPlayer : IDisposable
 
     /// <summary>The address opens the video for whoever has it, so it stays
     /// out of the log.</summary>
-    private string Clean(string text) => text.Replace(_secret, "<video>", StringComparison.OrdinalIgnoreCase);
+    private string Clean(string text)
+    {
+        if (_secret is { Length: > 0 } secret) text = text.Replace(secret, "<video>", StringComparison.OrdinalIgnoreCase);
+        return AnyAddress.Replace(text, "<address>");
+    }
+
+    private static readonly Regex AnyAddress = new(@"https?://\S+", RegexOptions.CultureInvariant);
 
     private static string Text(IntPtr utf8) => Marshal.PtrToStringUTF8(utf8) ?? "";
 

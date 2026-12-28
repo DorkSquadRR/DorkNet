@@ -117,5 +117,11 @@ public class ServerSettingsEntity
     /// See <see cref="Services.CircuitsV2LimitSettings"/>.</summary>
     public string CircuitsV2LimitsJson { get; set; } = string.Empty;
 
+    /// <summary>When true, nobody can play YouTube videos on Remote Video
+    /// Players any more. Otherwise a room's owners can, from the watch; the
+    /// videos go from YouTube to each player's PC, not through this
+    /// server.</summary>
+    public bool YouTubeDisabled { get; set; }
+
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

@@ -42,6 +42,14 @@ internal static class Spinner
         return text.ToString();
     }
 
+    /// <summary>Text of our own in the middle instead, to stay.</summary>
+    public static string Say(string text)
+    {
+        var said = new StringBuilder();
+        Shape(said, 0x000000, 0.45).Append($"m 0 0 l {Width * Fine} 0 {Width * Fine} {Height * Fine} 0 {Height * Fine}\n");
+        return said.Append(CultureInfo.InvariantCulture, $"{{\\an5\\pos({Width / 2},{Height / 2})\\fs38\\bord0\\shad0\\1c&HFFFFFF&}}{text}").ToString();
+    }
+
     private static double Ease(double x) => x * x * (3 - 2 * x);
 
     private static string Clear(double solid) => ((int)Math.Round(255 * (1 - solid))).ToString("X2", CultureInfo.InvariantCulture);

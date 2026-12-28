@@ -21,7 +21,9 @@ namespace DorkNet.Server.Controllers.API.Plex.V1;
 /// to the room's owner and co-owners, with or without library access; they can
 /// let everyone in the room pick tracks and quality (<see cref="Control"/>).
 /// <see cref="Queue"/> is for players with library access: an owner adds to
-/// the queue, anyone else suggests.
+/// the queue, anyone else suggests. YouTube videos (<see cref="YouTube"/>) are
+/// for owners alone, unless an admin has turned them off; viewers' mods get
+/// them from YouTube, so tracks and quality are not for the room to pick.
 /// A video goes by the player's "Video Url", which only this server can sign.
 /// </summary>
 [ApiController]
@@ -32,12 +34,13 @@ namespace DorkNet.Server.Controllers.API.Plex.V1;
 [RequestSizeLimit(8 * 1024)]
 public sealed class PlexRoomController(
     PlexService plex, PlexLinks links, PlexRooms rooms, PlexHistory history, PlexUpNext upNext, PlexWatching watching,
-    DorkNetDbContext db) : ControllerBase
+    ServerSettingsService settings, DorkNetDbContext db) : ControllerBase
 {
     private const int MaxScreens = 4;
     private const double MaxSeconds = 1_000_000;
     private const double AnnounceSeconds = 60; // before the end
     private const int MaxQueued = 50, MaxSuggestions = 3; // for a room, and from one player
+    private const int MaxNameLength = 120; // of a YouTube video; YouTube allows 100
     private const int MaxSearches = 30, MaxAdded = 10; // of subtitles, for one player in an hour
     private static readonly HashSet<string> States = ["loading", "playing", "paused", "buffering", "failed"];
 
@@ -63,7 +66,12 @@ public sealed class PlexRoomController(
     /// <param name="Now">A press on "Play now", not the end of the video.</param>
     public sealed record NextRequest(string? VideoUrl, bool Now);
     public sealed record AutoplayRequest(string? VideoUrl, bool On);
-    public sealed record QueueRequest(long Title);
+
+    /// <param name="Title">A Plex title, or 0 with the next two.</param>
+    /// <param name="Video">A YouTube video's id.</param>
+    /// <param name="Name">What that is called.</param>
+    public sealed record QueueRequest(long Title, string? Video = null, string? Name = null);
+    public sealed record YouTubeRequest(string? Video, string? Name);
 
     /// <param name="Change">"accept" (a suggestion), "first" or "remove".</param>
     public sealed record QueueEditRequest(string? Entry, string? Change);
@@ -87,27 +95,31 @@ public sealed class PlexRoomController(
         var answers = new List<object>();
         foreach (var ((screen, link), viewing) in screens.Zip(viewings))
         {
-            string? next = null;
+            PlexUpNext.Upcoming? next = null;
             if (screen.State is "playing" or "paused")
                 try
                 {
                     await FinishAddingAsync(instance, link, ct);
-                    if (rooms.Moved(me, link.Title, screen.Position) && await plex.GetItemAsync(link.Title, ct) is { } item)
-                        await history.SaveAsync(me, item, viewing.Position, ct);
-                    await watching.HeardAsync(instance, link.Title, viewing, ct);
+                    if (link.Video is null)
+                    {
+                        if (rooms.Moved(me, link.Title, screen.Position) && await plex.GetItemAsync(link.Title, ct) is { } item)
+                            await history.SaveAsync(me, item, viewing.Position, ct);
+                        await watching.HeardAsync(instance, link.Title, viewing, ct);
+                    }
                     if (screen.Length > 0 && screen.Length - screen.Position <= AnnounceSeconds)
                         next = await upNext.AnnounceAsync(instance, roomId, link, ct);
                 }
                 catch (PlexUnavailableException) { /* the tracks don't depend on it */ }
             var choice = rooms.Choice(instance, link);
-            answers.Add(new { screen.VideoUrl, choice.Subtitles, choice.Sound, Next = next });
+            answers.Add(new { screen.VideoUrl, choice.Subtitles, choice.Sound, Next = next?.Title, NextVideo = next?.Queued?.Video });
         }
         return Ok(new { Screens = answers });
     }
 
     /// <summary>POST api/plex/v1/room/ready: how many players are in the
     /// caller's room, how many of them say they have the title open, and how
-    /// many of those have loaded it.</summary>
+    /// many of those have loaded it. Those who can't play it don't count as
+    /// having it open: nobody waits for them.</summary>
     [HttpPost("ready")]
     public IActionResult Ready([FromBody] ViewRequest body)
     {
@@ -117,7 +129,7 @@ public sealed class PlexRoomController(
         return Ok(new
         {
             Players = viewers.Count(),
-            Watching = viewers.Count(v => v is not null),
+            Watching = viewers.Count(v => v is { State: not "failed" }),
             Ready = viewers.Count(v => v?.State is "playing" or "paused"),
         });
     }
@@ -158,8 +170,9 @@ public sealed class PlexRoomController(
                 Next = (object?)null, Autoplay = true, Queue = queue,
             });
         await FinishAddingAsync(instance, link, ct);
-        if (await plex.GetItemAsync(link.Title, ct) is not { } item) return NotFound();
-        var tracks = plex.Tracks(item, converted: link.Kbps > 0);
+        var item = link.Video is null ? await plex.GetItemAsync(link.Title, ct) : null;
+        if (item is null && link.Video is null) return NotFound();
+        var tracks = item is null ? [] : plex.Tracks(item, converted: link.Kbps > 0);
         var choice = rooms.Choice(instance, link);
         var viewers = rooms.Viewers(instance, roomId, link.Title);
         var next = await upNext.FindAsync(instance, link, ct);
@@ -173,7 +186,7 @@ public sealed class PlexRoomController(
             Subtitle = choice.Subtitles?.Id,
             Sound = choice.Sound?.Id,
             Adding = rooms.Adding(instance, link) is var (language, failed) ? new { Language = language, Failed = failed } : null,
-            Qualities = plex.Qualities(item).Prepend(new PlexQuality(0, plex.OriginalQuality(item))),
+            Qualities = item is null ? [] : plex.Qualities(item).Prepend(new PlexQuality(0, plex.OriginalQuality(item))),
             Quality = link.Kbps,
             Players = names.Select(p => new { Name = p.DisplayName.Length > 0 ? p.DisplayName : p.Username, Viewing = viewers[p.Id] })
                 .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
@@ -185,7 +198,7 @@ public sealed class PlexRoomController(
                     Drift = p.Viewing?.Drift ?? 0,
                     AnyFormat = p.Viewing?.AnyFormat ?? false,
                 }),
-            Next = next is null ? null : new { Title = next.Item.FullTitle, Queued = next.Queued is not null },
+            Next = next is null ? null : new { next.Title, Queued = next.Queued is not null },
             Autoplay = rooms.Autoplay(instance, link),
             Queue = queue,
         });
@@ -206,6 +219,27 @@ public sealed class PlexRoomController(
         return Ok(new { play?.Url, play?.Title });
     }
 
+    /// <summary>POST api/plex/v1/room/youtube: the value to put in a player's
+    /// "Video Url" for a YouTube video. For the room's owners.</summary>
+    [HttpPost("youtube")]
+    public async Task<IActionResult> YouTube([FromBody] YouTubeRequest body, CancellationToken ct)
+    {
+        if (YouTubeId.Number(body.Video) is not long number) return BadRequest();
+        if (await settings.IsYouTubeDisabledAsync() || await OwnedInstanceAsync(ct) is not var (instance, _)) return Forbid();
+        var name = NameOf(body.Name);
+        rooms.SetName(instance, number, name);
+        return Ok(new PlexPlay(links.CreateVideo(body.Video)!, name));
+    }
+
+    /// <summary>A video's name as one short line. It comes from a player.</summary>
+    private static string NameOf(string? given)
+    {
+        var name = string.Join(' ', new string((given ?? "").Select(c => char.IsControl(c) ? ' ' : c).ToArray())
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        if (name.Length > MaxNameLength) name = name[..(char.IsHighSurrogate(name[MaxNameLength - 1]) ? MaxNameLength - 1 : MaxNameLength)];
+        return name.Length > 0 ? name : "YouTube video";
+    }
+
     /// <summary>POST api/plex/v1/room/autoplay: whether something may follow
     /// this video by itself. On until turned off, for this one video.</summary>
     [HttpPost("autoplay")]
@@ -218,20 +252,28 @@ public sealed class PlexRoomController(
     }
 
     /// <summary>POST api/plex/v1/room/queue: adds a title for the room to
-    /// watch, or suggests it when the room isn't the caller's. Result is
-    /// "added", "suggested", "there" (already) or "full".</summary>
+    /// watch, or suggests it when the room isn't the caller's. A YouTube video
+    /// only an owner can add. Result is "added", "suggested", "there"
+    /// (already) or "full".</summary>
     [HttpPost("queue")]
     public async Task<IActionResult> Queue([FromBody] QueueRequest body, CancellationToken ct)
     {
         var me = this.RequireCurrentPlayerId();
-        if (!await PlexAccess.AllowedAsync(db, me, ct)) return Forbid();
-        if (rooms.Where(me) is not var (instance, _)
-            || await plex.GetItemAsync(body.Title, ct) is not { } item || !plex.CanPlay(item)) return NotFound();
         var suggested = await OwnedInstanceAsync(ct) is null;
+        var title = body.Title;
+        if (body.Video is not null)
+        {
+            if (YouTubeId.Number(body.Video) is not long number) return BadRequest();
+            if (suggested || await settings.IsYouTubeDisabledAsync()) return Forbid();
+            title = number;
+        }
+        else if (!await PlexAccess.AllowedAsync(db, me, ct)) return Forbid();
+        else if (!plex.IsConfigured || await plex.GetItemAsync(title, ct) is not { } item || !plex.CanPlay(item)) return NotFound();
+        if (rooms.Where(me) is not var (instance, _)) return NotFound();
         var result = "full";
         var stored = rooms.EditQueue(instance, queue =>
         {
-            var known = queue.FirstOrDefault(q => q.Title == item.Id);
+            var known = queue.FirstOrDefault(q => q.Title == title);
             if (known is { Suggested: true } && !suggested)
             {
                 // The owner wants it too.
@@ -242,7 +284,8 @@ public sealed class PlexRoomController(
                 : queue.Count >= MaxQueued || suggested && queue.Count(q => q.Suggested && q.By == me) >= MaxSuggestions ? "full"
                 : suggested ? "suggested" : "added";
             return result is "there" or "full" ? queue
-                : [.. queue, new PlexQueued(Guid.NewGuid().ToString("N"), item.Id, me, suggested)];
+                : [.. queue, new PlexQueued(Guid.NewGuid().ToString("N"), title, me, suggested,
+                    body.Video, body.Video is null ? null : NameOf(body.Name))];
         });
         return stored ? Ok(new { Result = result }) : StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
@@ -283,7 +326,7 @@ public sealed class PlexRoomController(
     [HttpPost("choose")]
     public async Task<IActionResult> Choose([FromBody] ChooseRequest body, CancellationToken ct)
     {
-        if (links.Open(body.VideoUrl, allowExpired: true) is not { } link) return NotFound();
+        if (links.Open(body.VideoUrl, allowExpired: true) is not { Video: null } link) return NotFound();
         if (body.Kind is not ("subtitles" or "sound")) return BadRequest();
         if (await ControlledInstanceAsync(ct) is not { } instance) return Forbid();
         PlexTrack? track = null;
@@ -305,7 +348,7 @@ public sealed class PlexRoomController(
     [HttpPost("subtitles/search")]
     public async Task<IActionResult> FindSubtitles([FromBody] FindSubtitlesRequest body, CancellationToken ct)
     {
-        if (links.Open(body.VideoUrl, allowExpired: true) is not { } link) return NotFound();
+        if (links.Open(body.VideoUrl, allowExpired: true) is not { Video: null } link) return NotFound();
         if (body.Language is not { Length: 2 } language || !language.All(char.IsAsciiLetterLower)) return BadRequest();
         if (await ControlledInstanceAsync(ct) is not { } instance) return Forbid();
         if (!rooms.Allow("find-subtitles", this.RequireCurrentPlayerId(), MaxSearches, TimeSpan.FromHours(1)))
@@ -323,7 +366,7 @@ public sealed class PlexRoomController(
     [HttpPost("subtitles/add")]
     public async Task<IActionResult> AddSubtitles([FromBody] AddSubtitlesRequest body, CancellationToken ct)
     {
-        if (links.Open(body.VideoUrl, allowExpired: true) is not { } link) return NotFound();
+        if (links.Open(body.VideoUrl, allowExpired: true) is not { Video: null } link) return NotFound();
         if (await ControlledInstanceAsync(ct) is not { } instance) return Forbid();
         if (rooms.Found(instance, link.Title) is not { } search || search.Subtitles.FirstOrDefault(f => f.Id == body.Id) is not { } found
             || await plex.GetItemAsync(link.Title, ct) is not { } item) return NotFound();
@@ -355,7 +398,7 @@ public sealed class PlexRoomController(
     [HttpPost("quality")]
     public async Task<IActionResult> Quality([FromBody] QualityRequest body, CancellationToken ct)
     {
-        if (links.Open(body.VideoUrl) is not { } link) return NotFound();
+        if (links.Open(body.VideoUrl) is not { Video: null } link) return NotFound();
         if (await ControlledInstanceAsync(ct) is not { } instance) return Forbid();
         if (await plex.GetItemAsync(link.Title, ct) is not { } item
             || body.Kbps != 0 && plex.Qualities(item).All(q => q.Kbps != body.Kbps)) return NotFound();
@@ -371,14 +414,15 @@ public sealed class PlexRoomController(
     /// from the library are left out.</summary>
     private async Task<IReadOnlyList<object>> QueueAsync(string instance, bool suggestions, CancellationToken ct)
     {
-        var queue = rooms.Queue(instance).Where(q => suggestions || !q.Suggested).ToList();
+        var queue = (await upNext.QueueAsync(instance)).Where(q => suggestions || !q.Suggested).ToList();
         if (queue.Count == 0) return [];
-        var titles = (await plex.GetItemsAsync(queue.Select(q => q.Title).ToList(), ct)).ToDictionary(i => i.Id);
+        var titles = (await plex.GetItemsAsync(queue.Where(q => q.Video is null).Select(q => q.Title).ToList(), ct)).ToDictionary(i => i.Id, i => i.FullTitle);
+        foreach (var video in queue.Where(q => q.Video is not null)) titles[video.Title] = video.Name ?? "";
         var ids = queue.Select(q => q.By).Distinct().ToList();
         var names = await db.Players.Where(p => ids.Contains(p.Id))
             .ToDictionaryAsync(p => p.Id, p => p.DisplayName.Length > 0 ? p.DisplayName : p.Username, ct);
         return queue.Where(q => titles.ContainsKey(q.Title)).OrderBy(q => q.Suggested)
-            .Select(q => (object)new { q.Id, Title = titles[q.Title].FullTitle, By = names.GetValueOrDefault(q.By, ""), q.Suggested }).ToList();
+            .Select(q => (object)new { q.Id, Title = titles[q.Title], By = names.GetValueOrDefault(q.By, ""), q.Suggested }).ToList();
     }
 
     /// <summary>The instance the caller is in, if they may control what's on:

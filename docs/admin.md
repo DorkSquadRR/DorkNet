@@ -248,6 +248,17 @@ and its owners can let everyone there control it.
 It is checked on every request, so taking it away works at once, but what is
 already playing keeps playing until its link expires.
 
+## YouTube on video players
+
+`ServerSettingsEntity.YouTubeDisabled` turns off YouTube videos on Remote
+Video Players. They are on by default, for every room's owners and co-owners,
+with or without a Plex server. The video goes from YouTube straight to each
+player's PC; this server only signs which one is on, and never contacts
+YouTube. Turning them off refuses new ones at once and skips those in queues.
+What is on plays to its end. Endpoint: `POST api/admin/v1/settings/youtube`
+with `{"Disabled": bool}`, in the audit log as `youtube_disabled` or
+`youtube_enabled`.
+
 ## Profanity filter toggle (`/settings`)
 
 `ServerSettingsEntity.ProfanityFilterDisabled` gates the server-side
