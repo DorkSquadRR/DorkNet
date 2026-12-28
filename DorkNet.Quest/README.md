@@ -30,7 +30,8 @@ Photon shards with PC DorkNet players with no server-side version change.
 | image RSA/SHA1 verify | accept Content-Signatures the server signs with its own key | PC ImageSigning |
 | hile-warning / unknown-DLL / file-hash / ToxMod callbacks | neutralised so a re-signed, hook-loaded client is not warned/quit | `ClientMod` AntiTamper/ToxMod/FileHash |
 | integrity report + quit funnels | **log only** — names any new rejection in logcat | — |
-| Oculus `ovr_*` platform calls | (no-Meta build only) pass the entitlement / user-proof / logged-in-user requests Meta refuses for the renamed app (including the SDK's second check on the inner native message), answering the logged-in user with the placeholder user id `1` | — |
+| Oculus `ovr_*` platform calls | (no-Meta build only) pass the entitlement / user-proof / logged-in-user requests Meta refuses for the renamed app (including the SDK's second check on the inner native message), answering the logged-in user with the placeholder user id `1`. They are replaced where the game looks them up (`dlsym`), not hooked in place | — |
+| OpenXR eye pictures (`eye_colors.cpp`) | only in a build converted to OpenXR, on a headset whose runtime has no plain RGBA8 pictures (Steam Frame): the game gets a plain view of each one, so its colours aren't encoded twice and washed out | — |
 | `HTTPUpdateDelegator.Update`, `PageWrapper.Initialize`, `RemoteVideoPlayer.Awake` | run the **Video page** in the watch (next section), unless `WatchVideoPage = false` | `ClientMod` VideoWatchPage |
 | title-screen auto-login (`TitleScreenFlowModel`) | a headset with no remembered account opens the **sign-in page** instead of auto-creating an account (`AutoCreateAccount = true` restores Rec Room's behaviour) | — |
 
@@ -246,6 +247,7 @@ library`, or `no library` for a player the server doesn't allow.
 | `src/dorknet_quest.cpp` | all hooks + init |
 | `mod/` | the Video page: `libdorknet_mod.so`, with code from `DorkNet.ClientMod` |
 | `src/config.h` / `config.cpp` | compile-time defaults + runtime cfg loader |
+| `src/eye_colors.h` / `eye_colors.cpp` | right colours on OpenXR runtimes with only sRGB pictures |
 | `src/third_party/And64InlineHook/` | vendored arm64 inline hooker (MIT, © Rprop) |
 | `targets/spec.json` | target signatures (class header + method), build-independent |
 | `targets/<ver>-<code>.json` | resolved RVAs + fingerprints for one build |
