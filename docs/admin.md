@@ -255,9 +255,12 @@ Video Players. They are on by default, for every room's owners and co-owners,
 with or without a Plex server. The video goes from YouTube straight to each
 player's PC; this server only signs which one is on, and never contacts
 YouTube. Turning them off refuses new ones at once and skips those in queues.
-What is on plays to its end. Endpoint: `POST api/admin/v1/settings/youtube`
-with `{"Disabled": bool}`, in the audit log as `youtube_disabled` or
-`youtube_enabled`.
+What is on plays to its end.
+
+The switch is **YouTube on video players** under **Server** in Settings
+(`/settings`), also when Plex isn't connected. Endpoint:
+`POST api/admin/v1/settings/youtube` with `{"Disabled": bool}`, in the audit
+log as `youtube_disabled` or `youtube_enabled`.
 
 ## Profanity filter toggle (`/settings`)
 

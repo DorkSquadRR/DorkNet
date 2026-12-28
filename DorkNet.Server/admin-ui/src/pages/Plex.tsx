@@ -76,6 +76,10 @@ export function Plex() {
               in <Link to="/players" className="link">Players</Link> and choose “Role and access”.
             </p>
           )}
+          <p className="px-1 text-[13px] text-ink-400">
+            YouTube on video players works without Plex. Its switch is
+            in <Link to="/settings#server" className="link">Settings</Link>.
+          </p>
         </div>
       )}
       <Confirm

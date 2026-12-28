@@ -119,6 +119,7 @@ const TOGGLES = [
   ['allAvatarItemsOwned', '/settings/all-avatar-items', 'Enabled'],
   ['roomBlobVersionClampDisabled', '/settings/room-blob-version-clamp', 'Disabled'],
   ['profanityFilterDisabled', '/settings/profanity', 'Disabled'],
+  ['youTubeDisabled', '/settings/youtube', 'Disabled'],
 ] as const;
 
 export function Settings() {
@@ -263,6 +264,7 @@ function ServerToggles({ value: v, onChange }: { value: ServerSettings; onChange
       <SwitchRow title="Everyone owns every avatar item" hint="The whole wardrobe and every hair dye. What players really own stays as it is." checked={v.allAvatarItemsOwned} onChange={on => onChange({ ...v, allAvatarItemsOwned: on })} />
       <SwitchRow title="Profanity filter" hint="Covers room names, invention names and chat." checked={!v.profanityFilterDisabled} onChange={on => onChange({ ...v, profanityFilterDisabled: !on })} />
       <SwitchRow title="Open rooms saved by newer clients" hint="When off, imported rooms can refuse to open with “update Rec Room to visit this room”." checked={!v.roomBlobVersionClampDisabled} onChange={on => onChange({ ...v, roomBlobVersionClampDisabled: !on })} />
+      <SwitchRow title="YouTube on video players" hint="Room owners can play YouTube videos on Remote Video Players, with or without Plex. Each player's PC loads them from YouTube. When you turn it off, what is on plays to its end." checked={!v.youTubeDisabled} onChange={on => onChange({ ...v, youTubeDisabled: !on })} />
     </div>
   );
 }

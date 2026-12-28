@@ -8,6 +8,7 @@ export interface ServerSettings {
   profanityFilterDisabled: boolean;
   allAvatarItemsOwned: boolean;
   roomBlobVersionClampDisabled: boolean;
+  youTubeDisabled: boolean;
   updatedAt: string;
 }
 

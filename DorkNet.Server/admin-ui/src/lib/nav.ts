@@ -39,7 +39,7 @@ export const NAV: Array<{ title: string | null; items: NavItem[] }> = [
     { label: 'Health', to: '/health', count: s => s.problems.length, alert: true, words: 'errors failures status uptime' },
     { label: 'Requests', to: '/requests', words: 'player logs http' },
     { label: 'Admin activity', to: '/activity', words: 'audit log history' },
-    { label: 'Settings', to: '/settings', words: 'options toggles configuration' },
+    { label: 'Settings', to: '/settings', words: 'options toggles configuration youtube' },
     { label: 'Client tests', to: '/tests', words: 'test cases qa github issues' },
   ] },
 ];

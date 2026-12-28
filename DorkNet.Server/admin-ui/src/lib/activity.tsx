@@ -34,6 +34,8 @@ const PLAIN: Record<string, string> = {
   all_avatar_items_disabled: 'went back to owned avatar items',
   profanity_filter_disabled: 'turned the profanity filter off',
   profanity_filter_enabled: 'turned the profanity filter on',
+  youtube_disabled: 'turned YouTube on video players off',
+  youtube_enabled: 'turned YouTube on video players on',
   room_blob_version_clamp_disabled: 'stopped opening rooms saved by newer clients',
   room_blob_version_clamp_enabled: 'allowed rooms saved by newer clients',
   weekly_challenges_updated: 'changed the weekly challenges',
