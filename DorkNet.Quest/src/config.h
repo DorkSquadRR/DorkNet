@@ -66,6 +66,9 @@
 #ifndef DN_WATCH_VIDEO_PAGE
 #  define DN_WATCH_VIDEO_PAGE true
 #endif
+#ifndef DN_MPV_PLAYER
+#  define DN_MPV_PLAYER true
+#endif
 #ifndef DN_LOG_HTTP
 #  define DN_LOG_HTTP true
 #endif
@@ -91,7 +94,7 @@ void dn_load_runtime_config(char *server_host, size_t server_host_cap,
                             char *photon_realtime, char *photon_voice, char *photon_chat,
                             char *photon_server, size_t photon_server_cap, int *photon_port,
                             char *photon_region, size_t photon_region_cap,
-                            bool *tls_bypass, bool *accept_images, bool *auto_create_account, bool *watch_page,
+                            bool *tls_bypass, bool *accept_images, bool *auto_create_account, bool *watch_page, bool *mpv,
                             bool *log_http, bool *debug_http, int *body_max);
 
 #endif  // DORKNET_QUEST_CONFIG_H

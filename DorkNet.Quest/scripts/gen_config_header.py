@@ -25,6 +25,7 @@ KEYS = {
     "AcceptUnsignedImages": ("DN_ACCEPT_UNSIGNED_IMAGES", "bool"),
     "AutoCreateAccount": ("DN_AUTO_CREATE_ACCOUNT", "bool"),
     "WatchVideoPage": ("DN_WATCH_VIDEO_PAGE", "bool"),
+    "MpvPlayer": ("DN_MPV_PLAYER", "bool"),
     "LogHttp": ("DN_LOG_HTTP", "bool"),
     "Debug": ("DN_DEBUG_HTTP", "bool"),
     "LogHttpBodyMax": ("DN_LOG_BODY_MAX", "int"),

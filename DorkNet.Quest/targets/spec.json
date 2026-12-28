@@ -138,6 +138,18 @@
       "class": "public class RemoteVideoPlayer ",
       "method": "protected override void Awake()",
       "why": "A Remote Video Player appeared (PC: same method). Postfixed so the Video page knows them all."
+    },
+    {
+      "id": "video_address",
+      "class": "private sealed class RemoteVideoPlayer.HCGEHBLGENN ",
+      "method": "internal void <OnVideoUrlChanged>b__0(string resolvedUrl)",
+      "why": "The address of a Remote Video Player's video is known (PC: same method). Prefixed to note it for mpv."
+    },
+    {
+      "id": "video_load",
+      "class": "private sealed class RemoteVideoPlayer.PFGECCOMNCL ",
+      "method": "private bool MoveNext()",
+      "why": "The coroutine that starts the game's own video player (PC: same method). Ended early where mpv plays the video."
     }
   ]
 }

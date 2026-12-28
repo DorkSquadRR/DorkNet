@@ -34,6 +34,8 @@ image opens with `bsdtar`: rebuild an agent image from before that, or the PC
 build stops with "can't open .7z files". They also include pinned builds of
 [yt-dlp](https://github.com/yt-dlp/yt-dlp) and
 [QuickJS-ng](https://github.com/quickjs-ng/quickjs), for YouTube videos.
+The Quest package has mpv too; `DorkNet.Quest/scripts/build.py` downloads and
+checks that one.
 
 The full PC client and the Quest packages contain game files. Keep the bucket
 internal and the site behind an access proxy; don't publish them anywhere
@@ -72,9 +74,10 @@ Resolve a table for another build locally with `build.py build --dump-cs`.
   - `DorkNet.ClientMod/`, `tools/build_pc.py` and `tools/patch_metadata.py`
     (plus its tests, `tools/test_patch_metadata.py`, which every PC build runs
     first) rebuild PC;
-  - `DorkNet.Quest/` rebuilds Quest, and so do the four `DorkNet.ClientMod/`
-    files compiled into it (`Plex.cs`, `VideoRoom.cs`,
-    `VideoWatchPage.cs`, `WatchUi.cs`);
+  - `DorkNet.Quest/` rebuilds Quest, and so do the `DorkNet.ClientMod/`
+    files compiled into it (`MpvPlayer.cs`, `MpvScreens.cs`, `Plex.cs`,
+    `Spinner.cs`, `VideoRoom.cs`, `VideoVolume.cs`, `VideoWatchPage.cs`,
+    `WatchUi.cs`, `YouTubeVideo.cs`);
   - Markdown files (`.md`, `.markdown`) never count; server, docs and CI-only pushes (including
     the `Jenkinsfile` and `ci/`) build nothing. Run those manually.
 

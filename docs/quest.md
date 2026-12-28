@@ -38,7 +38,9 @@ Photon-byte-patch jobs with one native library (`libdorknet.so`) injected via a
 - loads a second library, `libdorknet_mod.so`, with the PC mod's **Video** page
   for the watch ([Plex on Remote Video Players](deploy.md#plex-on-remote-video-players)).
   The server decides who can use it, with the same per-player switch as on PC.
-  YouTube videos play on PC only; the page says so when one is on.
+  YouTube videos play on PC only; the page says so when one is on;
+- brings [mpv](https://mpv.io), which plays Plex titles from the original file
+  as on PC ([details](../DorkNet.Quest/README.md#mpv)).
 
 So the **same DNS, TLS, Photon and image-signing setup from
 [`deploy.md`](deploy.md) serves Quest** — every `*.<apex>` subdomain the PC
@@ -81,7 +83,8 @@ pitfall in their Quest client notes.
 
 The Quest package can run on a Steam Frame, through its Android layer
 (Lepton). It has been tried on one headset: the 3D picture, colours, sign-in
-and the Video page work. The client speaks Meta's old VrApi, so the package has
+and the Video page work, and Plex titles play in mpv. The game's own video
+player shows nothing there. The client speaks Meta's old VrApi, so the package has
 to be converted to OpenXR first, for example with
 [FramePort](https://github.com/spoopyghosty0/frameport).
 

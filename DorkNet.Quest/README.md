@@ -52,7 +52,7 @@ Photon shards with PC DorkNet players with no server-side version change.
 ### The Video page
 
 The watch page for Plex on Remote Video Players is the PC mod's own C# code:
-`mod/` compiles four files of `DorkNet.ClientMod` with .NET's NativeAOT into
+`mod/` compiles the video files of `DorkNet.ClientMod` with .NET's NativeAOT into
 `libdorknet_mod.so`, a native library that needs no .NET on the headset. The
 rest of `mod/` replaces what MelonLoader provides on PC:
 
@@ -62,12 +62,32 @@ rest of `mod/` replaces what MelonLoader provides on PC:
   addresses.
 - `Game.cs`: arrays, strings and Android's fonts. `Web.cs`: requests through
   the game's own HTTP client.
+- `MpvSetup.cs`: what mpv needs to know about a headset (below).
 - `Mod.cs`: what `libdorknet.so` calls, all on the game's main thread. After an
   unexpected error the page turns itself off and the game goes on.
 
 A name missing from the game shows in the log as
-`off: this game version lacks ...`. There is no mpv on Quest: videos play in
-the game's own player.
+`off: this game version lacks ...`.
+
+### mpv
+
+Plex titles play in [mpv](https://mpv.io), as in the PC mod: the original file,
+with its subtitles and sound tracks. `build.py` downloads the libraries of
+mpv's own Android app once (pinned by hash) and adds them to the APK, about
+14 MB; `--mpv-apk` takes a copy you already have. `MpvPlayer = false` builds
+without them, and videos then play in the game's own player, converted by Plex.
+That's also what happens to a video mpv can't open.
+
+- The game ships an older `libc++_shared.so`, so mpv's goes by the name
+  `libc++_mpvlib.so`.
+- The processor decodes, not the video chip. On a Steam Frame 1080p HEVC takes
+  about a third of one core and 4K HEVC about half of one.
+- One Remote Video Player at a time, drawn at 720p. It holds while the headset
+  has stopped the game.
+- YouTube videos still play on PC only.
+- mpv is under the GNU GPL version 3 or later. Its license text and where to
+  get the source are in the APK under `assets/mpv/`, from [`mpv/`](mpv/README.txt)
+  and `tools/mpv/`.
 
 The same code also builds for Windows (`dotnet publish DorkNet.Quest/mod -r
 win-x64`), where IL2CPP exports the same functions from `GameAssembly.dll`. A
