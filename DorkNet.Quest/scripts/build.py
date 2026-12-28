@@ -261,7 +261,7 @@ def cmd_build(a: argparse.Namespace) -> None:
     run(cxx, "-std=c++17", "-fPIC", "-shared", "-O2", "-fvisibility=hidden", "-static-libstdc++",
         "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
         f"-I{gen}", f"-I{src}",
-        src / "dorknet_quest.cpp", src / "config.cpp",
+        src / "dorknet_quest.cpp", src / "config.cpp", src / "eye_colors.cpp",
         src / "third_party" / "And64InlineHook" / "And64InlineHook.cpp",
         "-llog", "-o", so)
     need(so, "libdorknet.so")

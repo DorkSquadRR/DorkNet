@@ -19,7 +19,9 @@
 //   * run the PC mod's Video page on the watch, which is C# compiled to
 //     libdorknet_mod.so (see mod/),
 //   * when no Meta app id is set, steer the Oculus platform path past its
-//     entitlement/login checks to the client's own credential screen.
+//     entitlement/login checks to the client's own credential screen,
+//   * in a build converted for a headset whose OpenXR runtime only has sRGB
+//     pictures, keep the colours from being encoded twice (eye_colors.cpp).
 //
 // Every RVA is checked against a 20-byte FNV-1a fingerprint from the target
 // table before it is hooked, so the wrong build is refused rather than
@@ -37,10 +39,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #include "third_party/And64InlineHook/And64InlineHook.hpp"
 #include "config.h"
+#include "eye_colors.h"
 #include "targets_generated.h"
 
 extern "C" int __android_log_print(int prio, const char *tag, const char *fmt, ...);
@@ -527,6 +531,19 @@ typedef unsigned (*ovr_GetType_t)(void *m);
 static ovr_IsError_t orig_ovr_IsError;
 static ovr_GetType_t ovr_GetType;
 
+// Elsewhere (a build converted to run on a Steam Frame, say) a stand-in for
+// Meta's library makes up a user. Its id isn't one person's: every copy of the
+// same build can have the same one, and the server would take it for an
+// account. So nobody has a Meta user there.
+static bool meta_headset() {
+    static const bool meta = [] {
+        char maker[PROP_VALUE_MAX] = "";
+        __system_property_get("ro.product.manufacturer", maker);
+        return strcasecmp(maker, "Oculus") == 0 || strcasecmp(maker, "Meta") == 0;
+    }();
+    return meta;
+}
+
 static bool is_bypassed_type(unsigned t) {
     return t == kMsgEntitlementGetIsViewerEntitled || t == kMsgUserGetUserProof ||
            t == kMsgUserGetLoggedInUser;
@@ -568,7 +585,7 @@ static void *hk_ovr_GetNativeMessage(void *m) {
 static void *(*orig_ovr_Message_GetUser)(void *m);
 static void *hk_ovr_Message_GetUser(void *m) {
     void *u = orig_ovr_Message_GetUser ? orig_ovr_Message_GetUser(m) : nullptr;
-    if (u) return u;
+    if (u && meta_headset()) return u;
     // The SDK reads the user from the inner native message
     // (GetUser(GetNativeMessage(msg))), so match that handle as well.
     bool logged_in_user = (m && m == t_bypassed_native && t_bypassed_type == kMsgUserGetLoggedInUser) ||
@@ -596,7 +613,7 @@ DN_USER_VAL_ACCESSOR(ovr_User_GetPresenceStatus)  // ovrUserPresenceStatus: 0 = 
 
 static void *(*orig_ovr_GetUserProof)(void *m);
 static void *hk_ovr_GetUserProof(void *m) {
-    void *p = orig_ovr_GetUserProof ? orig_ovr_GetUserProof(m) : nullptr;
+    void *p = orig_ovr_GetUserProof && meta_headset() ? orig_ovr_GetUserProof(m) : nullptr;
     return p ? p : (void *)0x1;
 }
 
@@ -611,14 +628,14 @@ static const char *hk_ovr_GetNonce(void *proof) {
 
 static unsigned long long (*orig_ovr_GetLoggedInUserID)();
 static unsigned long long hk_ovr_GetLoggedInUserID() {
-    unsigned long long real = orig_ovr_GetLoggedInUserID ? orig_ovr_GetLoggedInUserID() : 0;
+    unsigned long long real = orig_ovr_GetLoggedInUserID && meta_headset() ? orig_ovr_GetLoggedInUserID() : 0;
     return real ? real : kNoPlatformUserId;
 }
 
 static unsigned long long (*orig_ovr_User_GetID)(void *u);
 static unsigned long long hk_ovr_User_GetID(void *u) {
     if (u == kPlaceholderUser) return kNoPlatformUserId;
-    unsigned long long real = orig_ovr_User_GetID ? orig_ovr_User_GetID(u) : 0;
+    unsigned long long real = orig_ovr_User_GetID && meta_headset() ? orig_ovr_User_GetID(u) : 0;
     return real ? real : kNoPlatformUserId;
 }
 
@@ -724,49 +741,56 @@ static void arm_watch_page(void *il2cpp) {
         arm(&dn_targets.http_update, (void *)hk_HttpUpdate, (void **)&orig_HttpUpdate);
 }
 
-static void arm_oculus_platform_bypass() {
-    void *ovr = nullptr;
-    for (int i = 0; i < 600; i++) {
-        ovr = dlopen("libovrplatformloader.so", RTLD_NOLOAD | RTLD_NOW);
-        if (ovr) break;
-        usleep(100 * 1000);
+// What the game gets instead when it looks up one of the platform library's
+// functions. They can't be hooked in place: a hook overwrites 20 bytes, and in
+// the stand-in library of a build converted for other headsets (OVRPort) many
+// of them are shorter, so each hook would destroy the next function.
+struct OvrHook { const char *name; void *hook; void **orig; };
+#define DN_OVR(name, hook) { #name, (void *)hook, (void **)&orig_##name }
+static const OvrHook kOvrHooks[] = {
+    { "ovr_Message_IsError", (void *)hk_ovr_IsError, (void **)&orig_ovr_IsError },
+    { "ovr_Message_GetNativeMessage", (void *)hk_ovr_GetNativeMessage, (void **)&orig_ovr_GetNativeMessage },
+    { "ovr_Message_GetUserProof", (void *)hk_ovr_GetUserProof, (void **)&orig_ovr_GetUserProof },
+    { "ovr_UserProof_GetNonce", (void *)hk_ovr_GetNonce, (void **)&orig_ovr_GetNonce },
+    DN_OVR(ovr_Message_GetUser, hk_ovr_Message_GetUser),
+    DN_OVR(ovr_GetLoggedInUserID, hk_ovr_GetLoggedInUserID),
+    DN_OVR(ovr_User_GetID, hk_ovr_User_GetID),
+    DN_OVR(ovr_User_GetDisplayName, hk_ovr_User_GetDisplayName),
+    DN_OVR(ovr_User_GetOculusID, hk_ovr_User_GetOculusID),
+    DN_OVR(ovr_User_GetImageUrl, hk_ovr_User_GetImageUrl),
+    DN_OVR(ovr_User_GetSmallImageUrl, hk_ovr_User_GetSmallImageUrl),
+    DN_OVR(ovr_User_GetInviteToken, hk_ovr_User_GetInviteToken),
+    DN_OVR(ovr_User_GetPresence, hk_ovr_User_GetPresence),
+    DN_OVR(ovr_User_GetPresenceDeeplinkMessage, hk_ovr_User_GetPresenceDeeplinkMessage),
+    DN_OVR(ovr_User_GetPresenceDestinationApiName, hk_ovr_User_GetPresenceDestinationApiName),
+    DN_OVR(ovr_User_GetPresenceLobbySessionId, hk_ovr_User_GetPresenceLobbySessionId),
+    DN_OVR(ovr_User_GetPresenceMatchSessionId, hk_ovr_User_GetPresenceMatchSessionId),
+    DN_OVR(ovr_User_GetPresenceStatus, hk_ovr_User_GetPresenceStatus),
+};
+#undef DN_OVR
+
+// dlsym as libil2cpp.so sees it: how the game's C# finds native functions.
+static void *hk_dlsym(void *lib, const char *name) {
+    void *real = dlsym(lib, name);
+    if (!real || !name || strncmp(name, "ovr_", 4) != 0) return real;
+    for (const OvrHook &h : kOvrHooks) {
+        if (strcmp(name, h.name) != 0) continue;
+        if (!ovr_GetType) ovr_GetType = (ovr_GetType_t)dlsym(lib, "ovr_Message_GetType");
+        if (!*h.orig) LOGI("platform call replaced: %s", name);
+        *h.orig = real;
+        return h.hook;
     }
-    if (!ovr) { LOGE("libovrplatformloader.so never appeared; platform bypass not armed"); return; }
-    ovr_GetType = (ovr_GetType_t)dlsym(ovr, "ovr_Message_GetType");
-    void *isErr = dlsym(ovr, "ovr_Message_IsError");
-    if (ovr_GetType && isErr) {
-        A64HookFunction(isErr, (void *)hk_ovr_IsError, (void **)&orig_ovr_IsError);
-        LOGI("platform entitlement/proof bypass armed (no Meta app id configured)");
-    } else {
-        LOGE("ovr symbols missing; platform bypass not armed");
+    return real;
+}
+
+static void arm_oculus_platform_bypass() {
+    void **slot = dn_import_slot(g_il2cpp_base, "dlsym");
+    if (!slot || !dn_replace_import(slot, (void *)hk_dlsym)) {
+        LOGE("can't change how libil2cpp.so finds functions; platform bypass not armed");
         return;
     }
-    void *a;
-    if ((a = dlsym(ovr, "ovr_Message_GetNativeMessage")))
-        A64HookFunction(a, (void *)hk_ovr_GetNativeMessage, (void **)&orig_ovr_GetNativeMessage);
-    if ((a = dlsym(ovr, "ovr_GetLoggedInUserID")))
-        A64HookFunction(a, (void *)hk_ovr_GetLoggedInUserID, (void **)&orig_ovr_GetLoggedInUserID);
-    if ((a = dlsym(ovr, "ovr_User_GetID")))
-        A64HookFunction(a, (void *)hk_ovr_User_GetID, (void **)&orig_ovr_User_GetID);
-    if ((a = dlsym(ovr, "ovr_Message_GetUserProof")))
-        A64HookFunction(a, (void *)hk_ovr_GetUserProof, (void **)&orig_ovr_GetUserProof);
-    if ((a = dlsym(ovr, "ovr_UserProof_GetNonce")))
-        A64HookFunction(a, (void *)hk_ovr_GetNonce, (void **)&orig_ovr_GetNonce);
-    if ((a = dlsym(ovr, "ovr_Message_GetUser")))
-        A64HookFunction(a, (void *)hk_ovr_Message_GetUser, (void **)&orig_ovr_Message_GetUser);
-#define DN_HOOK_USER(name)     if ((a = dlsym(ovr, #name))) A64HookFunction(a, (void *)hk_##name, (void **)&orig_##name);
-    DN_HOOK_USER(ovr_User_GetDisplayName)
-    DN_HOOK_USER(ovr_User_GetOculusID)
-    DN_HOOK_USER(ovr_User_GetImageUrl)
-    DN_HOOK_USER(ovr_User_GetSmallImageUrl)
-    DN_HOOK_USER(ovr_User_GetInviteToken)
-    DN_HOOK_USER(ovr_User_GetPresence)
-    DN_HOOK_USER(ovr_User_GetPresenceDeeplinkMessage)
-    DN_HOOK_USER(ovr_User_GetPresenceDestinationApiName)
-    DN_HOOK_USER(ovr_User_GetPresenceLobbySessionId)
-    DN_HOOK_USER(ovr_User_GetPresenceMatchSessionId)
-    DN_HOOK_USER(ovr_User_GetPresenceStatus)
-#undef DN_HOOK_USER
+    LOGI("platform entitlement/proof bypass armed (no Meta app id configured)%s",
+         meta_headset() ? "" : "; not a Meta headset, so no Meta user");
 }
 
 static void *init_thread(void *) {
@@ -798,6 +822,8 @@ static void *init_thread(void *) {
         arm(&dn_targets.oculus_get_app_id, (void *)hk_get_AppID, nullptr);
         arm(&dn_targets.oculus_get_mobile_app_id, (void *)hk_get_AppID, nullptr);
         LOGI("oculus app id override: %s", g_oculus_appid);
+    } else {
+        arm_oculus_platform_bypass();
     }
 
     if (g_tls_bypass) {
@@ -826,7 +852,6 @@ static void *init_thread(void *) {
     arm(&dn_targets.fatal_application_quit, (void *)hk_FatalQuit, (void **)&orig_FatalQuit);
     arm(&dn_targets.try_application_quit, (void *)hk_TryQuit, (void **)&orig_TryQuit);
 
-    if (!g_oculus_appid[0]) arm_oculus_platform_bypass();
     LOGI("DorkNet.Quest init complete");
     return nullptr;
 }
@@ -836,4 +861,5 @@ __attribute__((constructor)) static void on_load() {
     pthread_t t;
     pthread_create(&t, nullptr, init_thread, nullptr);
     pthread_detach(t);
+    dn_arm_eye_colors();
 }
