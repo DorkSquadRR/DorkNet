@@ -90,13 +90,57 @@ attribute metadata that the dumps do not render, so exact key spelling is often
 
 - Json.NET matches member names case-insensitively and ignores unknown members,
   so casing is forgiving and emitting extra alias keys is inert.
+- The formatters are readable: each one registers its keys as literals. The test
+  data `client-dto-keys-2023.json` lists them per DTO.
 - Some DTOs are *not* obfuscated. `RecNet.KickPlayerDTO` has real public fields
   (`GameSessionId`, `PlayerIds`) and is serialized with Unity `JsonUtility`,
   which writes field names verbatim.
 
 Where a key could not be proven, this document says so rather than guessing.
 
-## Coverage summary
+### Enums in a query or form are member names
+
+The client boxes an enum and calls `Object.ToString()` on it, so what it sends is
+the member **name** (`sort=Attendance`, `accessibility=Unlisted`), and a bool
+arrives as `True` / `False`. Binding such a field to an `int` is a 400 from MVC,
+or a silent zero from a hand-written `int.TryParse`. `Binding/WireEnums.cs` mirrors
+the client's enums; bind those types, which accept both the name and the number.
+JSON bodies are different: there an enum is a number.
+
+### Callbacks that run after the read
+
+Some DTOs run a method once they are deserialised (`FKDDCNLJOLF`). An exception in
+it fails the whole response, not one row. `api/messages/v2/get` is the example to
+remember: one message with unreadable `Data` empties the inbox (see
+`recroom-2023-notifications.md`).
+
+## The request contract and its test
+
+`tools/extract-client-contract.py` reads the client's disassembly from the other end
+than the literal sweep. Every request goes through a handful of functions, so it
+finds each call to those and follows the registers back to the verb, path, parameter
+names and response type. It writes
+`DorkNet.Server.Tests/data/client-contract-2023.json`.
+
+`ClientWireContractTests` then sends every one of those requests to a running test
+server, as the client would (same verb, same field names, enums as names, form or
+JSON), and checks the status, the shape of the reply and its top-level keys.
+
+What it does not prove:
+
+- that a nested object has every key (only the top level is checked);
+- that a value is *right*. The behaviour tests cover that
+  (`ClientRequests2023Tests`, `ClientSocial2023Tests`, `ClubMembership2023Tests`,
+  `RoomSaveHistoryTests`, and the older topic tests);
+- anything in a running game. The client itself has not been run against it.
+
+`client-routes-2023.tsv` is the plain list of routes, checked by
+`ClientRouteCoverageTests`. It now includes the routes only the call-site sweep
+found.
+
+## Coverage summary (July 2026 audit)
+
+These are the numbers the first audit started from, not the current state.
 
 - **565** route literals traced across **13** subsystems 
   (**518** are real HTTP routes; the rest are cache keys, deeplink
@@ -281,11 +325,59 @@ verified against the binary before the change, and the full test suite passes.
 | `GET strings` (strings host) | 404 | empty table — no server-side overrides |
 | `gameconfig PlayMenuCarouselOrdering_1` | missing — "Could not find GameConfig" warning, prefab order | served; ids recovered from the build's DisplayOrderPriorityImpl |
 
-Everything else in the per-subsystem Defects sections below is still
-outstanding — but the sections are stale. A 2026-10 re-check of the
-breaks-gameplay rooms, playerevents, room-currency, clubs, keepsakes and
-storefront entries found all of them fixed except purchase-offer `Order`
-(sent by the client, MIHKAJFMIPE.txt:2664, never persisted; display order only).
+### December 2026: requests replayed from the call sites
+
+The contract test above found these. All are fixed.
+
+| Endpoint | Was | Now |
+|---|---|---|
+| `GET thread/{id}`, `thread/{id}/message`, send, mark read, snooze | membership was not checked the same way on every route | members only; everyone else gets a 404, an empty list or the client's own "not a member" result |
+| `GET thread/{id}` | ignored `messageCount` | honoured. `mode` is always 2 in this build |
+| enum fields in queries and forms | bound as numbers, so the client's names became 400 or 0 | `WireEnums` types |
+| `api/messages/v2/get` | any message with a bad `Data` broke the inbox | `MessageWire.Data` makes every row readable |
+| `POST api/PlayerReporting/v3/voteToKick` | recorded and nothing else | a real vote: `VoteKickService`, message 5, pushes 22 and 23, honours the room's kick permission |
+| `club/{id}/members/*` | asking to join, being invited and being banned were the same row, so a player could accept their own request; saved role permissions were ignored | separate states; bans, minimum level, juniors and joinability checked on every way in; role permissions enforced; invites send messages 200 to 202 |
+| `GET subscription/mine/member` | listed the caller | lists the creators, with `sort`, `skip`, `take` |
+| `rooms/{id}/subrooms/{n}/publish_save` | expected a blob name; the client sends `subRoomDataSaveId` | restores that save |
+| `rooms/{id}/subrooms/{n}/data` | dropped `UnityAssetId`, `Description`, `PersistenceVersion`, `InventionUsage` | stored; see `recroom-2023-room-save.md` |
+| `POST upload` | a room save replaced the live room before it was committed; no hash; unknown types answered a made-up name | only stores the bytes; `hash` and `ownershipProof` returned; every type stored |
+| `rooms/{id}/comments`, `voice_chat_encryption`, sub-room `accessibility` | not enforced, or not told apart | enforced, sent on the room and its instances, Unlisted kept |
+| `matchmake/*` `ClientJoinData` | dropped | kept with the player's room instance |
+| `api/customAvatarItems/*` | several shapes and searches wrong | rewritten to the client's DTOs |
+| `playlists`, `rooms/bulk`, `playlists/bulk` | POST form (used for long id lists) unread; flags dropped | both verbs; flags stored |
+| `api/roomkeys`, `api/roomcurrencies` | currency, image and offer `Order` dropped | stored |
+| `api/inventions` accessibility | Unlisted became private or public | kept |
+| `DELETE api/roomconsumables/v1/roomConsumable/{id}` | a bare number | `{Status, Consumable}` |
+| `api/storefronts/v2/{buyItem,buyTier,buyElite}` | 200 that says "bought" when nothing was | 200 whose first `BalanceUpdates` entry has the reason in `UpdateResponse`: 2 not enough, 4 not available, 6 price changed. The shop shows the matching message (`DCFKEFHJAGC.PCILDBKAFPK`) |
+| `api/storefronts/v1/buyProgressionEventXpBoost` | price and XP taken from the request | taken from the event's boost list; 404 unknown boost, 409 on cooldown or a changed price |
+| `api/keepsakes` | anyone could place one; collecting paid nothing | room owner or co-owner, 64 per room, valid category; collecting pays XP once and never for your own |
+| `api/freegifts`, `api/incentivizedreferrals` | rewards not tracked | one gift a day; a referral reward is claimed once, when earned |
+| `POST api/images/v1/cheer` | could not be undone | the client's un-cheer works |
+| `device`, `badge`, `preferences` | partly unread | registration, badge count and preferences stored |
+| `POST cachedlogin/migrate` | read the wrong field names | reads `legacyPlatformId` and `newPlatformId`, and only moves the caller's own login |
+| `GET rooms/visitedby/*` | ignored `skip` and `take` | paged |
+
+Accepted and deliberately not acted on, because there is nothing on this server for
+them to do: `api/versioncheck` `pid`, `api/CampusCard` `accessToken`,
+`purchase/v1/*` (real-money purchases), `purchasecampaign/shown`, `api/gamesight`,
+`data/event` (telemetry), `account/me/confirmphone` (no SMS), `strings` (no
+overrides), and the `context` of the role checks.
+
+Known limits:
+
+- Presence `deviceClass` is always 0.
+- `gifts/generate` ignores `AlternateGiftContext`; `gifts/consume` ignores
+  `UnlockedLevel`. Coupons are not supported.
+- `api/storefronts` objectives accept any objective type.
+- `club/{id}/members/directJoin` takes the inviter's id from the request. The server
+  checks that this player may invite, but cannot prove they shared the code.
+- The `Data` of a player cheer (50, 51) must be a number. That it is the cheer
+  category is inferred, not confirmed.
+
+The Defects lists in the subsystem sections below are the **July 2026 findings, kept
+for the client evidence in them**. They are not a to-do list: a title such as
+MISSING, STUB or BLOCKED ON SCHEMA says how the server was then. The contract test
+says how it is now.
 
 ### Requests outside the route-literal sweep
 
@@ -385,7 +477,7 @@ FLAGGED NON-ROUTE / PREFIX LITERALS
 | GET (0) | `parentalcontrol/me` | none | MFBCJHHEMKF object: {"AccountId": Int32, "DisallowInAppPurchases": Boolean} (also accountId/accountid, disallowInAppPurchases/disallowinapppurchases). One caller projects the same response down to a bare Boolean. |
 | GET (0) | `platformid/{0}` | {0} = accountId (Int32); the client short-circuits and never sends the request when accountId <= 0 | bare JSON string — FGLDKEJLAKB<System.String> (the platform id). NOT an object. |
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `GET account/me` — SHAPE_MISMATCH (degraded)
 
@@ -540,7 +632,7 @@ COVERAGE: all 20 routes in groups.json are real HTTP routes, all are already reg
 | PUT | `player/statusvisibility` | form body: statusVisibility=Int32 (enum boxed as Int32; camelCase key verbatim) | Body ignored (KDOPJCNKOOK plain Task); 200 empty fine. Error log 'Failed to set player status visibility'. |
 | PUT | `player/vrmovementmode` | form body: vrMovementMode=Int32 (enum boxed as Int32; camelCase key verbatim) | Body ignored; 200 empty fine. Error log 'Failed to set VR movement mode'. |
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `PUT player/photonregionpings` — SHAPE_MISMATCH (degraded)
 
@@ -791,7 +883,7 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 - `search_rooms/{0}&skip={1}&take={2}` — Cache-key factory
 - `visited_rooms/account_id={0}&skip={1}&take={2}` — Cache-key factory
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `PUT roominstance/{0}/markprivate` — VERB_MISMATCH (breaks-gameplay)
 
@@ -1255,7 +1347,7 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 - `api/roomkeys/` — n/a — prefix literal
 - `api/roomkeys/v1/` — n/a — prefix; concatenated with an action string to form the real update routes (see updateAll entry)
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `GET api/roomcurrencies/v1/currencies` — SHAPE_MISMATCH (breaks-gameplay)
 
@@ -1506,7 +1598,7 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 - `api/ugcPurchasables` — URL composition
 - `econ/customAvatarItems` — URL composition
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `POST api/customAvatarItems/v1` — MISSING (breaks-gameplay)
 
@@ -1742,7 +1834,7 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 
 - `club_events/{0}` — Player-events cache layer, keyed per club
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `POST club/create` — SHAPE_MISMATCH (breaks-gameplay)
 
@@ -2099,7 +2191,7 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 - `api/relationships/` — Mute/unmute and block(ignore)/unblock from the player card and the personal block list (Assembly-CSharp/JKNCKAMFODO.txt, AGUI/StackedUI/PersonalBlockListScreen.txt)
 - `friend/` — Generating the shareable friend-code URL when the player opens "share my friend code"
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `POST api/externalfriendinvite/v1/getplatformreferrers` — SHAPE_MISMATCH (breaks-gameplay)
 
@@ -2286,7 +2378,7 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 - `remote_player_event_list/{0}` — Profile events cache
 - `room_events/{0}` — Room events cache
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `GET api/playerevents/v1` — VERB_MISMATCH (breaks-gameplay)
 
@@ -2804,7 +2896,7 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 - `image/{0}` — Sharing a photo (generates web link)
 - `inventionsbycreators/{0}/{1}/{2}` — memoization key for GetInventionsByCreators
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `POST api/images/v1/modifyaccessibility` — SHAPE_MISMATCH (breaks-gameplay)
 
@@ -3188,7 +3280,7 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 - `store/invention/{0}` — Same as store/item/{0}: rec.net share deeplink for an invention (formatted with Int64 InventionId), passed to HIHEDOIIHGG/LinkManager; not an API request.
 - `store/item/{0}` — NOT an HTTP API route: rec.net web deeplink path formatted and handed to the sharing/link service HIHEDOIIHGG (implemented by RecRoom.Sharing.LinkManager) for share links/QR codes — no BNDIAONDFFF request is built.
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `GET api/storefronts/v2/buyInvention` — SHAPE_MISMATCH (breaks-gameplay)
 
@@ -3411,7 +3503,7 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 - `search/` — Player-events search on the watch events tab (cached)
 - `search_live/` — Live/ongoing player-events search (cached)
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `POST leaderboard/CheckAndSetStat` — MISSING (breaks-gameplay)
 
@@ -3507,7 +3599,7 @@ Handler: `DorkNet.Server/Controllers/API/Rooms/V2/RoomsController.cs:2307 (GET o
 | GET | `voice/config` | none. NOTE: issued against host enum GJDLNNLKDIJ=16 (a separate voice-service base URL, not the value-1 api host used by everything else in this subsystem). | JSON object deserialized into MCNMMGPAJPL/FOACAAFJOIK = { String (getter ADDIBBGJMJO), String (getter KCEEJCOHCKE) } — two strings, plausibly endpoint + API key; exact keys UNKNOWN (attribute metadata, no literals in ISI |
 | GET | `voice/requiresModeration` | none. Same voice host enum 16. | Bare JSON boolean (true/false) via BNDIAONDFFF.FDKKOPAPDGF<Boolean>. |
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `POST api/PlayerReporting/v1/instantKick` — SHAPE_MISMATCH (breaks-gameplay)
 
@@ -3642,7 +3734,7 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 - `datalink/` — Prefix constant
 - `feed/{0}/{1}` — External share (copy link / OS share sheet) of a feed image
 
-#### Defects
+#### Defects found in July 2026 (historical)
 
 ##### `POST announcements/club/{clubId}` — MISSING (breaks-gameplay)
 

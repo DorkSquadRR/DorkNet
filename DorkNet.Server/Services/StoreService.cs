@@ -1019,6 +1019,8 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         {
             StorefrontType = storefrontType,
             StorefrontName = name,
+            // Items carry no SubscriberPrices, so no discount is advertised.
+            SubscriberDiscountPercent = 0,
             // NOT year 9999: that overflows the watch's local-timezone date
             // parse in some DST timezones → "malformed RecNet response" and a
             // broken store for that player only. See WireDates.

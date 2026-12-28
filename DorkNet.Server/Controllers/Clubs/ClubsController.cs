@@ -63,7 +63,8 @@ namespace DorkNet.Server.Controllers.Clubs;
 ///                   <c>JDJGIBLMFKK.GetPrimaryTags</c> callback shape).
 /// </summary>
 [ApiController]
-public class ClubsController(ClubService clubs, DorkNetDbContext db) : ControllerBase
+public class ClubsController(
+    ClubService clubs, DorkNetDbContext db, SystemNotificationService systemNotifications) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -267,21 +268,17 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
         return Ok(GroupByClub(rows, await LastReadByClubAsync(pid, rows.Select(a => a.ClubId))));
     }
 
-    /// <summary>GET <c>/subscription/mine/member</c> — list of clubs the
-    /// caller is subscribed to. Watch deserializes as
-    /// <c>List&lt;LNIKPLKOBDK&gt;</c>; per the dump at
-    /// <c>LNIKPLKOBDK.txt:110-124</c> the keys are lowercase
-    /// <c>accountId</c>, <c>clubId</c>, <c>subscriberCount</c>. One row
-    /// per subscription. Empty array is legal — the watch just hides the
-    /// "Subscribed Clubs" section when the list is empty.</summary>
+    /// <summary>GET <c>/subscription/mine/member</c> — the creators the caller
+    /// is subscribed to, as rows of the <c>subscription/details</c> shape. The
+    /// client pages with <c>skip</c>/<c>take</c> and names a <c>sort</c>
+    /// (MJLECOMCJCN); one caller sends none of them.</summary>
     [HttpGet("/subscription/mine/member")]
     [Authorize]
-    public async Task<IActionResult> MySubscriptions()
-    {
-        var pid = Me;
-        var rows = await clubs.MySubscriptionsAsync(pid);
-        return Ok(rows);
-    }
+    public async Task<IActionResult> MySubscriptions(
+        [FromQuery] DorkNet.Server.Binding.WireSubscriptionSort sort = DorkNet.Server.Binding.WireSubscriptionSort.NewestFirst,
+        [FromQuery] int skip = 0,
+        [FromQuery] int take = 0) =>
+        Ok(await clubs.MySubscriptionsAsync(Me, sort, skip, take));
 
     /// <summary>
     /// GET <c>/subscription/subscriberCount/{accountId}</c> — bare int
@@ -571,9 +568,14 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     {
         var club = await clubs.GetByIdAsync(clubId);
         if (club is null) return NotFound();
-        if (!await clubs.CanManageAsync(clubId, Me, club)) return Forbid();
+        // Roles above your own, and the owner's, are not yours to edit.
+        if (role is not (ClubService.MembershipTypeMember or ClubService.MembershipTypeModerator
+                or ClubService.MembershipTypeCoOwner)
+            || role > await clubs.MembershipTypeAsync(club, Me)
+            || !await clubs.CanAsync(club, Me, p => p.EditPermissionSettings))
+            return Forbid();
 
-        var current = await ResolveRolePermissionsAsync(clubId, role);
+        var current = await clubs.RolePermissionsAsync(clubId, role);
         var row = await db.ClubRolePermissions
             .FirstOrDefaultAsync(p => p.ClubId == clubId && p.MembershipType == role);
         if (row is null)
@@ -650,8 +652,8 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
         public string? Name { get; set; }
         public string? Description { get; set; }
         public string? Category { get; set; }
-        public int? Visibility { get; set; }
-        public int? Joinability { get; set; }
+        public DorkNet.Server.Binding.WireClubVisibility? Visibility { get; set; }
+        public DorkNet.Server.Binding.WireClubJoinability? Joinability { get; set; }
         public bool? AllowJuniors { get; set; }
         public long? ClubhouseRoomId { get; set; }
 
@@ -687,8 +689,8 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
                 if (!string.IsNullOrWhiteSpace(req.Name)) c.Name = req.Name.Trim();
                 if (req.Description is not null) c.Description = req.Description;
                 if (req.Category is not null) c.Category = req.Category;
-                if (req.Visibility is int v) c.Visibility = v;
-                if (req.Joinability is int j) c.Joinability = j;
+                if (req.Visibility is { } v) c.Visibility = (int)v;
+                if (req.Joinability is { } j) c.Joinability = (int)j;
                 if (req.AllowJuniors is bool aj) c.AllowJuniors = aj;
                 if (req.ClubhouseRoomId is long ch) c.ClubhouseRoomId = ch;
             });
@@ -762,7 +764,7 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     {
         var club = await clubs.GetByIdAsync(clubId);
         if (club is null) return NotFound();
-        if (!await clubs.CanManageAsync(clubId, Me, club)) return Forbid();
+        if (!await clubs.CanAsync(club, Me, p => p.EditDetails)) return Forbid();
 
         var imageName = (req?.ImageName ?? string.Empty).Trim();
         var row = await db.ClubAdditionalImages
@@ -798,7 +800,7 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     {
         var club = await clubs.GetByIdAsync(clubId);
         if (club is null) return NotFound();
-        if (!await clubs.CanManageAsync(clubId, Me, club)) return Forbid();
+        if (!await clubs.CanAsync(club, Me, p => p.EditDetails)) return Forbid();
 
         var row = await db.ClubAdditionalImages
             .FirstOrDefaultAsync(i => i.ClubId == clubId && i.Slot == slot);
@@ -881,7 +883,7 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     {
         var club = await clubs.GetByIdAsync(clubId);
         if (club is null) return NotFound();
-        if (!await clubs.CanManageAsync(clubId, Me, club)) return Forbid();
+        if (!await clubs.CanAsync(club, Me, p => p.BanUnban)) return Forbid();
 
         var rows = (await LoadMemberRowsAsync(clubId))
             .Where(r => (r.Row.Permissions & 256) != 0)
@@ -893,7 +895,8 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     }
 
     /// <summary>GET <c>/club/{id}/members/requests</c> — pending join
-    /// requests / outstanding invites.
+    /// requests. Outstanding invites are not here: every row on this screen
+    /// offers "accept", and only the invited player can accept an invite.
     /// <c>GBJMBMCGCDL(Int64, Int32?, Int32?)</c> returns
     /// <c>List&lt;AADIHDCMEDB&gt;</c> (<c>IKMMOCKDKAF.txt:21086</c>) — a bare
     /// array, GET at :21325, only <c>skip</c> + <c>take</c> query keys
@@ -908,9 +911,9 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     {
         var club = await clubs.GetByIdAsync(clubId);
         if (club is null) return NotFound();
-        if (!await clubs.CanManageAsync(clubId, Me, club)) return Forbid();
+        if (!await clubs.CanAsync(club, Me, p => p.ApproveMember)) return Forbid();
 
-        var rows = PendingRows(await LoadMemberRowsAsync(clubId));
+        var rows = PendingRows(await LoadMemberRowsAsync(clubId), RequestStatusRequested);
         return Ok(Page(SortMembers(rows, 1), skip ?? 0, take ?? 0)
             .Select(r => ToWireMemberRequest(r.Row))
             .ToList());
@@ -928,13 +931,8 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     /// <c>parameters.maxCount</c> (:18554), plus an unprefixed
     /// <c>continuationToken</c> (:18563).
     ///
-    /// The envelope's own key names are the one thing the binary cannot give
-    /// up (they live in DataMember blobs in global-metadata.dat), so the
-    /// entity-named pair validated on the sibling <c>club/search</c> envelope
-    /// — <c>Clubs</c>/<c>TotalClubs</c>/<c>ContinuationToken</c> — is mirrored
-    /// here as <c>Members</c>/<c>TotalMembers</c>, with <c>Results</c>/
-    /// <c>TotalResults</c> alongside as the alternate spelling. Json.NET
-    /// ignores whichever pair the DTO doesn't declare.</summary>
+    /// The envelope is <c>{Memberships, TotalMemberships,
+    /// ContinuationToken}</c> (reader DJFIAOIFLDI).</summary>
     [HttpGet("/club/{clubId:long}/members/search")]
     public async Task<IActionResult> ClubMembersSearch(long clubId)
     {
@@ -955,7 +953,7 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
 
         var ordered = SortMembers(rows, sortBy ?? 0).ToList();
         var (page, nextToken) = Slice(ordered, offset, maxCount);
-        return Ok(PagedEnvelope("Members", "TotalMembers",
+        return Ok(PagedEnvelope("Memberships", "TotalMemberships",
             page.Select(r => ToWireMembership(r.Row)).ToList(), ordered.Count, nextToken));
     }
 
@@ -972,15 +970,15 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     ///
     /// RequestDate_Asc/Desc index the same JoinedAt column JoinDate_Asc/Desc
     /// do on the roster sort, so the two enums share
-    /// <see cref="SortMembers"/>. The <c>status</c> filter can only ever
-    /// match Requested — see <see cref="ToWireMemberRequest"/>.</summary>
+    /// <see cref="SortMembers"/>. Without a <c>status</c> this lists join
+    /// requests only, like the unsearched list.</summary>
     [HttpGet("/club/{clubId:long}/members/requests/search")]
     [Authorize]
     public async Task<IActionResult> ClubMemberRequestsSearch(long clubId)
     {
         var club = await clubs.GetByIdAsync(clubId);
         if (club is null) return NotFound();
-        if (!await clubs.CanManageAsync(clubId, Me, club)) return Forbid();
+        if (!await clubs.CanAsync(club, Me, p => p.ApproveMember)) return Forbid();
 
         var name = QueryValue("parameters.name", "name");
         var sortBy = QueryInt("parameters.sortBy", "sortBy");
@@ -988,13 +986,11 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
         var status = QueryInt("parameters.status", "status");
         var offset = QueryInt("continuationToken") ?? 0;
 
-        var rows = FilterByName(PendingRows(await LoadMemberRowsAsync(clubId)), name);
-        if (status is int wantedStatus)
-            rows = rows.Where(r => RequestStatusFor(r.Row) == wantedStatus).ToList();
+        var rows = FilterByName(PendingRows(await LoadMemberRowsAsync(clubId), status ?? RequestStatusRequested), name);
 
         var ordered = SortMembers(rows, sortBy ?? 0).ToList();
         var (page, nextToken) = Slice(ordered, offset, maxCount);
-        return Ok(PagedEnvelope("Requests", "TotalRequests",
+        return Ok(PagedEnvelope("MembershipRequests", "TotalMembershipRequests",
             page.Select(r => ToWireMemberRequest(r.Row)).ToList(), ordered.Count, nextToken));
     }
 
@@ -1028,10 +1024,14 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
             .ToList();
     }
 
-    /// <summary>Rows carrying the pending marker (128) and NOT the ban marker
-    /// — the join-request / invite queue.</summary>
-    private static List<MemberRow> PendingRows(List<MemberRow> rows) => rows
-        .Where(r => (r.Row.Permissions & 128) != 0 && (r.Row.Permissions & 256) == 0)
+    /// <summary>The pending rows with one MDFFODMAIGJ status.</summary>
+    private static List<MemberRow> PendingRows(List<MemberRow> rows, int status) => rows
+        .Where(r => status switch
+        {
+            RequestStatusInvited => ClubService.IsInvite(r.Row.Permissions),
+            RequestStatusRequested => ClubService.IsJoinRequest(r.Row.Permissions),
+            _ => false, // A denied request is deleted, so there are none to list.
+        })
         .ToList();
 
     private static List<MemberRow> FilterByName(List<MemberRow> rows, string? name)
@@ -1087,9 +1087,7 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
         new()
         {
             [listKey] = rows,
-            ["Results"] = rows,
             [totalKey] = total,
-            ["TotalResults"] = total,
             ["ContinuationToken"] = continuationToken,
         };
 
@@ -1127,27 +1125,23 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     /// inviter account id, long ClubId, MJOOBDNCHBO MembershipType,
     /// MDFFODMAIGJ status, DateTime.
     ///
-    /// Two fields the current perms model genuinely cannot fill, rather than
-    /// invent: the inviter is not recorded anywhere (invites and requests
-    /// both collapse to the single 128 marker on the target's own row) so it
-    /// is emitted as null — the DTO declares it nullable — and the status is
-    /// always Requested for the same reason. Nothing in the accept/deny flow
-    /// reads either field: those calls key off <c>accountId</c>.</summary>
+    /// On an invite, MembershipType stays "invited" (the role being offered is
+    /// in the message type) and the inviter is filled in.</summary>
     private static object ToWireMemberRequest(ClubMembershipEntity row) => new
     {
         Id = row.Id,
         RequestId = row.Id,
         AccountId = (int)row.PlayerId,
-        InviterAccountId = (int?)null,
+        InviterAccountId = (int?)row.InvitedByPlayerId,
         ClubId = row.ClubId,
         MembershipType = ClubService.MembershipTypeFromPerms(row.Permissions),
-        Status = RequestStatusFor(row),
+        Status = ClubService.IsInvite(row.Permissions) ? RequestStatusInvited : RequestStatusRequested,
         CreatedAt = row.JoinedAt,
     };
 
-    /// <summary>MDFFODMAIGJ: Invited=0, Requested=1, Denied=2. Only Requested
-    /// is reachable — see <see cref="ToWireMemberRequest"/>.</summary>
-    private static int RequestStatusFor(ClubMembershipEntity row) => 1;
+    // MDFFODMAIGJ; Denied = 2 is never stored.
+    private const int RequestStatusInvited = 0;
+    private const int RequestStatusRequested = 1;
 
     // ── Member mutations ─────────────────────────────────────────────
     //
@@ -1159,49 +1153,50 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     // the server has applied the change. Success bodies are
     // RecNetResults.Ok().
 
-    /// <summary>POST <c>/club/{id}/members/requesttojoin</c> — caller
-    /// asks to join. For Open clubs we promote straight to Member; for
-    /// RequestToJoin we mark Pending; InviteOnly clubs reject.</summary>
+    /// <summary>PUT <c>/club/{id}/members/requesttojoin</c> — join an open club,
+    /// or ask to join one that approves its members.</summary>
     [HttpPost("/club/{clubId:long}/members/requesttojoin")]
     [HttpPut("/club/{clubId:long}/members/requesttojoin")]
     [Authorize]
     public async Task<IActionResult> MemberRequestToJoin(long clubId)
     {
         var club = await clubs.GetByIdAsync(clubId);
-        if (club is null) return NotFound();
-        // Joinability enum, confirmed from the 2023 dump (enum FEHIHCMDOLN):
-        // Open = 0, InviteOnly = 1, AskToJoin = 2.
-        // This used to treat 1 as request-to-join and 2 as invite-only, i.e.
-        // exactly backwards: "Ask to join" clubs rejected every request while
-        // invite-only clubs quietly accepted them.
-        var perms = club.Joinability switch
-        {
-            0 => 0,   // Open: instant member
-            2 => 128, // AskToJoin: pending approval
-            _ => -1,  // InviteOnly: rejected
-        };
-        if (perms == -1) return Forbid();
-        await clubs.UpsertMembershipAsync(clubId, Me, perms);
-        return RecNetResults.Ok();
+        return club is null ? NotFound() : JoinResult(club, await clubs.JoinAsync(club, Me));
     }
 
-    /// <summary>POST <c>/club/{id}/members/directJoin</c> — same as
-    /// requesttojoin for an Open club but bypasses the pending flow
-    /// even on RequestToJoin clubs (used by the "accept invite" flow
-    /// after a successful invite acceptance).</summary>
+    public sealed class DirectJoinRequest
+    {
+        public long InviterAccountId { get; set; }
+    }
+
+    /// <summary>POST <c>/club/{id}/members/directJoin</c> — join with another
+    /// player's scanned club code. The client sends <c>inviterAccountId</c>, and
+    /// the <c>joinability</c> it last saw, which is ignored: the club's current
+    /// setting decides.</summary>
     [HttpPost("/club/{clubId:long}/members/directJoin")]
     [Authorize]
-    public async Task<IActionResult> MemberDirectJoin(long clubId)
+    public async Task<IActionResult> MemberDirectJoin(
+        long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] DirectJoinRequest req)
     {
         var club = await clubs.GetByIdAsync(clubId);
-        if (club is null) return NotFound();
-        await clubs.UpsertMembershipAsync(clubId, Me, 0);
-        return RecNetResults.Ok();
+        return club is null ? NotFound() : JoinResult(club, await clubs.JoinAsync(club, Me, req.InviterAccountId));
     }
 
+    private static IActionResult JoinResult(ClubEntity club, ClubService.JoinOutcome outcome) => outcome switch
+    {
+        ClubService.JoinOutcome.Joined or ClubService.JoinOutcome.Requested => RecNetResults.Ok(),
+        ClubService.JoinOutcome.Banned => RecNetResults.Fail("You are banned from this club."),
+        ClubService.JoinOutcome.LevelTooLow =>
+            RecNetResults.Fail($"You need to be level {club.MinLevel} to join this club."),
+        ClubService.JoinOutcome.NoJuniors => RecNetResults.Fail("This club doesn't allow junior accounts."),
+        ClubService.JoinOutcome.InviterCannotInvite => RecNetResults.Fail(
+            "This club is private and the sender doesn't have permissions to invite you."),
+        _ => RecNetResults.Fail("This club is invite only."),
+    };
+
     /// <summary>POST <c>/club/{id}/members/leave</c> — caller leaves
-    /// the club. Owner cannot leave without first transferring
-    /// ownership (mirrors the GroupsController.Leave guard).</summary>
+    /// the club, or withdraws their join request. The owner cannot
+    /// leave.</summary>
     [HttpPost("/club/{clubId:long}/members/leave")]
     [Authorize]
     public async Task<IActionResult> MemberLeave(long clubId)
@@ -1210,73 +1205,7 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
         if (club is null) return NotFound();
         if (club.CreatorPlayerId == Me)
             return BadRequest(new { error = "owner_must_transfer_first" });
-        await clubs.RemoveMembershipAsync(clubId, Me);
-        return RecNetResults.Ok();
-    }
-
-    /// <summary>POST <c>/club/{id}/members/invite</c> — caller invites
-    /// a target player. Pending=128 marker; the invited player's
-    /// <c>acceptinvite</c> flips it to Member.</summary>
-    public sealed class MemberInviteRequest
-    {
-        public int? PlayerId { get; set; }
-        public int? AccountId { get; set; }
-        public int? MembershipType { get; set; }
-    }
-
-    [HttpPost("/club/{clubId:long}/members/invite")]
-    [HttpPut("/club/{clubId:long}/members/invite")]
-    [Authorize]
-    public async Task<IActionResult> MemberInvite(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] MemberInviteRequest req)
-    {
-        if (!await clubs.CanManageAsync(clubId, Me)) return Forbid();
-        var target = req.PlayerId ?? req.AccountId ?? 0;
-        if (target == 0) return BadRequest(new { error = "missing_player_id" });
-        await clubs.UpsertMembershipAsync(clubId, target, 128); // Pending
-        return RecNetResults.Ok();
-    }
-
-    /// <summary>POST <c>/club/{id}/members/invitemembers</c> — bulk
-    /// invite. Body is <c>{playerIds: [...]}</c> + optional
-    /// membership-type override.</summary>
-    public sealed class InviteMembersRequest
-    {
-        public List<int>? PlayerIds { get; set; }
-        public List<int>? AccountIds { get; set; }
-        public int? MembershipType { get; set; }
-    }
-
-    [HttpPost("/club/{clubId:long}/members/invitemembers")]
-    [Authorize]
-    public async Task<IActionResult> MemberInviteMembers(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] InviteMembersRequest req)
-    {
-        if (!await clubs.CanManageAsync(clubId, Me)) return Forbid();
-        var ids = (req.PlayerIds ?? req.AccountIds ?? new List<int>()).Distinct().ToList();
-        foreach (var pid in ids)
-            await clubs.UpsertMembershipAsync(clubId, pid, 128);
-        return RecNetResults.Ok();
-    }
-
-    /// <summary>POST <c>/club/{id}/members/acceptinvite</c> — caller
-    /// accepts an outstanding invite (their own pending row).</summary>
-    [HttpPost("/club/{clubId:long}/members/acceptinvite")]
-    [Authorize]
-    public async Task<IActionResult> MemberAcceptInvite(long clubId)
-    {
-        var row = await clubs.MembershipForAsync(clubId, Me);
-        if (row is null) return NotFound();
-        if ((row.Permissions & 128) == 0) return BadRequest(new { error = "no_pending_invite" });
-        await clubs.UpsertMembershipAsync(clubId, Me, 0); // Member
-        return RecNetResults.Ok();
-    }
-
-    /// <summary>POST <c>/club/{id}/members/declineinvite</c> — caller
-    /// rejects an outstanding invite (removes their pending row).</summary>
-    [HttpPost("/club/{clubId:long}/members/declineinvite")]
-    [Authorize]
-    public async Task<IActionResult> MemberDeclineInvite(long clubId)
-    {
-        await clubs.RemoveMembershipAsync(clubId, Me);
+        await clubs.RemoveRowAsync(clubId, Me, perms => (perms & ClubService.PermsBanned) == 0);
         return RecNetResults.Ok();
     }
 
@@ -1285,43 +1214,126 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
         public int? PlayerId { get; set; }
         public int? AccountId { get; set; }
         public int? MembershipType { get; set; }
-    }
 
-    /// <summary>POST <c>/club/{id}/members/acceptrequest</c> — owner /
-    /// moderator approves a single pending join request, promoting the
-    /// target's row from Pending to Member.</summary>
-    [HttpPost("/club/{clubId:long}/members/acceptrequest")]
-    [Authorize]
-    public async Task<IActionResult> MemberAcceptRequest(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] MemberTargetRequest req)
-    {
-        if (!await clubs.CanManageAsync(clubId, Me)) return Forbid();
-        var target = req.PlayerId ?? req.AccountId ?? 0;
-        if (target == 0) return BadRequest(new { error = "missing_player_id" });
-        var row = await clubs.MembershipForAsync(clubId, target);
-        if (row is null) return NotFound();
-        if ((row.Permissions & 128) == 0) return BadRequest(new { error = "no_pending_request" });
-        await clubs.UpsertMembershipAsync(clubId, target, 0);
-        return RecNetResults.Ok();
+        public long Target => PlayerId ?? AccountId ?? 0;
     }
 
     public sealed class BulkTargetRequest
     {
         public List<int>? PlayerIds { get; set; }
         public List<int>? AccountIds { get; set; }
+
+        public List<int> Targets => (PlayerIds ?? AccountIds ?? []).Distinct().ToList();
+    }
+
+    /// <summary>PUT <c>/club/{id}/members/invite</c> — invite one player at a
+    /// role (<c>membershipType</c>). They become a member when they accept; until
+    /// then the row is marked invited. The role has to be below the inviter's
+    /// own.</summary>
+    [HttpPost("/club/{clubId:long}/members/invite")]
+    [HttpPut("/club/{clubId:long}/members/invite")]
+    [Authorize]
+    public async Task<IActionResult> MemberInvite(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] MemberTargetRequest req)
+    {
+        var club = await clubs.GetByIdAsync(clubId);
+        if (club is null) return NotFound();
+        if (req.Target == 0) return BadRequest(new { error = "missing_player_id" });
+        var role = req.MembershipType ?? ClubService.MembershipTypeMember;
+        if (!await MayInviteAsync(club, role)) return Forbid();
+
+        if (!await InviteAsync(club, req.Target, role))
+        {
+            var type = await clubs.MembershipTypeAsync(club, req.Target);
+            if (type >= ClubService.MembershipTypeMember)
+                return RecNetResults.Fail("That player is already a member of this club.");
+            if (type == ClubService.MembershipTypeBanned)
+                return RecNetResults.Fail("That player is banned from this club.");
+            if (type == ClubService.MembershipTypeNotMember) return NotFound();
+        }
+        return RecNetResults.Ok();
+    }
+
+    /// <summary>POST <c>/club/{id}/members/invitemembers</c> — invite everyone
+    /// nearby or a list of friends (<c>bulkInviteType</c> only says which, for
+    /// analytics). Always as plain members. Players who cannot be invited are
+    /// skipped, so one of them doesn't fail the rest.</summary>
+    [HttpPost("/club/{clubId:long}/members/invitemembers")]
+    [Authorize]
+    public async Task<IActionResult> MemberInviteMembers(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] BulkTargetRequest req)
+    {
+        var club = await clubs.GetByIdAsync(clubId);
+        if (club is null) return NotFound();
+        if (!await MayInviteAsync(club, ClubService.MembershipTypeMember)) return Forbid();
+        foreach (var target in req.Targets)
+            await InviteAsync(club, target, ClubService.MembershipTypeMember);
+        return RecNetResults.Ok();
+    }
+
+    private async Task<bool> MayInviteAsync(ClubEntity club, int role) =>
+        role is ClubService.MembershipTypeMember or ClubService.MembershipTypeModerator
+            or ClubService.MembershipTypeCoOwner
+        && (role == ClubService.MembershipTypeMember || role < await clubs.MembershipTypeAsync(club, Me))
+        && await clubs.CanAsync(club, Me, p => p.ApproveMember);
+
+    private async Task<bool> InviteAsync(ClubEntity club, long target, int role)
+    {
+        if (!await clubs.InviteAsync(club, Me, target, role)) return false;
+        await systemNotifications.SendAsync(target,
+            role switch
+            {
+                ClubService.MembershipTypeModerator => SystemNotificationService.MessageType.ClubModeratorInvited,
+                ClubService.MembershipTypeCoOwner => SystemNotificationService.MessageType.ClubCoOwnerInvited,
+                _ => SystemNotificationService.MessageType.ClubMemberInvited,
+            },
+            fromPlayerId: Me,
+            data: club.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        return true;
+    }
+
+    /// <summary>POST <c>/club/{id}/members/acceptinvite</c> — caller accepts
+    /// their invite, at the role it offered. A join request of their own is not
+    /// an invite.</summary>
+    [HttpPost("/club/{clubId:long}/members/acceptinvite")]
+    [Authorize]
+    public async Task<IActionResult> MemberAcceptInvite(long clubId)
+    {
+        var club = await clubs.GetByIdAsync(clubId);
+        if (club is null) return NotFound();
+        return await clubs.AcceptPendingAsync(clubId, Me, ClubService.IsInvite)
+            || await clubs.MembershipTypeAsync(club, Me) >= ClubService.MembershipTypeMember
+                ? RecNetResults.Ok()
+                : RecNetResults.Fail("This invite is no longer available.");
+    }
+
+    /// <summary>POST <c>/club/{id}/members/declineinvite</c>.</summary>
+    [HttpPost("/club/{clubId:long}/members/declineinvite")]
+    [Authorize]
+    public async Task<IActionResult> MemberDeclineInvite(long clubId)
+    {
+        await clubs.RemoveRowAsync(clubId, Me, ClubService.IsInvite);
+        return RecNetResults.Ok();
+    }
+
+    /// <summary>POST <c>/club/{id}/members/acceptrequest</c> — let in a player
+    /// who asked to join.</summary>
+    [HttpPost("/club/{clubId:long}/members/acceptrequest")]
+    [Authorize]
+    public async Task<IActionResult> MemberAcceptRequest(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] MemberTargetRequest req)
+    {
+        if (await ClubForAsync(clubId, p => p.ApproveMember) is not { } club) return Forbid();
+        return await clubs.AcceptPendingAsync(clubId, req.Target, ClubService.IsJoinRequest)
+            || await clubs.MembershipTypeAsync(club, req.Target) >= ClubService.MembershipTypeMember
+                ? RecNetResults.Ok()
+                : RecNetResults.Fail("That request is no longer waiting.");
     }
 
     [HttpPost("/club/{clubId:long}/members/acceptrequests")]
     [Authorize]
     public async Task<IActionResult> MemberAcceptRequests(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] BulkTargetRequest req)
     {
-        if (!await clubs.CanManageAsync(clubId, Me)) return Forbid();
-        var ids = (req.PlayerIds ?? req.AccountIds ?? new List<int>()).Distinct().ToList();
-        foreach (var pid in ids)
-        {
-            var row = await clubs.MembershipForAsync(clubId, pid);
-            if (row is null || (row.Permissions & 128) == 0) continue;
-            await clubs.UpsertMembershipAsync(clubId, pid, 0);
-        }
+        if (await ClubForAsync(clubId, p => p.ApproveMember) is null) return Forbid();
+        foreach (var target in req.Targets)
+            await clubs.AcceptPendingAsync(clubId, target, ClubService.IsJoinRequest);
         return RecNetResults.Ok();
     }
 
@@ -1329,10 +1341,8 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     [Authorize]
     public async Task<IActionResult> MemberDenyRequest(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] MemberTargetRequest req)
     {
-        if (!await clubs.CanManageAsync(clubId, Me)) return Forbid();
-        var target = req.PlayerId ?? req.AccountId ?? 0;
-        if (target == 0) return BadRequest(new { error = "missing_player_id" });
-        await clubs.RemoveMembershipAsync(clubId, target);
+        if (await ClubForAsync(clubId, p => p.ApproveMember) is null) return Forbid();
+        await clubs.RemoveRowAsync(clubId, req.Target, ClubService.IsJoinRequest);
         return RecNetResults.Ok();
     }
 
@@ -1340,43 +1350,35 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     [Authorize]
     public async Task<IActionResult> MemberDenyRequests(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] BulkTargetRequest req)
     {
-        if (!await clubs.CanManageAsync(clubId, Me)) return Forbid();
-        var ids = (req.PlayerIds ?? req.AccountIds ?? new List<int>()).Distinct().ToList();
-        foreach (var pid in ids)
-            await clubs.RemoveMembershipAsync(clubId, pid);
+        if (await ClubForAsync(clubId, p => p.ApproveMember) is null) return Forbid();
+        foreach (var target in req.Targets)
+            await clubs.RemoveRowAsync(clubId, target, ClubService.IsJoinRequest);
         return RecNetResults.Ok();
     }
 
+    /// <summary>POST <c>/club/{id}/members/remove</c> — remove a member or
+    /// withdraw an invite. A ban stays; lifting one is
+    /// <c>members/unban</c>.</summary>
     [HttpPost("/club/{clubId:long}/members/remove")]
     [Authorize]
     public async Task<IActionResult> MemberRemove(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] MemberTargetRequest req)
     {
-        var club = await clubs.GetByIdAsync(clubId);
-        if (club is null) return NotFound();
-        if (!await clubs.CanManageAsync(clubId, Me, club)) return Forbid();
-        var target = req.PlayerId ?? req.AccountId ?? 0;
-        if (target == 0) return BadRequest(new { error = "missing_player_id" });
-        if (target == club.CreatorPlayerId)
-            return BadRequest(new { error = "cannot_remove_owner" });
-        await clubs.RemoveMembershipAsync(clubId, target);
+        if (await ClubForAsync(clubId, p => p.BanUnban || p.ApproveMember) is not { } club) return Forbid();
+        if (!await OutranksAsync(club, req.Target)) return Forbid();
+        await clubs.RemoveRowAsync(clubId, req.Target, perms => (perms & ClubService.PermsBanned) == 0);
         return RecNetResults.Ok();
     }
 
-    /// <summary>POST <c>/club/{id}/members/ban</c> — kick + prevent
-    /// re-join. We persist with perms=256 as a ban marker bit so the
-    /// request-to-join flow can refuse them later.</summary>
+    /// <summary>POST <c>/club/{id}/members/ban</c> — kick and keep out. The row
+    /// stays as the ban marker, which every way into the club checks.</summary>
     [HttpPost("/club/{clubId:long}/members/ban")]
     [Authorize]
     public async Task<IActionResult> MemberBan(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] MemberTargetRequest req)
     {
-        var club = await clubs.GetByIdAsync(clubId);
-        if (club is null) return NotFound();
-        if (!await clubs.CanManageAsync(clubId, Me, club)) return Forbid();
-        var target = req.PlayerId ?? req.AccountId ?? 0;
-        if (target == 0) return BadRequest(new { error = "missing_player_id" });
-        if (target == club.CreatorPlayerId)
-            return BadRequest(new { error = "cannot_ban_owner" });
-        await clubs.UpsertMembershipAsync(clubId, target, 256); // Ban marker
+        if (await ClubForAsync(clubId, p => p.BanUnban) is not { } club) return Forbid();
+        if (!await db.Players.AnyAsync(p => p.Id == req.Target)) return NotFound();
+        if (!await OutranksAsync(club, req.Target)) return Forbid();
+        await clubs.BanAsync(clubId, req.Target);
         return RecNetResults.Ok();
     }
 
@@ -1384,17 +1386,23 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     [Authorize]
     public async Task<IActionResult> MemberUnban(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] MemberTargetRequest req)
     {
-        if (!await clubs.CanManageAsync(clubId, Me)) return Forbid();
-        var target = req.PlayerId ?? req.AccountId ?? 0;
-        if (target == 0) return BadRequest(new { error = "missing_player_id" });
-        await clubs.RemoveMembershipAsync(clubId, target);
+        if (await ClubForAsync(clubId, p => p.BanUnban) is null) return Forbid();
+        await clubs.RemoveRowAsync(clubId, req.Target, perms => (perms & ClubService.PermsBanned) != 0);
         return RecNetResults.Ok();
     }
 
-    /// <summary>POST <c>/club/{id}/members/changetype</c> — promote /
-    /// demote a member's role. Body: PlayerId + MembershipType (the
-    /// wire enum, NOT the perms int — we translate via
-    /// <see cref="ClubService.PermsFromMembershipType"/>).</summary>
+    /// <summary>The club, when the caller's role has the permission.</summary>
+    private async Task<ClubEntity?> ClubForAsync(long clubId, Func<ClubService.RolePermissions, bool> permission) =>
+        await clubs.GetByIdAsync(clubId) is { } club && await clubs.CanAsync(club, Me, permission) ? club : null;
+
+    /// <summary>Only the owner and people above the target may act on them, so
+    /// a moderator cannot ban a co-owner.</summary>
+    private async Task<bool> OutranksAsync(ClubEntity club, long target) =>
+        target != Me && await clubs.MembershipTypeAsync(club, Me) > await clubs.MembershipTypeAsync(club, target);
+
+    /// <summary>PUT <c>/club/{id}/members/changetype</c> — change an existing
+    /// member's role. <c>membershipType</c> is the wire enum, not the stored
+    /// permission bits.</summary>
     [HttpPost("/club/{clubId:long}/members/changetype")]
     [HttpPut("/club/{clubId:long}/members/changetype")]
     [Authorize]
@@ -1403,13 +1411,15 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
         var club = await clubs.GetByIdAsync(clubId);
         if (club is null) return NotFound();
         if (club.CreatorPlayerId != Me) return Forbid(); // Owner-only — perms transitions are sensitive
-        var target = req.PlayerId ?? req.AccountId ?? 0;
-        var newType = req.MembershipType ?? ClubService.MembershipTypeMember;
-        if (target == 0) return BadRequest(new { error = "missing_player_id" });
-        if (target == club.CreatorPlayerId)
+        if (req.Target == 0) return BadRequest(new { error = "missing_player_id" });
+        if (req.Target == club.CreatorPlayerId)
             return BadRequest(new { error = "cannot_change_owner_role" });
-        await clubs.UpsertMembershipAsync(clubId, target, ClubService.PermsFromMembershipType(newType));
-        return RecNetResults.Ok();
+        if (req.MembershipType is not (ClubService.MembershipTypeMember or ClubService.MembershipTypeModerator
+            or ClubService.MembershipTypeCoOwner))
+            return BadRequest(new { error = "invalid_membership_type" });
+        return await clubs.ChangeRoleAsync(clubId, req.Target, req.MembershipType.Value)
+            ? RecNetResults.Ok()
+            : RecNetResults.Fail("That player isn't a member of this club.");
     }
 
     // ── members/bulk + clubreporting ─────────────────────────────────
@@ -1707,38 +1717,12 @@ public class ClubsController(ClubService clubs, DorkNetDbContext db) : Controlle
     /// are the form keys the client PUTs back on the permissions screen
     /// (<c>IKMMOCKDKAF_NestedType_BOIMHOCCOEI.txt:173-253</c>).
     ///
-    /// The bools are derived from the role rather than stored: there is no
-    /// per-role permission table yet, so every club uses the default policy —
-    /// Owner/CoOwner do everything, Moderator moderates but cannot re-write the
-    /// permission settings, Member and below are read-only.
+    /// The bools come from <see cref="ClubService.RolePermissionsAsync"/>, which
+    /// is also what the server checks before it allows the action.
     /// </summary>
-    private readonly record struct RolePermissions(
-        bool EditDetails, bool ApproveMember, bool CreateEvent,
-        bool PostAnnouncement, bool EditPermissionSettings, bool BanUnban);
-
-    /// <summary>The stored permission row for a role, or the derived default
-    /// when the club has never customised it — Owner/CoOwner do everything,
-    /// Moderator moderates but cannot rewrite permissions, Member and below are
-    /// read-only. Falling back rather than defaulting to false keeps every club
-    /// that predates the table behaving exactly as it did.</summary>
-    private async Task<RolePermissions> ResolveRolePermissionsAsync(long clubId, int membershipType)
-    {
-        var stored = await db.ClubRolePermissions
-            .FirstOrDefaultAsync(p => p.ClubId == clubId && p.MembershipType == membershipType);
-        if (stored is not null)
-            return new RolePermissions(
-                stored.EditDetails, stored.ApproveMember, stored.CreateEvent,
-                stored.PostAnnouncement, stored.EditPermissionSettings, stored.BanUnban);
-
-        var admin = membershipType is ClubService.MembershipTypeOwner
-                                   or ClubService.MembershipTypeCoOwner;
-        var moderator = admin || membershipType == ClubService.MembershipTypeModerator;
-        return new RolePermissions(admin, moderator, moderator, moderator, admin, moderator);
-    }
-
     private async Task<object> PermissionsForRoleAsync(long clubId, int membershipType)
     {
-        var p = await ResolveRolePermissionsAsync(clubId, membershipType);
+        var p = await clubs.RolePermissionsAsync(clubId, membershipType);
         return new
         {
             ClubId = clubId,

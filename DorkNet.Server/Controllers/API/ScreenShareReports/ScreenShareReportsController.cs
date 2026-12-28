@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using DorkNet.Server.Auth;
+using DorkNet.Server.Binding;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 
@@ -27,7 +28,7 @@ public class ScreenShareReportsController(DorkNetDbContext db) : ControllerBase
         [FromForm] long? targetPlayerId,
         [FromForm] long? roomId,
         [FromForm(Name = "RoomInstanceId")] long? roomInstanceId,
-        [FromForm(Name = "RoomInstanceType")] int? roomInstanceType,
+        [FromForm(Name = "RoomInstanceType")] WireRoomInstanceType? roomInstanceType,
         [FromForm(Name = "ImageName")] string? imageName,
         [FromForm] int? reportCategory,
         [FromForm] string? details)

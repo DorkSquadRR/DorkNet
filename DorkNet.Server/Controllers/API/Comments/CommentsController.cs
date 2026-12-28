@@ -221,7 +221,11 @@ public class CommentsController(DorkNetDbContext db) : ControllerBase
         [FromForm] string? positionY = null,
         [FromForm] string? positionZ = null)
     {
-        if (!await db.Rooms.AnyAsync(r => r.Id == roomId)) return NotFound();
+        var commentsOff = await db.Rooms.Where(r => r.Id == roomId)
+            .Select(r => (bool?)r.DisableRoomComments).FirstOrDefaultAsync();
+        if (commentsOff is null) return NotFound();
+        // The owner turned comments off (PUT rooms/{id}/comments).
+        if (commentsOff.Value) return Forbid();
 
         message = (message ?? string.Empty).Trim();
         if (message.Length == 0) return BadRequest();

@@ -53,6 +53,12 @@ public class InventionEntity
     /// published".</summary>
     public bool IsPublished { get; set; } = false;
 
+    /// <summary>What the creator picked when publishing: Private 0, Public 1,
+    /// Unlisted 2. Null on rows from before it was stored; those follow
+    /// <see cref="IsPublished"/>. Unlisted inventions are published (anyone
+    /// with the id can use them) but never listed.</summary>
+    public int? Accessibility { get; set; }
+
     /// <summary>1-based latest version index. Bumped each time
     /// <c>POST api/inventions/v3/addversion</c> uploads new bytes.
     /// Mirrors <c>Invention.CurrentVersionNumber</c>.</summary>

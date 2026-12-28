@@ -34,6 +34,8 @@ public class RoomCurrencyPurchaseOfferEntity
     [MaxLength(64)] public string Name { get; set; } = string.Empty;
     public int Amount { get; set; }
     public int Price { get; set; }
+    /// <summary>Position in the pack list, picked by the room owner.</summary>
+    public int Order { get; set; }
     public int CurrencyType { get; set; } = 2;
     public bool IsDeleted { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;

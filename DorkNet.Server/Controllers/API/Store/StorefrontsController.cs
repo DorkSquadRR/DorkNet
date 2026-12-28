@@ -228,34 +228,82 @@ public class StorefrontsController(
         return Ok(StoreService.ToStorefrontDto("Main", rows, domain.Apex));
     }
 
-    /// <summary>GET <c>api/storefronts/v1/season/{seasonId}</c> —
-    /// season-pass tier list, sourced from StoreItems tagged
-    /// <c>Storefront = "season:{id}"</c>.</summary>
+    /// <summary>GET <c>api/storefronts/v1/season/{seasonId}</c> — the
+    /// season-pass track (reader DICIOFKDIEE), one tier per StoreItem in
+    /// storefront <c>season:{id}</c>, cheapest first. A season with no items
+    /// has no tiers. The elite upgrade isn't sold here, so it is null and
+    /// nobody has it.</summary>
     [HttpGet("api/storefronts/v1/season/{seasonId:int}")]
     public async Task<IActionResult> Season(int seasonId)
     {
+        const int seasonTierItem = 1; // PurchasableItemType.SeasonTier
         var key = $"season:{seasonId}";
-        var tiers = await db.StoreItems
+        var items = await db.StoreItems
             .Where(s => s.IsActive && s.Storefront == key)
-            .OrderBy(s => s.Price)
-            .Select(s => new
-            {
-                TierId = s.Id,
-                s.DisplayName,
-                s.Description,
-                s.Price,
-                CurrencyType = s.CurrencyType,
-                s.ImageName,
-            })
+            .OrderBy(s => s.Price).ThenBy(s => s.Id)
             .ToListAsync();
+
+        // The player's tier is the highest one they own.
+        var currentTier = 0;
+        DateTime? reachedAt = null;
+        if (this.CurrentPlayerId() is long me && items.Count > 0)
+        {
+            var slugs = items.Select(i => i.Slug).ToList();
+            var owned = await db.PlayerInventory
+                .Where(p => p.PlayerId == me && slugs.Contains(p.ItemSlug))
+                .Select(p => new { p.ItemSlug, p.AcquiredAt })
+                .ToListAsync();
+            foreach (var row in owned)
+            {
+                currentTier = Math.Max(currentTier, slugs.IndexOf(row.ItemSlug) + 1);
+                if (reachedAt is null || row.AcquiredAt > reachedAt) reachedAt = row.AcquiredAt;
+            }
+        }
+
+        var startAt = items.Count > 0 ? items.Min(i => i.CreatedAt) : DateTime.UnixEpoch;
         return Ok(new
         {
-            SeasonId = seasonId,
-            SeasonType = seasonId,
-            Active = tiers.Count > 0,
-            StartsAt = DateTime.UtcNow.AddDays(-30),
-            EndsAt = DateTime.UtcNow.AddDays(30),
-            Tiers = tiers,
+            Season = seasonId,
+            Name = $"Season {seasonId}",
+            StartAt = startAt,
+            EndAt = WireDates.FarFutureIso,
+            CurrencyType = items.FirstOrDefault()?.CurrencyType ?? 2,
+            EliteUpgrade = (object?)null,
+            Tiers = items.Select((i, index) =>
+            {
+                var itemId = StoreService.PurchasableItemIdFor(i);
+                return new
+                {
+                    Tier = index + 1,
+                    Rewards = new[]
+                    {
+                        new
+                        {
+                            RequiresEliteUpgrade = false,
+                            GiftDrop = StoreService.BuildGiftDrop(i, itemId),
+                            SeasonXpBoost = (object?)null,
+                        },
+                    },
+                    PurchasableItemId = itemId,
+                    Type = seasonTierItem,
+                    Prices = new[] { new { i.CurrencyType, Price = (int)i.Price } },
+                    SubscriberPrices = Array.Empty<object>(),
+                    IsFeatured = false,
+                    AvailableAt = i.CreatedAt,
+                    AvailableUntil = i.AvailableUntil,
+                    NewUntil = (DateTime?)null,
+                };
+            }).ToList(),
+            PersonalDetails = new
+            {
+                HasEliteUpgrade = false,
+                HasEliteUpgradePlatformMask = 0,
+                CurrentSeasonTier = currentTier,
+                ModifiedAt = reachedAt ?? startAt,
+            },
+            StorefrontType = seasonId,
+            NextUpdate = WireDates.FarFutureIso,
+            NewUntil = WireDates.FarFutureIso,
         });
     }
 
@@ -535,6 +583,7 @@ public class StorefrontsController(
         Balance = balance,
         CurrencyType = currencyType,
         BalanceType = 0,
+        Platform = 0,
         BalanceUpdates = new[]
         {
             new

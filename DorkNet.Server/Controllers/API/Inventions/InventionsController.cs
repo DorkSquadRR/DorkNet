@@ -38,6 +38,10 @@ public class InventionsController(
     private long? CurrentPlayerIdOrNull => this.CurrentPlayerId();
     private long CurrentPlayerId => this.RequireCurrentPlayerId();
 
+    /// <summary><see cref="InventionEntity.Accessibility"/> of an invention that
+    /// is usable by id but left out of every list and search.</summary>
+    private const int UnlistedInvention = 2;
+
     // ── Browse ───────────────────────────────────────────────────────────
 
     [HttpGet("api/inventions/v1/featured")]
@@ -46,7 +50,7 @@ public class InventionsController(
     {
         take = Math.Clamp(take, 1, 100);
         var rows = await db.Inventions
-            .Where(i => !i.IsDeleted && i.IsPublished)
+            .Where(i => !i.IsDeleted && i.IsPublished && i.Accessibility != UnlistedInvention)
             .OrderByDescending(i => i.CheerCount)
             .Take(take)
             .ToListAsync();
@@ -77,7 +81,7 @@ public class InventionsController(
         var hits = order.Count == 0
             ? new List<InventionEntity>()
             : await db.Inventions
-                .Where(i => !i.IsDeleted && i.IsPublished && order.Contains(i.Id))
+                .Where(i => !i.IsDeleted && i.IsPublished && i.Accessibility != UnlistedInvention && order.Contains(i.Id))
                 .ToListAsync();
 
         var ranked = order
@@ -90,7 +94,7 @@ public class InventionsController(
         {
             var have = ranked.Select(r => r.Id).ToList();
             var filler = await db.Inventions
-                .Where(i => !i.IsDeleted && i.IsPublished && !have.Contains(i.Id))
+                .Where(i => !i.IsDeleted && i.IsPublished && i.Accessibility != UnlistedInvention && !have.Contains(i.Id))
                 .OrderByDescending(i => i.CheerCount)
                 .Take(take - ranked.Count)
                 .ToListAsync();
@@ -112,7 +116,7 @@ public class InventionsController(
     {
         take = Math.Clamp(take, 1, 100);
         var rows = await db.Inventions
-            .Where(i => !i.IsDeleted && i.IsPublished && i.TagsCsv != "")
+            .Where(i => !i.IsDeleted && i.IsPublished && i.Accessibility != UnlistedInvention && i.TagsCsv != "")
             .OrderByDescending(i => i.CheerCount)
             .Take(500)
             .ToListAsync();
@@ -193,7 +197,7 @@ public class InventionsController(
                     .Select(p => p.Id).Take(50).ToListAsync();
             }
             var byCreator = await db.Inventions
-                .Where(i => !i.IsDeleted && i.IsPublished
+                .Where(i => !i.IsDeleted && i.IsPublished && i.Accessibility != UnlistedInvention
                             && creators.Contains(i.CreatorPlayerId))
                 .OrderByDescending(i => i.CheerCount)
                 .Skip(skip)
@@ -204,7 +208,7 @@ public class InventionsController(
 
         var v = value.ToLowerInvariant();
         var rows = await db.Inventions
-            .Where(i => !i.IsDeleted && i.IsPublished
+            .Where(i => !i.IsDeleted && i.IsPublished && i.Accessibility != UnlistedInvention
                         && (i.Name.ToLower().Contains(v)
                             || i.TagsCsv.ToLower().Contains(v)))
             .OrderByDescending(i => i.CheerCount)
@@ -365,7 +369,7 @@ public class InventionsController(
         var take = Math.Clamp(await ReadIntFieldAsync("take") ?? 100, 1, 200);
 
         var rows = await db.Inventions
-            .Where(i => !i.IsDeleted && i.IsPublished && creatorIds.Contains(i.CreatorPlayerId))
+            .Where(i => !i.IsDeleted && i.IsPublished && i.Accessibility != UnlistedInvention && creatorIds.Contains(i.CreatorPlayerId))
             .OrderByDescending(i => i.UpdatedAt)
             .Skip(skip)
             .Take(take)
@@ -410,7 +414,7 @@ public class InventionsController(
         // runs in memory over a bounded window of the most recently touched
         // tagged inventions.
         var rows = await db.Inventions
-            .Where(i => !i.IsDeleted && i.IsPublished && i.TagsCsv != "")
+            .Where(i => !i.IsDeleted && i.IsPublished && i.Accessibility != UnlistedInvention && i.TagsCsv != "")
             .OrderByDescending(i => i.UpdatedAt)
             .Select(i => new { i.TagsCsv, i.UpdatedAt })
             .Take(2000)
@@ -844,7 +848,7 @@ public class InventionsController(
         [FromQuery] string? name,
         [FromQuery] string? description,
         [FromQuery] string? imgName,
-        [FromQuery] int? permission)
+        [FromQuery] Binding.WireInventionPermission? permission)
     {
         var pid = CurrentPlayerId;
         var inv = await db.Inventions.FirstOrDefaultAsync(x => x.Id == inventionId && !x.IsDeleted);
@@ -856,10 +860,11 @@ public class InventionsController(
         if (imgName is not null) inv.ImageName = imgName;
         if (permission.HasValue)
         {
-            inv.GeneralPermission = ClampInventionPermission(permission.Value);
+            inv.GeneralPermission = ClampInventionPermission((int)permission.Value);
             if (inv.GeneralPermission > 0 && !inv.IsPublished)
             {
                 inv.IsPublished = true;
+                inv.Accessibility = 1;
                 inv.FirstPublishedAt = DateTime.UtcNow;
             }
             // Mirror legacy 0/1/2 column for back-compat.
@@ -937,9 +942,7 @@ public class InventionsController(
     /// OEGFNFEAAGO.txt:9216. Dropping accessibility meant "publish as Private /
     /// Unlisted" still went fully public, and a paid publish lost its price.
     /// Accessibility constants: Private=0, Public=1, Unlisted=2
-    /// (AEFFFPIJDHG.GAKJKOGJEEH, 2023.06 dump.cs:1282644-1282646). With no
-    /// Accessibility column on the entity only the Private/not-Private half can
-    /// be stored, so Unlisted currently behaves as Public. The param is
+    /// (AEFFFPIJDHG.GAKJKOGJEEH, 2023.06 dump.cs:1282644-1282646). The param is
     /// NULLABLE on purpose — the 2020.12 watch sends only inventionId +
     /// permissionLevel (2020.12 BBHENFCNLAB.txt:6171), and a missing value must
     /// not be read as Private or December could never publish.</summary>
@@ -960,6 +963,7 @@ public class InventionsController(
         var access = accessibility ?? 1 /* Public */;
         inv.GeneralPermission = perm;
         inv.IsPublished = access != 0;
+        inv.Accessibility = Math.Clamp(access, 0, 2);
         if (inv.IsPublished) inv.FirstPublishedAt ??= DateTime.UtcNow;
         inv.Permission = perm >= 60 ? 2 : (perm >= 20 ? 1 : 0);
         if (price.HasValue) inv.Price = Math.Clamp(price.Value, 0, 1000000);
@@ -978,6 +982,7 @@ public class InventionsController(
         if (inv.CreatorPlayerId != pid) return Forbid();
         inv.GeneralPermission = 0;
         inv.IsPublished = false;
+        inv.Accessibility = 0;
         inv.Permission = 0;
         inv.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
@@ -990,14 +995,6 @@ public class InventionsController(
         var inv = await db.Inventions.FirstOrDefaultAsync(x => x.Id == inventionId && !x.IsDeleted);
         if (inv is null) return NotFound();
         inv.SpawnCount += 1;
-        var pid = CurrentPlayerIdOrNull;
-        if (pid is long me && me != inv.CreatorPlayerId)
-        {
-            // NumPlayersHaveUsedInRoom — increment per-distinct-player.
-            // Approximate by distinct cheer/check; for now bump once
-            // per download by non-creator.
-            inv.NumPlayersHaveUsedInRoom += 1;
-        }
         inv.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
         return Ok(ToWire(inv));
@@ -1364,7 +1361,7 @@ public class InventionsController(
 
     private static int ClampInventionPermission(int v) => v switch
     {
-        0 or 10 or 20 or 40 or 60 or 80 or 100 => v,
+        0 or 10 or 15 or 20 or 40 or 60 or 80 or 100 => v,
         _ => 0,
     };
 
@@ -1415,11 +1412,9 @@ public class InventionsController(
         // (dump.cs:1282644-1282646): Private=0, Public=1, Unlisted=2. With the
         // key absent the reader left the field at its default, so EVERY
         // published store invention presented as Private in the 2023 UI.
-        // InventionEntity has no Accessibility column, so only the
-        // Private/Public bit round-trips; Unlisted needs a real column.
         // IsPublished stays on the wire because the 2020.12 watch's
         // OBBBPCBIMME reader still requires it.
-        Accessibility = i.IsPublished ? 1 : 0,
+        Accessibility = i.Accessibility ?? (i.IsPublished ? 1 : 0),
         // IOEPPCKGBFL.txt:565 — DorkNet runs no certification programme.
         IsCertifiedInvention = false,
         i.Price,

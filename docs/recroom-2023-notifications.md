@@ -74,9 +74,9 @@ today.
 | `5` RefreshLogin | none | not sent |
 | `6` Logout | `{Reason}`: a **number**, enum Unknown 0, UserInitiated 1, SessionTakeover 2, ForciblyLoggedOut 3, Banned 4 | `NotificationService.LogoutAsync`: second-session takeover (2), account deleted or password reset (3), bans (4) |
 | `20` / `ModerationQuitGame` | none | not sent |
-| `22` ModerationKick | **flat** `{ReportCategory, Duration, GameSessionId, IsHostKick, Message, PlayerIdReporter, IsBan, IsVoiceModAutoban, IsWarning, VoteKickReason, TimeoutStartedAt}` | `KickPlayerAsync`: admin kick, close instance, in-game instant kick, join timeout |
+| `22` ModerationKick | **flat** `{ReportCategory, Duration, GameSessionId, IsHostKick, Message, PlayerIdReporter, IsBan, IsVoiceModAutoban, IsWarning, VoteKickReason, TimeoutStartedAt}` | `KickPlayerAsync`: admin kick, close instance, in-game instant kick, passed kick vote, join timeout |
 | `ModerationUnkick` | same as 22 | not sent |
-| `23` ModerationKickAttemptFailed | `{ReportCategory, YesVotes, NoVotes, PlayerIdReported}` | not sent |
+| `23` ModerationKickAttemptFailed | `{ReportCategory, YesVotes, NoVotes, PlayerIdReported}` | `VoteKickService`, to the player who opened a vote that failed |
 | `25` ServerMaintenance | `{StartsInMinutes}`; 0 cancels the countdown | admin Broadcast, when a countdown is given |
 | `30` / `31` GiftPackageReceived(Immediate) | the full gift package, as `api/avatar/v2/gifts` lists it (`AvatarGiftsController.ToWire`) | gifts, store gift purchases, free gifts, admin gifts |
 | `50` RelationshipsInvalid | none (the client refetches) | admin "everyone is friends" toggle |
@@ -96,6 +96,29 @@ today.
 | `PlayerProgressionLevelUpdate` | `{PlayerId, Level, XP}`, as `api/players/v2/progression` returns it | every XP award (`LevelService.AwardXpAsync`) |
 | `CommunityBoardUpdate` | community board | community board edits |
 | `ReputationUpdate`, `RoomCurrency*`, `KeepsakeInstance*`, `GoToFailure`, `AnnouncementUpdate/Delete`, `ClubMembershipUpdate`, `GameConfig.Refresh`, `PlayerSettings.Refresh`, … | see the contract notes in `recroom-2023-client-api-complete.md` | not sent |
+
+### Message types and their `Data`
+
+`Data` is always a string, but the client parses it by `Type` in a
+post-deserialise callback that catches nothing (`KJECOLODAFA.txt:651`). One
+message it cannot parse fails the whole `api/messages/v2/get` read, which
+empties the inbox. Players choose the type and data of what they send, so
+`MessageWire.Data` corrects both on the way out, in the list and in the push.
+
+| Type | `Data` |
+|---|---|
+| 2, 50, 51, 130 | an Int32. 50 and 51 are cheers (DorkNet sends the category, which is inferred); 130 is the player being introduced |
+| 6, 7 | JSON `{"inviteId": number, "name": string}` |
+| 200, 201, 202 | an Int64, the club id: invited as member, moderator, co-owner |
+| 5 | the reason for a kick vote; `FromPlayerId` is the player being voted on |
+| everything else | plain text |
+
+### Kick votes
+
+`POST api/PlayerReporting/v3/voteToKick` both opens a vote and answers one.
+Everyone else in the instance gets a type 5 message. A vote needs more than
+half of the players who may vote, and at least two. It stays open for two minutes. The room's kick permission
+decides what the button does for each role: vote, kick at once, or nothing.
 
 **Not registered at all** (a push with these keys is dropped): numeric 4, 11,
 12, 13, 15, 21, 24 (ModerationRoomBan), 40, 85, 90, 95.
@@ -136,5 +159,3 @@ shown, and it cancelled any running countdown.
   `RoomUpdate` wrapper and a self PresenceUpdate. The 2023 client never
   calls them; its save (`subrooms/{n}/data`) and publish routes push
   nothing and return the room in the HTTP reply.
-- `sendfriendintroductions` stores Type 30 text instead of FriendIntroduction
-  (130), and pushes nothing. The format of the 130 `Data` field is unknown.

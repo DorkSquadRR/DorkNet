@@ -25,7 +25,7 @@ namespace DorkNet.Server.Controllers.API.Groups;
 ///   POST   api/groups/v1/delete/{id}
 /// </summary>
 [ApiController]
-public class GroupsController(DorkNetDbContext db) : ControllerBase
+public class GroupsController(DorkNetDbContext db, DorkNet.Server.Services.ClubService clubs) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
     private long? MeOrNull => this.CurrentPlayerId();
@@ -36,7 +36,7 @@ public class GroupsController(DorkNetDbContext db) : ControllerBase
         var g = await db.Clubs.FirstOrDefaultAsync(c => c.Id == id);
         if (g is null) return NotFound();
         var members = await db.ClubMemberships
-            .Where(m => m.ClubId == id)
+            .Where(m => m.ClubId == id && (m.Permissions & DorkNet.Server.Services.ClubService.NotAMember) == 0)
             .ToListAsync();
         return Ok(ToWire(g, members));
     }
@@ -47,7 +47,7 @@ public class GroupsController(DorkNetDbContext db) : ControllerBase
         var g = await db.Clubs.FirstOrDefaultAsync(c => c.Name == name);
         if (g is null) return NotFound();
         var members = await db.ClubMemberships
-            .Where(m => m.ClubId == g.Id)
+            .Where(m => m.ClubId == g.Id && (m.Permissions & DorkNet.Server.Services.ClubService.NotAMember) == 0)
             .ToListAsync();
         return Ok(ToWire(g, members));
     }
@@ -58,6 +58,7 @@ public class GroupsController(DorkNetDbContext db) : ControllerBase
         var rows = await (from m in db.ClubMemberships
                           join c in db.Clubs on m.ClubId equals c.Id
                           where m.PlayerId == playerId
+                              && (m.Permissions & DorkNet.Server.Services.ClubService.NotAMember) == 0
                           select new { m, c }).ToListAsync();
         return Ok(rows.Select(r => new
         {
@@ -190,17 +191,10 @@ public class GroupsController(DorkNetDbContext db) : ControllerBase
         var pid = Me;
         var g = await db.Clubs.FirstOrDefaultAsync(c => c.Id == id);
         if (g is null) return NotFound();
-        var existing = await db.ClubMemberships
-            .FirstOrDefaultAsync(m => m.ClubId == id && m.PlayerId == pid);
-        if (existing is not null) return Ok(new { Joined = true });
-        db.ClubMemberships.Add(new ClubMembershipEntity
-        {
-            ClubId = id,
-            PlayerId = pid,
-            Permissions = 0, // Member
-        });
-        await db.SaveChangesAsync();
-        return Ok(new { Joined = true });
+        // Same rules as club/{id}/members/requesttojoin: bans, invite-only
+        // clubs and join requests all apply here too.
+        var outcome = await clubs.JoinAsync(g, pid);
+        return Ok(new { Joined = outcome == DorkNet.Server.Services.ClubService.JoinOutcome.Joined });
     }
 
     [HttpPost("api/groups/v1/{id:long}/leave")]
@@ -212,11 +206,9 @@ public class GroupsController(DorkNetDbContext db) : ControllerBase
         if (g is null) return NotFound();
         if (g.CreatorPlayerId == pid)
             return BadRequest(new { Error = "owner cannot leave; transfer ownership first" });
-        var row = await db.ClubMemberships
-            .FirstOrDefaultAsync(m => m.ClubId == id && m.PlayerId == pid);
-        if (row is null) return NotFound();
-        db.ClubMemberships.Remove(row);
-        await db.SaveChangesAsync();
+        if (!await clubs.RemoveRowAsync(id, pid,
+                perms => (perms & DorkNet.Server.Services.ClubService.PermsBanned) == 0))
+            return NotFound();
         return Ok(new { Left = true });
     }
 

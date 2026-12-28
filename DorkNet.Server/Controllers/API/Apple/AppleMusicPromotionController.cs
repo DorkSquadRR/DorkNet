@@ -1,44 +1,32 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using DorkNet.Server.Auth;
-using DorkNet.Server.Data;
-using DorkNet.Server.Data.Entities;
 
 namespace DorkNet.Server.Controllers.API.Apple;
 
+/// <summary>
+/// The Apple Music free-trial promotion. The codes were issued by Apple to Rec
+/// Room, so a private server has none to give out: the promotion is reported as
+/// off, which is what hides the banner, and a code request says so.
+/// </summary>
 [ApiController]
-public class AppleMusicPromotionController(DorkNetDbContext db) : ControllerBase
+public class AppleMusicPromotionController : ControllerBase
 {
+    /// <summary>A bare Boolean (NMPAIMLGHIB.txt:302).</summary>
     [HttpGet("api/apple/musicpromotion/active")]
     [AllowAnonymous]
-    public IActionResult Active()
-    {
-        var start = new DateTime(DateTime.UtcNow.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        var end = start.AddYears(1);
-        return Ok(new { Active = true, StartAt = start, EndAt = end });
-    }
+    public IActionResult Active() => Ok(false);
 
+    /// <summary>RecNet.AppleMusicPromotionResponseDTO (GLENKGBDMAO). Result:
+    /// Success=0, NoCodesRemaining=1, PromotionExpired=2, PromotionDisabled=3,
+    /// RequestFailed=4.</summary>
     [HttpPost("api/apple/musicpromotion/code")]
     [HttpGet("api/apple/musicpromotion/code")]
     [Authorize]
-    public async Task<IActionResult> Code()
+    public IActionResult Code() => Ok(new
     {
-        var me = this.RequireCurrentPlayerId();
-        var row = await db.PlayerSettings
-            .FirstOrDefaultAsync(s => s.PlayerId == me && s.Key == "applemusic:promotion_code");
-        if (row is null)
-        {
-            row = new PlayerSettingEntity
-            {
-                PlayerId = me,
-                Key = "applemusic:promotion_code",
-                Value = $"RR-{Guid.NewGuid():N}"[..16],
-            };
-            db.PlayerSettings.Add(row);
-            await db.SaveChangesAsync();
-        }
-
-        return Ok(new { Code = row.Value, Redeemed = false });
-    }
+        Result = 3,
+        Code = string.Empty,
+        Url = string.Empty,
+        RedemptionUrl = string.Empty,
+    });
 }

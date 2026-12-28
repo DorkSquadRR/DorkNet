@@ -235,30 +235,33 @@ public class InventoryController(
     }
 
     [HttpGet("api/consumables/v2/getUnlocked")]
-    public async Task<IActionResult> GetUnlockedConsumablesV2()
+    public async Task<IActionResult> GetUnlockedConsumablesV2() =>
+        Ok(await BulkConsumablesAsync(Me));
+
+    /// <summary>The player's consumables as the client's BulkConsumable
+    /// (reader APOJHADGCNA): one entry per consumable type.</summary>
+    private async Task<List<object>> BulkConsumablesAsync(long playerId)
     {
-        var pid = Me;
         var rows = await (from inv in db.PlayerInventory
                           join item in db.StoreItems on inv.ItemSlug equals item.Slug
-                          where inv.PlayerId == pid
+                          where inv.PlayerId == playerId
+                                && inv.Quantity > 0
                                 && ConsumableCategories.Contains(item.Category)
                           select new { inv, item }).ToListAsync();
-
-        // Group by ConsumableItemDesc — one BulkConsumable per consumable type.
-        var bulk = rows
+        return rows
             .GroupBy(r => StoreService.TryGetConsumableItemDesc(r.item.Slug, out var d) ? d : r.item.Slug)
-            .Select(g => new
+            .Select(g => (object)new
             {
                 Ids                   = g.Select(r => r.inv.Id).ToArray(),
                 CreatedAts            = g.Select(r => r.inv.AcquiredAt).ToArray(),
                 ConsumableItemDesc    = g.Key,
                 Count                 = g.Sum(r => r.inv.Quantity),
                 InitialCount          = g.Sum(r => r.inv.Quantity),
-                IsActive              = false,
+                IsActive              = g.Any(r => r.inv.IsActive),
                 ActiveDurationMinutes = 0,
-                IsTransferable        = false,
-            });
-        return Ok(bulk);
+                IsTransferable        = true,
+            })
+            .ToList();
     }
 
     public sealed class ConsumableItemRequest
@@ -287,116 +290,84 @@ public class InventoryController(
         return Ok(new { row.Id, Count = row.Quantity });
     }
 
-    /// <remarks>The 2023-03-21 client serialises a <c>TransferConsumableRequest</c>
-    /// with <c>JsonUtility.ToJson</c> and posts it as a raw JSON body. With
-    /// <c>[ApiController]</c> plus <c>[FromForm]</c> parameters, an
-    /// <c>application/json</c> request bound nothing and the transfer was
-    /// rejected as invalid, so consumable gifting never worked on that build.
-    /// The JSON body is now read alongside the original form/query paths.</remarks>
+    /// <summary>POST <c>api/consumables/v1/transfer</c> — give one consumable
+    /// to another player. The 2023 client posts JSON
+    /// <c>{CreatorPlayerId, ConsumableItemDesc}</c>: <c>CreatorPlayerId</c> is
+    /// the RECIPIENT, and the item is named by its descriptor, not by an
+    /// inventory id. The promise is untyped, so the body is a RecNetResult.
+    /// Older callers may still send <c>{Id, RecipientPlayerId,
+    /// Quantity}</c>.</summary>
     [HttpPost("api/consumables/v1/transfer")]
     [Consumes("application/json", "application/x-www-form-urlencoded", "multipart/form-data")]
     public async Task<IActionResult> TransferConsumable(
-        [FromForm] long? id,
-        [FromForm] long? recipientPlayerId,
-        [FromForm] int quantity = 1)
+        [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] TransferConsumableRequest req)
     {
         var pid = Me;
-        var body = await ReadTransferBodyAsync();
-        var inventoryId = id
-                          ?? body.Id
-                          ?? (long.TryParse(Request.Query["id"], out var qId) ? qId : 0);
-        var recipient = recipientPlayerId
-                        ?? body.RecipientPlayerId
-                        ?? (long.TryParse(Request.Query["recipientPlayerId"], out var qRecipient) ? qRecipient : 0);
-        var amount = Math.Max(1, body.Quantity ?? quantity);
-        if (inventoryId <= 0 || recipient <= 0 || recipient == pid)
-            return BadRequest("invalid_transfer");
+        var recipient = req.RecipientPlayerId ?? req.CreatorPlayerId ?? 0;
+        var amount = Math.Clamp(req.Quantity ?? 1, 1, 1000);
+        if (recipient <= 0 || recipient == pid) return RecNetResults.Fail("Pick another player to give this to.");
+        if (!await db.Players.AnyAsync(p => p.Id == recipient)) return RecNetResults.Fail("That player doesn't exist.");
 
-        var source = await db.PlayerInventory.FirstOrDefaultAsync(p => p.PlayerId == pid && p.Id == inventoryId);
-        if (source is null || source.Quantity < amount) return NotFound();
+        var owned = await (from inv in db.PlayerInventory
+                           join item in db.StoreItems on inv.ItemSlug equals item.Slug
+                           where inv.PlayerId == pid
+                                 && inv.Quantity >= amount
+                                 && ConsumableCategories.Contains(item.Category)
+                           orderby inv.Id
+                           select inv).ToListAsync();
+        var source = req.Id is > 0
+            ? owned.FirstOrDefault(i => i.Id == req.Id)
+            : owned.FirstOrDefault(i => !string.IsNullOrEmpty(req.ConsumableItemDesc)
+                && (StoreService.TryGetConsumableItemDesc(i.ItemSlug, out var desc) ? desc : i.ItemSlug)
+                    == req.ConsumableItemDesc);
+        if (source is null) return RecNetResults.Fail("You don't have that to give.");
+
+        // Taken with a conditional update, so two gifts sent at once can't
+        // both spend the last one.
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var taken = await db.PlayerInventory
+            .Where(p => p.Id == source.Id && p.Quantity >= amount)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.Quantity, p => p.Quantity - amount));
+        if (taken == 0) return RecNetResults.Fail("You don't have that to give.");
+        await db.Entry(source).ReloadAsync();
+        if (source.Quantity == 0) db.PlayerInventory.Remove(source);
+
         var target = await db.PlayerInventory
             .FirstOrDefaultAsync(p => p.PlayerId == recipient && p.ItemSlug == source.ItemSlug);
         if (target is null)
         {
-            target = new PlayerInventoryEntity
-            {
-                PlayerId = recipient,
-                ItemSlug = source.ItemSlug,
-                Quantity = 0,
-            };
+            target = new PlayerInventoryEntity { PlayerId = recipient, ItemSlug = source.ItemSlug, Quantity = 0 };
             db.PlayerInventory.Add(target);
         }
-
-        source.Quantity -= amount;
         target.Quantity += amount;
-        if (source.Quantity == 0) db.PlayerInventory.Remove(source);
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
+
+        await notifications.NotifyAsync(pid,
+            PushNotificationId.ConsumableMappingRemoved, ConsumableMappingWire(source));
         await notifications.NotifyAsync(recipient,
             PushNotificationId.ConsumableMappingAdded, ConsumableMappingWire(target));
-        return Ok(new { Success = true, SourceCount = Math.Max(0, source.Quantity), RecipientCount = target.Quantity });
+        return RecNetResults.Ok();
     }
 
-    private readonly record struct TransferBody(long? Id, long? RecipientPlayerId, int? Quantity);
-
-    /// <summary>Reads the 2023 client's raw JSON transfer body. JsonUtility
-    /// emits field names verbatim, and the exact casing of that DTO is not
-    /// recoverable from the ISIL, so both conventions are accepted.</summary>
-    private async Task<TransferBody> ReadTransferBodyAsync()
+    public sealed class TransferConsumableRequest
     {
-        if (Request.HasFormContentType) return default;
-        try
-        {
-            Request.EnableBuffering();
-            Request.Body.Position = 0;
-            using var doc = await JsonDocument.ParseAsync(Request.Body);
-            Request.Body.Position = 0;
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return default;
-
-            long? L(params string[] keys)
-            {
-                foreach (var k in keys)
-                    if (doc.RootElement.TryGetProperty(k, out var e) &&
-                        e.ValueKind == JsonValueKind.Number && e.TryGetInt64(out var v)) return v;
-                return null;
-            }
-            int? I(params string[] keys)
-            {
-                foreach (var k in keys)
-                    if (doc.RootElement.TryGetProperty(k, out var e) &&
-                        e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var v)) return v;
-                return null;
-            }
-            return new TransferBody(
-                L("Id", "id", "InventoryId", "inventoryId"),
-                L("RecipientPlayerId", "recipientPlayerId"),
-                I("Quantity", "quantity", "Count", "count"));
-        }
-        catch (JsonException) { return default; }
+        public long? CreatorPlayerId { get; set; }
+        public string? ConsumableItemDesc { get; set; }
+        public long? Id { get; set; }
+        public long? RecipientPlayerId { get; set; }
+        public int? Quantity { get; set; }
     }
 
     /// <summary>GET <c>api/consumables/v1/getTransferable/{playerId}</c> — the
-    /// consumables the caller may gift to <c>playerId</c>. No handler existed,
-    /// so the transfer UI 404'd and could never list anything to send.
-    /// Returns the same grouped shape as <c>v2/getUnlocked</c>.</summary>
+    /// consumables the caller may gift to <c>playerId</c>, in the same shape
+    /// as <c>v2/getUnlocked</c>.</summary>
     [HttpGet("api/consumables/v1/getTransferable/{playerId:long}")]
     public async Task<IActionResult> GetTransferableConsumables(long playerId)
     {
         var pid = Me;
-        var rows = await db.PlayerInventory
-            .Where(p => p.PlayerId == pid && p.Quantity > 0)
-            .ToListAsync();
-
         // Can't gift to yourself; everything else the caller holds is fair game.
-        var transferable = playerId == pid ? [] : rows;
-        return Ok(transferable
-            .GroupBy(r => r.ItemSlug)
-            .Select(g => new
-            {
-                Consumable = g.Key,
-                Count = g.Sum(r => r.Quantity),
-                Id = g.Min(r => r.Id),
-            })
-            .ToList());
+        return Ok(playerId == pid ? [] : await BulkConsumablesAsync(pid));
     }
 
     public sealed class ActivateConsumableRequest
@@ -465,7 +436,7 @@ public class InventoryController(
         inv.IsActive,
         // Same as GET api/consumables/v2/getUnlocked, so a push never flips
         // what the inventory list says.
-        IsTransferable = false,
+        IsTransferable = true,
     };
 
     private static object ToConsumableWire(PlayerInventoryEntity inv, StoreItemEntity item)

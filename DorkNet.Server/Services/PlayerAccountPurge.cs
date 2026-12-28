@@ -39,6 +39,8 @@ public static class PlayerAccountPurge
         deleted += await db.NotificationPrefs.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.CohortAssignments.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.PushTokens.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        deleted += await db.KickVotes.Where(x => x.TargetPlayerId == playerId || x.VoterPlayerId == playerId).ExecuteDeleteAsync();
+        deleted += await db.InventionUsages.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.PlatformIgnores.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.Cards.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.ObjectiveProgress.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();

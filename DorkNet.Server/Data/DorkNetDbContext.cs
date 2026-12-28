@@ -34,6 +34,7 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
     public DbSet<PhotoEntity> Photos => Set<PhotoEntity>();
     public DbSet<StoreItemEntity> StoreItems => Set<StoreItemEntity>();
     public DbSet<InventionVersionEntity> InventionVersions => Set<InventionVersionEntity>();
+    public DbSet<InventionUsageEntity> InventionUsages => Set<InventionUsageEntity>();
     public DbSet<RoomBanEntity> RoomBans => Set<RoomBanEntity>();
     public DbSet<PlayerInventoryEntity> PlayerInventory => Set<PlayerInventoryEntity>();
     public DbSet<GiftPackageEntity> GiftPackages => Set<GiftPackageEntity>();
@@ -55,6 +56,7 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
     public DbSet<LeaderboardStatEntity> LeaderboardStats => Set<LeaderboardStatEntity>();
     public DbSet<PlayerEloEntity> PlayerElo => Set<PlayerEloEntity>();
     public DbSet<PushTokenEntity> PushTokens => Set<PushTokenEntity>();
+    public DbSet<KickVoteEntity> KickVotes => Set<KickVoteEntity>();
     public DbSet<PlatformIgnoreEntity> PlatformIgnores => Set<PlatformIgnoreEntity>();
     public DbSet<CardEntity> Cards => Set<CardEntity>();
     public DbSet<RoomVisitEntity> RoomVisits => Set<RoomVisitEntity>();
@@ -208,6 +210,9 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
             e.HasIndex(b => new { b.PlayerId, b.RoomId }).IsUnique();
             e.HasIndex(b => b.PlayerId);
         });
+
+        modelBuilder.Entity<InventionUsageEntity>()
+            .HasIndex(u => new { u.InventionId, u.PlayerId, u.RoomId }).IsUnique();
 
         modelBuilder.Entity<RoomDataBlobEntity>(e =>
         {
@@ -591,6 +596,13 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
             e.HasIndex(p => new { p.PlayerId, p.GameMode }).IsUnique();
             // Matchmaker reads ranked players ordered by Elo DESC.
             e.HasIndex(p => new { p.GameMode, p.Elo });
+        });
+
+        // One vote per voter in a running vote; changing your mind updates it.
+        modelBuilder.Entity<KickVoteEntity>(e =>
+        {
+            e.HasKey(v => v.Id);
+            e.HasIndex(v => new { v.RoomInstanceId, v.TargetPlayerId, v.VoterPlayerId }).IsUnique();
         });
 
         modelBuilder.Entity<PushTokenEntity>(e =>

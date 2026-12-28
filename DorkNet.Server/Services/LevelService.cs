@@ -31,6 +31,15 @@ public class LevelService(DorkNetDbContext db, NotificationService notifications
     /// level. Idempotent at the row level — concurrent calls might
     /// double-grant if both load the same XP value, but the curve
     /// tolerates that.</summary>
+    /// <summary>The weekly progression event, <c>yyyyMMdd</c> of its
+    /// Sunday.</summary>
+    public static long CurrentEventId(DateTime utcNow) =>
+        long.Parse(utcNow.Date.AddDays(-(int)utcNow.DayOfWeek).ToString("yyyyMMdd"));
+
+    /// <summary>PlayerSettings key of the XP a player earned during one
+    /// event.</summary>
+    public static string EventXpKey(long eventId) => $"progression.xp:{eventId}";
+
     public async Task<(int level, int xp)> AwardXpAsync(long playerId, int amount, string reason)
     {
         if (amount <= 0) return (1, 0);
@@ -40,6 +49,16 @@ public class LevelService(DorkNetDbContext db, NotificationService notifications
         var oldLevel = player.Level;
         player.XP += amount;
         player.Level = LevelForXp(player.XP);
+
+        // The same XP moves the player along the running event's track.
+        var eventKey = EventXpKey(CurrentEventId(DateTime.UtcNow));
+        var eventXp = await db.PlayerSettings.FirstOrDefaultAsync(s => s.PlayerId == playerId && s.Key == eventKey);
+        if (eventXp is null)
+        {
+            eventXp = new PlayerSettingEntity { PlayerId = playerId, Key = eventKey, Value = "0" };
+            db.PlayerSettings.Add(eventXp);
+        }
+        eventXp.Value = ((int.TryParse(eventXp.Value, out var earned) ? earned : 0) + amount).ToString();
         await db.SaveChangesAsync();
 
         // Live level bar: "PlayerProgressionLevelUpdate" {PlayerId, Level, XP}

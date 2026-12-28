@@ -87,6 +87,9 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
         var duplicate = await db.RoomKeys.AnyAsync(k =>
             k.RoomId == room.Id && !k.IsDeleted && k.Name == req.Name!.Trim());
         if (duplicate) return Ok(RoomKeyResponse(RoomKeyStatus.DuplicateName, null));
+        if (!TryParseCurrency(req.PurchaseCurrencyId, out var currencyId)
+            || !await IsCurrencyOfRoomAsync(currencyId, room.Id))
+            return Ok(RoomKeyResponse(RoomKeyStatus.InvalidParameters, null));
 
         var key = new RoomKeyEntity
         {
@@ -96,6 +99,8 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
             Description = req.Description!.Trim(),
             Price = req.Price,
             ReplicationId = Guid.NewGuid().ToString("D"),
+            ImageName = Truncate(req.ImageName, 256),
+            PurchaseCurrencyId = currencyId,
         };
         db.RoomKeys.Add(key);
         await db.SaveChangesAsync();
@@ -143,6 +148,15 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
             k.Id != key.Id && k.RoomId == key.RoomId && !k.IsDeleted && k.Name == nextName);
         if (duplicate) return Ok(RoomKeyResponse(RoomKeyStatus.DuplicateName, key));
 
+        // Null = the client didn't send it; empty = "back to tokens".
+        if (req.PurchaseCurrencyId is not null)
+        {
+            if (!TryParseCurrency(req.PurchaseCurrencyId, out var currencyId)
+                || !await IsCurrencyOfRoomAsync(currencyId, key.RoomId))
+                return Ok(RoomKeyResponse(RoomKeyStatus.InvalidParameters, key));
+            key.PurchaseCurrencyId = currencyId;
+        }
+        if (req.ImageName is not null) key.ImageName = Truncate(req.ImageName, 256);
         key.Name = nextName;
         key.Description = nextDescription;
         key.Price = nextPrice;
@@ -279,9 +293,7 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
     /// PurchaseCurrencyId, CreatedAt, ImageName
     /// (RecNet.Runtime/ANHGLIFGACE.txt:627-814 name table, :829-993 reader).
     /// CreatedAt was missing and silently defaulted to DateTime.MinValue in the
-    /// key ring. PurchaseCurrencyId (Nullable&lt;Guid&gt;) and ImageName have no
-    /// column on RoomKeyEntity yet, so they are still omitted rather than
-    /// emitted as permanent nulls — both are absent-tolerant on the client.</summary>
+    /// key ring.</summary>
     public static object ToWire(RoomKeyEntity key) => new
     {
         RoomKeyId = key.Id,
@@ -292,6 +304,8 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
         key.Name,
         key.Description,
         key.Price,
+        key.PurchaseCurrencyId,
+        key.ImageName,
         key.CreatedAt,
     };
 
@@ -305,6 +319,29 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
         if (price > 10000) return RoomKeyStatus.PriceTooHigh;
         return RoomKeyStatus.Success;
     }
+
+    private static string Truncate(string? value, int max)
+    {
+        var trimmed = (value ?? string.Empty).Trim();
+        return trimmed.Length <= max ? trimmed : trimmed[..max];
+    }
+
+    /// <summary>The client sends the currency id as a string, empty (or the
+    /// zero guid) for a key priced in tokens. False when it is neither.</summary>
+    private static bool TryParseCurrency(string? raw, out Guid? currencyId)
+    {
+        currencyId = null;
+        if (string.IsNullOrWhiteSpace(raw)) return true;
+        if (!Guid.TryParse(raw.Trim(), out var parsed)) return false;
+        if (parsed != Guid.Empty) currencyId = parsed;
+        return true;
+    }
+
+    /// <summary>A key can only be priced in tokens or in a currency of its own
+    /// room.</summary>
+    private async Task<bool> IsCurrencyOfRoomAsync(Guid? currencyId, long roomId) =>
+        currencyId is not Guid id
+        || await db.RoomCurrencies.AnyAsync(c => c.PublicId == id && c.RoomId == roomId && !c.IsDeleted);
 
     private async Task<bool> CanManageRoomKeysAsync(RoomEntity room, long playerId)
     {
@@ -370,6 +407,18 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
             return null;
         }
 
+        // Like Field, but keeps "" (sent, and empty) apart from null (not
+        // sent).
+        string? RawField(params string[] names)
+        {
+            foreach (var name in names)
+            {
+                if (Request.Query.TryGetValue(name, out var q)) return q.FirstOrDefault() ?? string.Empty;
+                if (form is not null && form.TryGetValue(name, out var f)) return f.FirstOrDefault() ?? string.Empty;
+            }
+            return null;
+        }
+
         if (typeof(T) == typeof(NewRoomKeyRequest))
         {
             var roomId = Field("roomId", "RoomId");
@@ -384,6 +433,8 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
                     Name = name,
                     Description = description,
                     Price = int.TryParse(price, out var parsedPrice) ? parsedPrice : 0,
+                    ImageName = RawField("imageName", "ImageName"),
+                    PurchaseCurrencyId = RawField("purchaseCurrencyId", "PurchaseCurrencyId"),
                 };
                 return (T)req;
             }
@@ -406,6 +457,8 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
                     Name = name,
                     Description = description,
                     Price = int.TryParse(price, out var parsedPrice) ? parsedPrice : null,
+                    ImageName = RawField("imageName", "ImageName"),
+                    PurchaseCurrencyId = RawField("purchaseCurrencyId", "PurchaseCurrencyId"),
                 };
                 return (T)req;
             }
@@ -434,6 +487,8 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
         [JsonPropertyName("name")] public string? Name { get; set; }
         [JsonPropertyName("description")] public string? Description { get; set; }
         [JsonPropertyName("price")] public int Price { get; set; }
+        [JsonPropertyName("imageName")] public string? ImageName { get; set; }
+        [JsonPropertyName("purchaseCurrencyId")] public string? PurchaseCurrencyId { get; set; }
     }
 
     public sealed class UpdateRoomKeyRequest
@@ -444,6 +499,8 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
         [JsonPropertyName("name")] public string? Name { get; set; }
         [JsonPropertyName("description")] public string? Description { get; set; }
         [JsonPropertyName("price")] public int? Price { get; set; }
+        [JsonPropertyName("imageName")] public string? ImageName { get; set; }
+        [JsonPropertyName("purchaseCurrencyId")] public string? PurchaseCurrencyId { get; set; }
     }
 }
 

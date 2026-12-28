@@ -50,6 +50,7 @@ public class PlayerPresenceController(
     public const string PrefStatusVisibility = PresenceBroadcastService.StatusVisibilityPrefKey;
 
     [HttpGet("/player")]
+    [HttpPost("/player")]
     public async Task<ActionResult<List<PlayerPresenceDto>>> GetPresences()
     {
         // The watch sends two URL flavours for this endpoint:
@@ -75,6 +76,16 @@ public class PlayerPresenceController(
             {
                 if (long.TryParse(v, out var fromValue) && fromValue > 0)
                     ids.Add(fromValue);
+            }
+        }
+        // From 64 ids up the 2023 client moves the same repeated "id" field
+        // into a POST form.
+        if (Request.HasFormContentType)
+        {
+            foreach (var v in (await Request.ReadFormAsync())["id"])
+            {
+                if (long.TryParse(v, out var fromForm) && fromForm > 0)
+                    ids.Add(fromForm);
             }
         }
 
@@ -137,6 +148,7 @@ public class PlayerPresenceController(
                     ? room
                     : RoomInstanceDto.Redact(isOnline ? room : null),
                 IsOnline         = isOnline,
+                ClientJoinData   = room?.ClientJoinData,
             };
         }).ToList();
 
@@ -256,4 +268,9 @@ public class PlayerPresenceDto
     // client's own version or it reports a version mismatch. Stale 2020 value
     // (20201210) carried over from the December branch.
     public string AppVersion { get; set; } = "20230317";
+
+    /// <summary>What the player's client sent as <c>ClientJoinData</c> when it
+    /// joined the room; null when it sent none.</summary>
+    [JsonPropertyName("clientJoinData")]
+    public string? ClientJoinData { get; set; }
 }

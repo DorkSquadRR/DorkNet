@@ -29,10 +29,15 @@ public sealed class SystemNotificationService(DorkNetDbContext db, NotificationS
     public static class MessageType
     {
         public const int FriendInvite = 4;
+        /// <summary>FromPlayerId is the player being voted on, Data the
+        /// reason.</summary>
+        public const int VoteToKick = 5;
         public const int RequestGameInvite = 10;
         public const int TextMessage = 30;
         public const int FriendRequestAccepted = 40;
         public const int FriendCodeUsed = 41;
+        /// <summary>Data is the cheer category, for both cheer types. The
+        /// client parses it as an Int32, so it can never be empty.</summary>
         public const int PlayerCheer = 50;
         public const int PlayerCheerAnonymous = 51;
         public const int RoomCoOwnerAdded = 60;
@@ -43,14 +48,18 @@ public sealed class SystemNotificationService(DorkNetDbContext db, NotificationS
         public const int PlayerEventInvitation = 81;
         public const int CoachMessage = 100;
         public const int FriendIntroduction = 130;
+        /// <summary>Data is the club id, for all three invites.</summary>
+        public const int ClubMemberInvited = 200;
+        public const int ClubModeratorInvited = 201;
+        public const int ClubCoOwnerInvited = 202;
     }
 
     /// <summary>Persist and push a system notification to
     /// <paramref name="recipientPlayerId"/>. <paramref name="fromPlayerId"/>
     /// is the actor the client resolves the name/avatar from (0 for a
     /// system/anonymous notification). <paramref name="data"/> is the
-    /// type-specific payload string (empty when the Type + FromPlayerId are
-    /// sufficient, e.g. a cheer). Returns the created message id.</summary>
+    /// type-specific payload string; <see cref="MessageWire"/> lists the types
+    /// the client parses. Returns the created message id.</summary>
     public async Task<long> SendAsync(
         long recipientPlayerId,
         int type,
@@ -79,7 +88,7 @@ public sealed class SystemNotificationService(DorkNetDbContext db, NotificationS
             FromPlayerId = unchecked((int)fromPlayerId),
             SentTime = msg.SentAt,
             Type = type,
-            Data = msg.Body,
+            Data = MessageWire.Data(type, msg.Body),
             RoomId = roomId,
             PlayerEventId = (long?)null,
         });

@@ -33,4 +33,23 @@ public static class RecNetResults
 
     public static IActionResult Fail(string error) =>
         new OkObjectResult(new RecNetResult { Success = false, Error = error });
+
+    /// <summary><c>PHMHCPEMABG</c> = <c>{Success, Message}</c> (reader
+    /// GBPDOLJBABB): the moderation writes and the iOS payment report. A
+    /// non-empty message on a failure is what the player sees.</summary>
+    public static IActionResult Message(bool success = true, string message = "") =>
+        new OkObjectResult(new { Success = success, Message = message });
+
+    /// <summary><c>IPCJLCNIBEG&lt;T&gt;</c>: the same body with a
+    /// <c>Value</c>, which the client unwraps itself. Its readers
+    /// (ICMBGNCJMJG for String, FNDBGOGAIFL for Guid, KDAHIOHGPBN for Int64)
+    /// all want the object; a method typed <c>Task&lt;String&gt;</c> over one
+    /// of these does not mean a bare string on the wire.</summary>
+    public static IActionResult Value<T>(T value) =>
+        new OkObjectResult(new Dictionary<string, object?>
+        {
+            ["Success"] = true,
+            ["Error"] = string.Empty,
+            ["Value"] = value,
+        });
 }
