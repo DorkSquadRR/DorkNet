@@ -17,6 +17,7 @@ Only the published copies are renamed:
     dorknet-clientpatch-<key>.zip         DorkNet-<release>-PC-Patch.zip
     DorkNet-Quest-<ver>/DorkNet-<ver>.xapk  DorkNet-<release>-Quest.xapk
     DorkNet-Quest-<ver>/install.*, README DorkNet-<release>-Quest-Installer.zip
+    DorkNet-Frame-<ver>/DorkNet-<ver>-Steam-Frame.xapk  DorkNet-<release>-Steam-Frame.xapk
 
 The server reads the bucket over plain HTTP on the internal network (e.g.
 Garage's web endpoint); nothing needs to be public. upload talks to its S3
@@ -92,6 +93,19 @@ def game_exe(full_zip: Path) -> str | None:
     return exes[0] if exes else None
 
 
+def find_xapk(folder: Path, pattern: str) -> Path | None:
+    """The .xapk of the one package folder in `folder`, if there is any."""
+    packages = sorted(folder.glob(pattern))
+    if len(packages) > 1:
+        fail(f"more than one package folder in {folder}: {', '.join(p.name for p in packages)}")
+    if not packages:
+        return None
+    xapks = sorted(packages[0].glob("*.xapk"))
+    if len(xapks) != 1:
+        fail(f"expected one .xapk in {packages[0]}, found {len(xapks)}")
+    return xapks[0]
+
+
 # ---- stage ----------------------------------------------------------------
 
 def cmd_stage(a: argparse.Namespace) -> None:
@@ -120,16 +134,11 @@ def cmd_stage(a: argparse.Namespace) -> None:
         link_or_copy(patch, dst)
         staged.append(("pc-patch", "pc", dst))
 
-    packages = sorted((out / "quest").glob("DorkNet-Quest-*/"))
-    if len(packages) > 1:
-        fail(f"more than one Quest package folder in {out / 'quest'}: {', '.join(p.name for p in packages)}")
-    if packages:
-        pkg = packages[0]
-        xapks = sorted(pkg.glob("*.xapk"))
-        if len(xapks) != 1:
-            fail(f"expected one .xapk in {pkg}, found {len(xapks)}")
+    quest = find_xapk(out / "quest", "DorkNet-Quest-*/")
+    if quest:
+        pkg = quest.parent
         xapk = rel_dir / f"{prefix}-Quest.xapk"
-        link_or_copy(xapks[0], xapk)
+        link_or_copy(quest, xapk)
         staged.append(("quest", "quest", xapk))
 
         installer = rel_dir / f"{prefix}-Quest-Installer.zip"
@@ -148,6 +157,12 @@ def cmd_stage(a: argparse.Namespace) -> None:
             info.compress_type = zipfile.ZIP_DEFLATED
             z.writestr(info, text)
         staged.append(("quest-installer", "quest", installer))
+
+    frame = find_xapk(out / "frame", "DorkNet-Frame-*/")
+    if frame:
+        dst = rel_dir / f"{prefix}-Steam-Frame.xapk"
+        link_or_copy(frame, dst)
+        staged.append(("frame", "frame", dst))
 
     if not staged:
         fail(f"nothing to publish in {out}")
@@ -212,7 +227,7 @@ def merge(manifest: dict, release: dict) -> dict:
     merged = {**old, **release, "files": kept + release["files"]}
     if "pc_exe" not in release and "pc_exe" in old:
         merged["pc_exe"] = old["pc_exe"]
-    order = ["pc-full", "pc-patch", "quest", "quest-installer"]
+    order = ["pc-full", "pc-patch", "quest", "quest-installer", "frame"]
     merged["files"].sort(key=lambda f: order.index(f["id"]) if f["id"] in order else len(order))
     releases.append(merged)
     releases.sort(key=lambda r: r["id"], reverse=True)

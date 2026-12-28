@@ -420,6 +420,8 @@ them on the public site:
 
 - a **Downloads** page (`/downloads`) listing every published file with its
   size and SHA-256;
+- on that page, a **Steam Frame** version of the Quest package too, when CI
+  made one. Players install it with FramePort (see [`quest.md`](quest.md));
 - **Latest build** on the **Quest** page, which installs the newest Quest
   package straight from the server: the browser reads it with HTTP Range
   requests, so nothing is downloaded first.

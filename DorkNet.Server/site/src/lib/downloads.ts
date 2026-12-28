@@ -4,8 +4,8 @@
 import { ApiError, get } from './api';
 
 export interface DownloadFile {
-  id: string; // pc-full | pc-patch | quest | quest-installer
-  platform: 'pc' | 'quest' | string;
+  id: string; // pc-full | pc-patch | quest | quest-installer | frame
+  platform: 'pc' | 'quest' | 'frame' | string;
   name: string;
   path: string;
   size: number;

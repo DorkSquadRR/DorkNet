@@ -1,4 +1,5 @@
-// DorkNet client builds — PC (patcher zip + full client) and Quest (.xapk).
+// DorkNet client builds — PC (patcher zip + full client), Quest (.xapk) and
+// Steam Frame (the Quest build, converted).
 //
 // Runs on the "dorknet-builder" agent from ci/jenkins (an inbound agent with
 // Python + LIEF, .NET, the Android NDK/build-tools, apktool, restic and rclone).
@@ -30,6 +31,7 @@ def RELEASE_GAME_VERSION = '2023-03-21'
 
 def buildPc = false
 def buildQuest = false
+def questStock = ''   // the restored stock Quest build
 
 pipeline {
   agent { label 'dorknet-builder' }
@@ -49,6 +51,8 @@ pipeline {
       description: 'What to build on a manual run. Push builds rebuild whatever changed.')
     booleanParam(name: 'PC_FULL_CLIENT', defaultValue: true,
       description: 'Also build the full PC client (stock build + MelonLoader + mod + config). The patcher zip is always built.')
+    booleanParam(name: 'STEAM_FRAME', defaultValue: true,
+      description: 'With a Quest build, also convert it for the Steam Frame.')
     string(name: 'PC_SNAPSHOT_TAGS', defaultValue: '',
       description: "restic tags picking the stock PC build, comma = AND. Empty: ${PC_DEFAULT_TAGS}")
     string(name: 'QUEST_SNAPSHOT_TAGS', defaultValue: '',
@@ -165,7 +169,7 @@ pipeline {
       when { expression { buildQuest } }
       steps {
         script {
-          def stock = withArchive {
+          questStock = withArchive {
             withEnv(["REPO_OVERRIDE=${params.QUEST_REPO}", "TAGS=${params.QUEST_SNAPSHOT_TAGS ?: QUEST_DEFAULT_TAGS}"]) {
               sh(returnStdout: true, script: '''
                 export RESTIC_CACHE_DIR="$DORKNET_CACHE/restic"
@@ -179,7 +183,7 @@ pipeline {
             string(credentialsId: 'quest-keystore-password', variable: 'QUEST_KEYSTORE_PASSWORD'),
             file(credentialsId: 'quest-config', variable: 'QUEST_CONFIG'),
           ]) {
-            withEnv(["QUEST_STOCK=${stock}"]) {
+            withEnv(["QUEST_STOCK=${questStock}"]) {
               // The hook table for the build's versionCode must already be
               // resolved and committed under DorkNet.Quest/targets/; build.py
               // checks it against the APK's libil2cpp.so.
@@ -203,6 +207,33 @@ pipeline {
                   --out-apk "$WORKSPACE/out/quest/dorknet-recroom-$code.apk"
               '''
             }
+          }
+        }
+      }
+    }
+
+    // FramePort turns the Quest build into one a Steam Frame can run. The
+    // script downloads it, pinned by hash, into the agent's cache volume.
+    stage('Steam Frame') {
+      // Not a plain "true" test: a run started by the push that adds this
+      // parameter doesn't have it yet.
+      when { expression { buildQuest && params.STEAM_FRAME != false } }
+      steps {
+        withCredentials([
+          file(credentialsId: 'quest-keystore', variable: 'QUEST_KEYSTORE'),
+          string(credentialsId: 'quest-keystore-password', variable: 'QUEST_KEYSTORE_PASSWORD'),
+        ]) {
+          withEnv(["QUEST_STOCK=${questStock}"]) {
+            sh '''
+              set -eu
+              python3 DorkNet.Quest/scripts/build_frame.py \
+                --apk "$(ls out/quest/dorknet-recroom-*.apk)" \
+                --obb "$(ls "$QUEST_STOCK"/obbs/main.*.obb | head -n1)" \
+                --keystore "$QUEST_KEYSTORE" --keystore-pass "$QUEST_KEYSTORE_PASSWORD" \
+                --work-dir "$WORKSPACE/quest-work/frame" \
+                --tools-dir "$DORKNET_CACHE/frame" \
+                --out-dir "$WORKSPACE/out/frame"
+            '''
           }
         }
       }

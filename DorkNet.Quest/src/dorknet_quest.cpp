@@ -20,6 +20,7 @@
 //     libdorknet_mod.so (see mod/),
 //   * when no Meta app id is set, steer the Oculus platform path past its
 //     entitlement/login checks to the client's own credential screen,
+//   * outside Meta's headsets, identify the headset by an id made up here,
 //   * in a build converted for a headset whose OpenXR runtime only has sRGB
 //     pictures, keep the colours from being encoded twice (eye_colors.cpp).
 //
@@ -33,12 +34,14 @@
 // src/third_party/And64InlineHook (MIT, (c) Rprop).
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <sys/system_properties.h>
 #include <unistd.h>
 
@@ -562,6 +565,60 @@ static bool meta_headset() {
     return meta;
 }
 
+// ----------------------------------------------------------- headset id -----
+
+// The server signs a headset in by Unity's device id, without a password. That
+// id comes from Android's, which nobody else has on a headset of Meta's. On a
+// Steam Frame it doesn't work: the Android there makes up a new one at every
+// start, and a converted build puts one in its place that every copy of the
+// build has in common, so one player would get into another's account. So
+// outside Meta's headsets this copy of the game makes up its own, once, and
+// keeps it with its files.
+#define DN_FILES_DIR "/sdcard/Android/data/" DN_PACKAGE
+static const char *kDeviceIdFile = DN_FILES_DIR "/files/dorknet-device-id";
+
+static bool read_device_id(char (&id)[33]) {
+    FILE *f = fopen(kDeviceIdFile, "r");
+    if (!f) return false;
+    size_t n = fread(id, 1, sizeof(id) - 1, f);
+    fclose(f);
+    id[n] = '\0';
+    return n == sizeof(id) - 1 && strspn(id, "0123456789abcdef") == n;
+}
+
+static bool write_device_id(const char *id) {
+    // The folder is there once the game has asked Android for it.
+    mkdir(DN_FILES_DIR, 0770);
+    mkdir(DN_FILES_DIR "/files", 0770);
+    char temp[256];
+    snprintf(temp, sizeof(temp), "%s.new", kDeviceIdFile);
+    FILE *f = fopen(temp, "w");
+    if (!f) return false;
+    bool ok = fputs(id, f) >= 0 && fflush(f) == 0 && fsync(fileno(f)) == 0;
+    ok = fclose(f) == 0 && ok;
+    return ok && rename(temp, kDeviceIdFile) == 0;
+}
+
+static const char *own_device_id() {
+    static char id[33];
+    static const bool ready = [] {
+        if (read_device_id(id)) return true;
+        unsigned char bytes[16];
+        arc4random_buf(bytes, sizeof(bytes));
+        for (size_t i = 0; i < sizeof(bytes); i++) snprintf(id + 2 * i, 3, "%02x", bytes[i]);
+        if (write_device_id(id)) LOGI("made an id for this headset");
+        else LOGE("can't keep this headset's id (%s); it has to sign in again next time", strerror(errno));
+        return true;
+    }();
+    (void)ready;
+    return id;
+}
+
+static void *hk_DeviceId(void *method) {
+    (void)method;
+    return il2cpp_string_new(own_device_id());
+}
+
 static bool is_bypassed_type(unsigned t) {
     return t == kMsgEntitlementGetIsViewerEntitled || t == kMsgUserGetUserProof ||
            t == kMsgUserGetLoggedInUser;
@@ -841,6 +898,7 @@ static void *init_thread(void *) {
     if (g_log_http)
         arm(&dn_targets.http_call_callback, (void *)hk_CallCallback, (void **)&orig_CallCallback);
     arm(&dn_targets.photon_app_settings, (void *)hk_Photon, (void **)&orig_Photon);
+    if (!meta_headset()) arm(&dn_targets.device_id, (void *)hk_DeviceId, nullptr);
 
     if (g_oculus_appid[0]) {
         arm(&dn_targets.oculus_get_app_id, (void *)hk_get_AppID, nullptr);
