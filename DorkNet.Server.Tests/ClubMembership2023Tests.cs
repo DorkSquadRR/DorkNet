@@ -28,7 +28,7 @@ public sealed class ClubMembership2023Tests(DorkNetServerFactory factory) : ICla
         Assert.Empty((await player.GetAsync("clubs", "club/mine/member")).Body.EnumerateArray());
 
         var (_, requests) = await owner.GetAsync("clubs", $"club/{club}/members/requests");
-        var row = Assert.Single(requests.EnumerateArray());
+        var row = Assert.Single(requests.GetProperty("value").EnumerateArray());
         Assert.Equal(1, row.GetProperty("Status").GetInt32());
         Assert.Equal(JsonValueKind.Null, row.GetProperty("InviterAccountId").ValueKind);
 
@@ -56,7 +56,7 @@ public sealed class ClubMembership2023Tests(DorkNetServerFactory factory) : ICla
         Assert.True(await OkAsync(owner, HttpMethod.Put, club, "invite", ("accountId", player.Id), ("membershipType", role)));
         Assert.Single(await UnreadAsync(player), m => m.Type == messageType);
         Assert.False(await OkAsync(owner, HttpMethod.Post, club, "acceptrequest", ("accountId", player.Id)));
-        Assert.Empty((await owner.GetAsync("clubs", $"club/{club}/members/requests")).Body.EnumerateArray());
+        Assert.Empty((await owner.GetAsync("clubs", $"club/{club}/members/requests")).Body.GetProperty("value").EnumerateArray());
         var (_, invited) = await owner.GetAsync("clubs", $"club/{club}/members/requests/search?parameters.status=0");
         Assert.Equal(owner.Id, Assert.Single(invited.GetProperty("MembershipRequests").EnumerateArray())
             .GetProperty("InviterAccountId").GetInt64());
@@ -146,12 +146,13 @@ public sealed class ClubMembership2023Tests(DorkNetServerFactory factory) : ICla
         var club = await ClubAsync(owner, Open, (moderator, 24), (coOwner, 124), (player, 0));
 
         Assert.Equal(403, await BanAsync(moderator, coOwner));
-        var (saved, _) = await owner.FormAsync(HttpMethod.Put, "clubs", $"club/{club}/permissions/20", ("banUnban", false));
-        Assert.Equal(200, saved);
+        Assert.True(await SetBanAsync(owner, false));
         Assert.Equal(403, await BanAsync(moderator, player));
-        Assert.Equal(403, (await moderator.FormAsync(HttpMethod.Put, "clubs", $"club/{club}/permissions/20", ("banUnban", true))).Status);
+        Assert.False(await SetBanAsync(moderator, true));
         Assert.Equal(200, await BanAsync(coOwner, player));
 
+        async Task<bool> SetBanAsync(TestPlayer by, bool allowed) =>
+            (await by.FormAsync(HttpMethod.Put, "clubs", $"club/{club}/permissions/20", ("banUnban", allowed))).Body.GetProperty("success").GetBoolean();
         async Task<int> BanAsync(TestPlayer by, TestPlayer target) =>
             (await by.FormAsync(HttpMethod.Post, "clubs", $"club/{club}/members/ban", ("accountId", target.Id))).Status;
     }

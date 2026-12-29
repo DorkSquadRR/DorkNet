@@ -144,10 +144,10 @@ public sealed class ClientRequests2023Tests(DorkNetServerFactory factory) : ICla
         var room = await factory.AddAsync(new RoomEntity { Name = $"Keep{Guid.NewGuid():N}"[..20], CreatorPlayerId = owner.Id, Accessibility = 1 });
         var request = new { RoomId = room.Id, SubRoomId = (long?)null, KeepsakeCategory = 2 };
 
-        Assert.Equal(403, (await visitor.JsonAsync(HttpMethod.Post, "api", "api/keepsakes", request)).Status);
-        Assert.Equal(400, (await visitor.JsonAsync(HttpMethod.Post, "api", "api/keepsakes",
-            new { Category = "room", EventKey = $"room:{room.Id}:-:2:{Guid.NewGuid():N}" })).Status);
-        var keepsake = (await owner.JsonAsync(HttpMethod.Post, "api", "api/keepsakes", request)).Body.GetGuid();
+        Assert.False(Prop((await visitor.JsonAsync(HttpMethod.Post, "api", "api/keepsakes", request)).Body, "success").GetBoolean());
+        Assert.False(Prop((await visitor.JsonAsync(HttpMethod.Post, "api", "api/keepsakes",
+            new { Category = "room", EventKey = $"room:{room.Id}:-:2:{Guid.NewGuid():N}" })).Body, "success").GetBoolean());
+        var keepsake = Prop((await owner.JsonAsync(HttpMethod.Post, "api", "api/keepsakes", request)).Body, "value").GetGuid();
 
         var before = await XpAsync(visitor);
         Assert.Equal(25, await CollectAsync(visitor));
@@ -156,7 +156,7 @@ public sealed class ClientRequests2023Tests(DorkNetServerFactory factory) : ICla
         Assert.Equal(0, await CollectAsync(owner));
 
         async Task<int> CollectAsync(TestPlayer who) =>
-            Prop((await who.FormAsync(HttpMethod.Post, "api", $"api/keepsakes/{keepsake}/collect")).Body, "TotalXp").GetInt32();
+            Prop(Prop((await who.FormAsync(HttpMethod.Post, "api", $"api/keepsakes/{keepsake}/collect")).Body, "value"), "TotalXp").GetInt32();
         Task<int> XpAsync(TestPlayer who) => factory.DbAsync(db => db.Players.Where(p => p.Id == who.Id).Select(p => p.XP).SingleAsync());
     }
 

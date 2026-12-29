@@ -254,6 +254,7 @@ public class KeepsakesController(DorkNetDbContext db, DomainConfig domain, Level
     /// included - not a running account total.
     /// </summary>
     [HttpPost("{keepsakeInstanceId:guid}/collect")]
+    [RecNetEnvelope(Noun = "keepsake")]
     public async Task<IActionResult> Collect(Guid keepsakeInstanceId)
     {
         var instance = await FindInstanceAsync(keepsakeInstanceId);
@@ -309,6 +310,7 @@ public class KeepsakesController(DorkNetDbContext db, DomainConfig domain, Level
     });
 
     [HttpPost]
+    [RecNetEnvelope]
     public async Task<IActionResult> Create()
     {
         var req = await ReadRequestAsync();
@@ -317,7 +319,7 @@ public class KeepsakesController(DorkNetDbContext db, DomainConfig domain, Level
         // (NCCLEJPIABA.txt:1146) POSTs a RecNet.AddKeepsakeInstanceRequest
         // {Int64 RoomId, Int64? SubRoomId, Int32 KeepsakeCategory} - dump.cs:1234509-1234525,
         // field offsets 0x10/0x18/0x28 in AddKeepsakeInstanceRequest.txt - and deserialises the
-        // response as a BARE Guid, not an object. The request is refused client-side for offline
+        // value as a plain Guid, not an object. The request is refused client-side for offline
         // rooms ("Cannot add keepsakes in offline rooms", NCCLEJPIABA.txt:1533), so RoomId is
         // always a real room here; its presence is what selects this path over the legacy DTO.
         if (req.RoomId is > 0)

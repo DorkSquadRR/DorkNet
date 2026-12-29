@@ -76,18 +76,18 @@ public sealed class ClientSocial2023Tests(DorkNetServerFactory factory) : IClass
         using var guest = await TestPlayer.SignInAsync(factory);
         var room = await RoomAsync(owner);
 
-        Assert.Equal(200, await CommentAsync());
+        Assert.True(await CommentAsync());
         Assert.False(Prop((await guest.FormAsync(HttpMethod.Put, "rooms", $"rooms/{room}/comments", ("disable", true))).Body, "success").GetBoolean());
         Assert.True(Prop((await owner.FormAsync(HttpMethod.Put, "rooms", $"rooms/{room}/comments", ("disable", true))).Body, "success").GetBoolean());
-        Assert.Equal(403, await CommentAsync());
+        Assert.False(await CommentAsync());
 
         await owner.FormAsync(HttpMethod.Put, "rooms", $"rooms/{room}/voice_chat_encryption", ("encryptVoiceChat", true));
         var (_, joined) = await guest.FormAsync(HttpMethod.Post, "match", $"matchmake/room/{room}", ("ClientJoinData", "door=2"));
         Assert.True(Prop(Prop(joined, "roomInstance"), "EncryptVoiceChat").GetBoolean());
 
-        async Task<int> CommentAsync() =>
-            (await guest.FormAsync(HttpMethod.Post, "roomcomments", $"comments/create/{room}",
-                ("message", "hi"), ("subRoomId", 1), ("style", 0), ("positionX", 0), ("positionY", 0), ("positionZ", 0))).Status;
+        async Task<bool> CommentAsync() =>
+            Prop((await guest.FormAsync(HttpMethod.Post, "roomcomments", $"comments/create/{room}",
+                ("message", "hi"), ("subRoomId", 1), ("style", 0), ("positionX", 0), ("positionY", 0), ("positionZ", 0))).Body, "success").GetBoolean();
     }
 
     // ── Gifts, introductions, cheers ─────────────────────────────────────
@@ -173,8 +173,8 @@ public sealed class ClientSocial2023Tests(DorkNetServerFactory factory) : IClass
         });
         Assert.Equal([0, 1, 0], new List<int> { await ClaimAsync(2), await ClaimAsync(1), await ClaimAsync(1) });
 
-        async Task<int> ClaimAsync(int tier) => (await player.FormAsync(HttpMethod.Post, "api",
-            "api/incentivizedreferrals/claim", ("ReferralRewardId", tier))).Body.GetArrayLength();
+        async Task<int> ClaimAsync(int tier) => Prop((await player.FormAsync(HttpMethod.Post, "api",
+            "api/incentivizedreferrals/claim", ("ReferralRewardId", tier))).Body, "value").GetArrayLength();
     }
 
     // ── Chat ─────────────────────────────────────────────────────────────

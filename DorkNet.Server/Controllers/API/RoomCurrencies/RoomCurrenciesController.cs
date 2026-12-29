@@ -28,6 +28,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
     }
 
     [HttpPost("api/roomcurrencies/v1/createCurrency")]
+    [RecNetEnvelope]
     public async Task<IActionResult> CreateCurrency()
     {
         var fields = await ReadFieldsAsync();
@@ -58,6 +59,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
 
     [HttpPost("api/roomcurrencies/v1/updateCurrency")]
     [HttpPut("api/roomcurrencies/v1/updateCurrency")]
+    [RecNetEnvelope(Noun = "currency")]
     public async Task<IActionResult> UpdateCurrency()
     {
         var fields = await ReadFieldsAsync();
@@ -223,6 +225,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
     }
 
     [HttpPost("api/roomcurrencies/v1/createPurchaseOffer")]
+    [RecNetEnvelope(Noun = "currency")]
     public async Task<IActionResult> CreatePurchaseOffer()
     {
         var fields = await ReadFieldsAsync();
@@ -252,6 +255,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
 
     [HttpPost("api/roomcurrencies/v1/updatePurchaseOffer")]
     [HttpPut("api/roomcurrencies/v1/updatePurchaseOffer")]
+    [RecNetEnvelope(Noun = "package")]
     public async Task<IActionResult> UpdatePurchaseOffer()
     {
         var fields = await ReadFieldsAsync();
@@ -339,6 +343,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
 
     [HttpPost("api/roomCurrencies/v2/purchase")]
     [HttpGet("api/roomCurrencies/v2/purchase")]
+    [RecNetEnvelope(Noun = "package")]
     public async Task<IActionResult> Purchase()
     {
         var fields = await ReadFieldsAsync();
@@ -359,12 +364,9 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
 
         var balance = await level.GetBalanceAsync(pid, offer.CurrencyType);
 
-        // The success DTO has room for exactly CurrencyBalanceResponse and
-        // TokenBalanceResponse (formatter KNGMIABFJHK.txt:215/242) — there is no
-        // Success flag to carry a failure — so failures must go out as non-2xx and
-        // take the client's own error path ("Failed to purchase currency offer",
-        // DCFKEFHJAGC.txt:7850). A 200 carrying {Success=false,...} deserialised
-        // to two null balances and looked like a successful, free purchase.
+        // The value has room for exactly CurrencyBalanceResponse and
+        // TokenBalanceResponse (formatter KNGMIABFJHK.txt:215/242). A refusal
+        // travels in the envelope around it, which the filter builds from this.
         if (balance < offer.Price)
             return Conflict(new { Error = "insufficient_funds" });
 

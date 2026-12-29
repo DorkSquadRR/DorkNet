@@ -69,6 +69,7 @@ public class IncentivizedReferralsController(DorkNetDbContext db, StoreService s
     /// PlayerReferralRewards}</c>).</summary>
     [HttpGet("")]
     [HttpGet("progress")]
+    [RecNetEnvelope(Noun = "reward")]
     public async Task<IActionResult> Progress()
     {
         var referred = await ReferralTimesAsync();
@@ -154,6 +155,7 @@ public class IncentivizedReferralsController(DorkNetDbContext db, StoreService s
     /// <c>api/gamerewards/v1/select</c> grants the pick. A tier that is locked
     /// or already claimed answers an empty list.</summary>
     [HttpPost("claim")]
+    [RecNetEnvelope(Noun = "reward")]
     public async Task<IActionResult> Claim(
         [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] ClaimRequest req)
     {
