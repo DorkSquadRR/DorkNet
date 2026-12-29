@@ -23,7 +23,7 @@ using System.Text;
 
 namespace DorkNet.ClientMod;
 
-internal sealed class WatchUi : Plex.Bindings
+internal class WatchUi : Plex.Bindings
 {
     /// <summary>Text sizes of the watch's theme.</summary>
     public enum Size { XXS, XS, S, M, L, XL }
@@ -391,7 +391,7 @@ internal sealed class WatchUi : Plex.Bindings
     private object PartBelow(object node, Type type) =>
         PartsBelow(node, type).FirstOrDefault() ?? throw new MissingMemberException($"no {type.Name} in '{Name(node)}'");
 
-    private IEnumerable<object> PartsBelow(object node, Type type)
+    protected IEnumerable<object> PartsBelow(object node, Type type)
     {
         var found = _componentsIn.Invoke(Go(node), new[] { TypeOf(type), true });
         for (var i = 0; i < Count(found); i++)
@@ -665,6 +665,12 @@ internal sealed class WatchUi : Plex.Bindings
         var texture = NewTexture.Invoke(new[] { size, size, Enum.ToObject(TextureFormat, rgba32), false });
         _loadPixels.Invoke(texture, new object[] { Game.Bytes(pixels) });
         _upload.Invoke(texture, null);
+        return NewSprite(texture, size);
+    }
+
+    /// <summary>A square texture to show in the game's images, for good.</summary>
+    protected object NewSprite(object texture, int size)
+    {
         _dontDestroy.Invoke(null, new[] { texture });
         var sprite = _newSprite.Invoke(null, new[] { texture, _newRect.Invoke(new object[] { 0f, 0f, (float)size, (float)size }), V2(new(0.5f)) })!;
         _dontDestroy.Invoke(null, new[] { sprite });
@@ -778,7 +784,7 @@ internal sealed class WatchUi : Plex.Bindings
     }
 
     private object V2(Vector2 v) => _newVector2.Invoke(new object[] { v.X, v.Y });
-    private static object Value(MethodInfo setter, int value) => Enum.ToObject(ParameterType(setter), value);
+    protected static object Value(MethodInfo setter, int value) => Enum.ToObject(ParameterType(setter), value);
     public static bool Same(object a, object b) => Pointer(a) == Pointer(b);
     private static IntPtr Pointer(object o) => Game.Pointer(o);
 }

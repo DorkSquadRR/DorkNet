@@ -244,7 +244,7 @@ internal static class MpvScreens
         {
             player.Volume = 0;
             player.Drawing(Spinner.Say(s.Problem), Spinner.Width, Spinner.Height);
-            s.Draw(b);
+            s.Draw(b, now);
             return true;
         }
         if (s.Opened == 0) s.Opened = now;
@@ -260,7 +260,7 @@ internal static class MpvScreens
             }
             s.Opened = s.Asked ? now : s.Opened;
             Spin(s, now);
-            s.Draw(b);
+            s.Draw(b, now);
             return true;
         }
         var error = player.Error ?? (!player.Loaded && now - s.Opened > OpenSeconds ? $"not open after {OpenSeconds:0} s" : null);
@@ -306,7 +306,7 @@ internal static class MpvScreens
             }
         }
         Spin(s, now);
-        s.Draw(b);
+        s.Draw(b, now);
         return true;
     }
 
@@ -428,6 +428,7 @@ internal static class MpvScreens
         (_library, _ready) = (null, false);
         var cause = ex is TargetInvocationException { InnerException: not null } tie ? tie.InnerException! : ex;
         Mod.Log.Warning($"[mpv] off after an error {doing}: {cause.GetType().Name}: {cause.Message}");
+        foreach (var s in Screens.Values) s.LightsOut();
         Quit();
     }
 
@@ -455,6 +456,8 @@ internal static class MpvScreens
         private int _width, _height;
 
         private VideoRoom.Tracks _tracks; // off and the usual, as mpv starts
+        private readonly VideoLight _light = new();
+        private readonly VideoMirror? _mirror = VideoLight.Simple ? null : new();
 
         public Screen(object gadget, string link, string address, MpvPlayer player) =>
             (Gadget, Link, _address, Player) = (gadget, link, address, player);
@@ -477,7 +480,22 @@ internal static class MpvScreens
             _tracks = tracks;
         }
 
-        public void Draw(Bindings b) => Player.TakeFrame((pixels, width, height) =>
+        public void Draw(Bindings b, float now)
+        {
+            Player.TakeFrame((pixels, width, height) =>
+            {
+                _light.See(pixels, width, height, now);
+                if (VideoLight.On) _mirror?.See(pixels, width, height, now);
+                Show(b, pixels, width, height);
+            });
+            if (_texture is null) return;
+            var screen = b.ScreenObject.Invoke(Gadget, null)!;
+            _light.Update(Gadget, screen, now);
+            if (VideoLight.On) _mirror?.Update(screen, Ear(b), now);
+            else _mirror?.Close();
+        }
+
+        private void Show(Bindings b, IntPtr pixels, int width, int height)
         {
             var fresh = _texture is null || b.IsNull(_texture) || width != _width || height != _height;
             if (fresh)
@@ -504,11 +522,18 @@ internal static class MpvScreens
             b.SetBlock.Invoke(_renderer, new[] { block });
             b.SetActive.Invoke(b.ScreenObject.Invoke(Gadget, null), new object[] { true });
             Mod.Log.Msg($"[mpv] drawing at {width}x{height}");
-        });
+        }
+
+        public void LightsOut()
+        {
+            _light.Close();
+            _mirror?.Close();
+        }
 
         /// <summary>Leaves the gadget as the game had it.</summary>
         public void Close(Bindings b)
         {
+            LightsOut();
             Player.Dispose();
             if (!b.IsNull(Gadget))
             {
