@@ -61,6 +61,10 @@ public sealed class PlexConversion
     private PlexConversion(PlexService plex, long ratingKey, int kbps, ILogger log) => (_plex, _ratingKey, _kbps, _log) = (plex, ratingKey, kbps, log);
 
     public long Length { get; private set; }
+
+    /// <summary>Whether the same byte means the same place in both.</summary>
+    public bool IsLike(PlexConversion other) => Length == other.Length && _segmentLengths.SequenceEqual(other._segmentLengths);
+
     public TimeSpan IdleFor => TimeSpan.FromMilliseconds(Environment.TickCount64 - Volatile.Read(ref _lastUsed));
     private int FragmentSize => _capacity + Filler;
     private long PartsEnd => _header.Length + (long)FragmentSize * _segments.Count;
@@ -191,10 +195,10 @@ public sealed class PlexConversion
                 _recent.Remove(part);
                 _recent.AddLast(part);
                 // Not one that's on its way: the next to ask would have it
-                // converted a second time.
-                for (var node = _recent.First; node is not null && _recent.Count > RecentParts;)
+                // converted a second time. Nor the one asked for.
+                for (var node = _recent.First; node != _recent.Last && _recent.Count > RecentParts;)
                 {
-                    var (old, next) = (node, node.Next);
+                    var (old, next) = (node!, node!.Next);
                     if (!_parts.TryGetValue(old.Value, out var known) || known.IsCompleted)
                     {
                         _parts.Remove(old.Value);

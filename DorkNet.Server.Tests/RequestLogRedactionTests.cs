@@ -31,6 +31,17 @@ public class RequestLogRedactionTests
             RequestTracingExtensions.RedactSecrets("{\"Pin\":1234,\"User\":\"12\"}"));
 
     [Theory]
+    [InlineData("\"]}")]
+    [InlineData("")] // cut off
+    public void Long_texts_full_of_quotes_take_no_time(string end)
+    {
+        var body = "{\"items\":[\"" + string.Concat(Enumerable.Repeat("\\\"", 200_000)) + end;
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal(body, RequestTracingExtensions.RedactSecrets(body));
+        Assert.InRange(watch.Elapsed.TotalSeconds, 0, 5);
+    }
+
+    [Theory]
     [InlineData("{\"Pinned\":\"yes\",\"Tokens\":500,\"password_confirmed_at\":\"today\"}")]
     [InlineData("{\"N\\u0061me\":\"P\\u0069n\",\"Tags\":[\"a\\\\\",\"pin\"]}")]
     [InlineData("shipping=1&spin=2&grant_type=password&username=sam")]

@@ -869,7 +869,8 @@ public sealed partial class PlexTests
     {
         using var fake = new FakePlex();
         using var factory = new DorkNetServerFactory();
-        using var app = Host(factory, fake);
+        var clock = new Clock { Now = DateTimeOffset.UtcNow };
+        using var app = Host(factory, fake, clock);
         var cinema = await Cinema.OpenAsync(app, factory);
         var (owner, second, guest) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: false));
         var pilot = cinema.Links.Create(new PlexLink(FakePlex.Episode, 0, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()));
@@ -904,6 +905,10 @@ public sealed partial class PlexTests
         var bounded = cinema.Links.Create(new PlexLink(FakePlex.Episode, 0, expires));
         Assert.Equal(expires, cinema.Links.Open(await owner.Next(bounded))!.Value.Expires);
         var expired = cinema.Links.Create(new PlexLink(FakePlex.Episode, 0, DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeSeconds()));
+        Assert.Null(await owner.Next(expired));
+        Assert.NotNull(cinema.Links.Open(await second.Next(expired)));
+        // Nor is one given out again to them.
+        clock.Now += PlexRooms.TurnTime;
         Assert.Null(await owner.Next(expired));
         Assert.NotNull(cinema.Links.Open(await second.Next(expired)));
 

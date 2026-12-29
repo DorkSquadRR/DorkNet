@@ -59,15 +59,16 @@ public sealed class PlexConversions(PlexService plex, ILogger<PlexConversions> l
     /// pause for longer than one is kept.</summary>
     public async Task CopyToAsync(PlexConversion conversion, long ratingKey, int kbps, Stream output, long from, long to, CancellationToken ct)
     {
-        for (var (length, stuck) = (conversion.Length, 0); ;)
+        for (var stuck = 0; ;)
         {
             var at = await conversion.CopyToAsync(output, from, to, ct);
             if (at >= to) return;
             stuck = at > from ? 0 : stuck + 1;
             from = at;
             if (stuck > 2) throw new PlexUnavailableException("The conversion keeps being closed.");
-            conversion = await GetAsync(ratingKey, kbps, ct);
-            if (conversion.Length != length) throw new PlexUnavailableException("The title changed on the Plex server.");
+            var next = await GetAsync(ratingKey, kbps, ct);
+            if (!next.IsLike(conversion)) throw new PlexUnavailableException("The title changed on the Plex server.");
+            conversion = next;
         }
     }
 

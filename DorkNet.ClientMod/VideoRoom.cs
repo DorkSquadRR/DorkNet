@@ -307,8 +307,13 @@ internal static class VideoRoom
         Plex.Run(b, "room/next", new JsonObject { ["VideoUrl"] = w.Url, ["Now"] = false }.ToJsonString(), answer =>
         {
             if (answer?.GetProperty("Url").GetString() is not { Length: > 0 } url || _off || b.IsNull(w.Gadget)
-                || Plex.VideoUrl(b, w.Gadget) != w.Url || Plex.Playback(b, w.Gadget) != 2
-                || WentBack(Plex.Progress(b, w.Gadget))) return;
+                || Plex.VideoUrl(b, w.Gadget) != w.Url || WentBack(Plex.Progress(b, w.Gadget))) return;
+            if (Plex.Playback(b, w.Gadget) is var state and not 2)
+            {
+                // Paused meanwhile: once it plays on, ask as often as before.
+                if (state == 1 && w.NextTries > 0) w.NextTries = 1;
+                return;
+            }
             Mod.Log.Msg("[video] on to the next one");
             Plex.Play(b, w.Gadget, url);
         });

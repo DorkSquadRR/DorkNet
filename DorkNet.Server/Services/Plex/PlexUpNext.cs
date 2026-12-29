@@ -64,28 +64,31 @@ public sealed class PlexUpNext(PlexService plex, PlexLinks links, PlexRooms room
         {
             // Two owners can press at once, before either sees a video start.
             if (await FindAsync(instance, null, ct) is not { Queued: { } first } start || !rooms.TakeIdleTurn(instance)
-                || !Leave(first.Id)) return null;
+                || !Leave(first.Id, only: true)) return null;
             return Link(start) is { } address ? new PlexPlay(address, start.Title) : null;
         }
 
         var after = $"{on.Title}:{on.Kbps}:{on.Expires}";
         // Again after a while: whoever got it may have left before using it.
-        if (rooms.Turn(instance, after) is { } given) return Take(given.Play, given.Entry);
+        if (rooms.Turn(instance, after) is { } given)
+            return given.Entry is not null || await MayGoOnAsync() ? Take(given.Play, given.Entry) : null;
 
         if (await FindAsync(instance, link, ct) is not { } next) return null;
         string? url;
         if (next.Queued is not null || next.Item is not { } item) url = Link(next);
         else
         {
-            // Someone with library access picked the show. The room may go on
-            // without them for as long as the link they made lasts.
+            if (!await MayGoOnAsync()) return null;
             var allowed = await PlexAccess.AllowedAsync(db, playerId, ct);
-            if (!allowed && !live) return null;
             var kbps = plex.Qualities(item).Any(q => q.Kbps == on.Kbps) ? on.Kbps : 0;
             url = allowed ? links.Create(item.Id, kbps) : links.Create(new PlexLink(item.Id, kbps, on.Expires));
             await KeepTracksAsync(instance, on, links.Open(url)!.Value, item, ct);
         }
         return url is null ? null : Take(new PlexPlay(url, next.Title), next.Queued?.Id);
+
+        // To a next episode. Someone with library access picked the show. The
+        // room may go on without them for as long as the link they made lasts.
+        async Task<bool> MayGoOnAsync() => live || await PlexAccess.AllowedAsync(db, playerId, ct);
 
         // What the claim holds, which is another one when someone was
         // faster. If its entry can't leave the queue it would play twice, so
@@ -93,7 +96,12 @@ public sealed class PlexUpNext(PlexService plex, PlexLinks links, PlexRooms room
         PlexPlay? Take(PlexPlay play, string? entry) =>
             rooms.TakeTurn(instance, after, play, entry) is { } mine && (mine.Entry is null || Leave(mine.Entry)) ? mine.Play : null;
 
-        bool Leave(string entry) => rooms.EditQueue(instance, q => q.Any(e => e.Id == entry) ? q.Where(e => e.Id != entry).ToList() : q);
+        // With "only", false as well when someone else took it out before.
+        bool Leave(string entry, bool only = false)
+        {
+            var there = false;
+            return rooms.EditQueue(instance, q => (there = q.Any(e => e.Id == entry)) ? q.Where(e => e.Id != entry).ToList() : q) && (there || !only);
+        }
 
         string? Link(Upcoming what)
         {
