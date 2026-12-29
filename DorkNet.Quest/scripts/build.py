@@ -8,7 +8,8 @@ From a pristine store APK, end to end:
                     against the APK's libil2cpp.so
   2. headers        targets_generated.h + config_generated.h
   3. compile        libdorknet.so (arm64) with the Android NDK, and mod/ into
-                    libdorknet_mod.so with .NET (unless WatchVideoPage = false)
+                    libdorknet_mod.so with .NET (unless WatchVideoPage = false).
+                    Downloads mpv for it (unless MpvPlayer = false)
   4. apktool decode
   5. rename         package rename, launcher category, app label
   6. inject         the libraries in, DT_NEEDED into libmain.so (LIEF)
@@ -38,6 +39,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 import zipfile
 from pathlib import Path
 from typing import NoReturn
@@ -48,6 +50,14 @@ REPO = SCRIPTS.parent  # DorkNet.Quest/
 OLD_PKG = "com.AgainstGravity.RecRoom"
 SO_NAME = "libdorknet.so"
 MOD_SO_NAME = "libdorknet_mod.so"
+# libmpv, for the video page: the libraries out of mpv's own Android app.
+# Pinned by hash. When changing it, also update DorkNet.Quest/mpv/README.txt,
+# which says where its source is.
+MPV_URL = "https://github.com/mpv-android/mpv-android/releases/download/2026-09-17/app-default-arm64-v8a-release.apk"
+MPV_SHA256 = "0b0e0a534dd6b8d2b117f06952e0600064ad97702e48bff02543e3e32107803d"
+MPV_LIBS = ("libmpv.so", "libavcodec.so", "libavdevice.so", "libavfilter.so", "libavformat.so", "libavutil.so",
+            "libswresample.so", "libswscale.so", "libc++_shared.so")
+MPV_CXX, MPV_CXX_OWN = b"libc++_shared.so", b"libc++_mpvlib.so"  # of the same length
 ON_WINDOWS = os.name == "nt"
 
 
@@ -171,14 +181,39 @@ def cfg_value(config: Path, key: str) -> str | None:
 
 # ---- build ----------------------------------------------------------------
 
-def build_mod(dotnet: Path, ndk_bin_dir: Path, work: Path) -> Path:
+def fetch_mpv(given: str | None, work: Path) -> tuple[Path, Path]:
+    """mpv's Android libraries as a folder, and the list of certificate
+    authorities they come with."""
+    apk = need(given, "mpv APK") if given else work / "mpv.apk"
+    if not given and not (apk.exists() and hashlib.sha256(apk.read_bytes()).hexdigest() == MPV_SHA256):
+        step("downloading mpv")
+        with urllib.request.urlopen(MPV_URL, timeout=120) as r:
+            apk.write_bytes(r.read())
+    if hashlib.sha256(apk.read_bytes()).hexdigest() != MPV_SHA256:
+        fail(f"{apk} isn't the expected mpv build")
+    out = work / "mpv"
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir()
+    with zipfile.ZipFile(apk) as z:
+        for name in MPV_LIBS:
+            # The game has an older libc++_shared.so of its own, which lacks
+            # things mpv needs. So mpv's goes by another name.
+            data = z.read(f"lib/arm64-v8a/{name}").replace(MPV_CXX, MPV_CXX_OWN)
+            (out / name.replace(MPV_CXX.decode(), MPV_CXX_OWN.decode())).write_bytes(data)
+        (work / "cacert.pem").write_bytes(z.read("assets/cacert.pem"))
+    return out, work / "cacert.pem"
+
+
+def build_mod(dotnet: Path, ndk_bin_dir: Path, work: Path, ca_file: Path | None) -> Path:
     """Compile mod/ into a native library with NativeAOT. It links with the
     `clang` it finds on PATH, which has to be the NDK's."""
     out = work / "mod"
-    env = dict(os.environ, PATH=os.pathsep.join((str(ndk_bin_dir), os.environ.get("PATH", ""))),
+    env = dict(os.environ, PATH=os.pathsep.join((str(ndk_bin_dir.resolve()), os.environ.get("PATH", ""))),
                DOTNET_ROOT=str(dotnet.resolve().parent), DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")
     run(dotnet, "publish", REPO / "mod" / "DorkNet.Quest.Mod.csproj", "-c", "Release", "-r", "linux-bionic-arm64",
-        "--artifacts-path", work / "mod-obj", "-o", out, "-v", "quiet", env=env)
+        "--artifacts-path", work / "mod-obj", "-o", out, "-v", "quiet",
+        *([f"-p:CaFile={ca_file.resolve()}"] if ca_file else []), env=env)
     return need(out / "dorknet_mod.so", MOD_SO_NAME)
 
 
@@ -202,6 +237,7 @@ def cmd_build(a: argparse.Namespace) -> None:
     app_name = cfg_value(config, "AppName") or "DorkNet"
     with_mod = (cfg_value(config, "WatchVideoPage") or "true").lower() not in ("false", "0", "no", "off")
     dotnet = resolve_dotnet(a.dotnet) if with_mod else None
+    with_mpv = with_mod and (cfg_value(config, "MpvPlayer") or "true").lower() not in ("false", "0", "no", "off")
 
     work = Path(a.work_dir)
     gen, project, extract = work / "gen", work / "project", work / "extract"
@@ -261,14 +297,16 @@ def cmd_build(a: argparse.Namespace) -> None:
     run(cxx, "-std=c++17", "-fPIC", "-shared", "-O2", "-fvisibility=hidden", "-static-libstdc++",
         "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
         f"-I{gen}", f"-I{src}",
-        src / "dorknet_quest.cpp", src / "config.cpp",
+        src / "dorknet_quest.cpp", src / "config.cpp", src / "eye_colors.cpp",
         src / "third_party" / "And64InlineHook" / "And64InlineHook.cpp",
         "-llog", "-o", so)
     need(so, "libdorknet.so")
-    mod_so = None
+    mod_so = mpv_libs = ca_file = None
+    if with_mpv:
+        mpv_libs, ca_file = fetch_mpv(a.mpv_apk, work)
     if dotnet:
         step(f"compiling {MOD_SO_NAME} (arm64)")
-        mod_so = build_mod(dotnet, bin_dir, work)
+        mod_so = build_mod(dotnet, bin_dir, work, ca_file)
 
     # 4. decode
     step("apktool decode")
@@ -302,6 +340,16 @@ def cmd_build(a: argparse.Namespace) -> None:
     shutil.copy2(so, project / "lib" / "arm64-v8a" / SO_NAME)
     if mod_so:
         shutil.copy2(mod_so, project / "lib" / "arm64-v8a" / MOD_SO_NAME)
+    if mpv_libs:
+        step("adding mpv")
+        for f in mpv_libs.iterdir():
+            if (project / "lib" / "arm64-v8a" / f.name).exists():
+                fail(f"the game has a {f.name} of its own")
+            shutil.copy2(f, project / "lib" / "arm64-v8a" / f.name)
+        texts = project / "assets" / "mpv"
+        texts.mkdir(parents=True, exist_ok=True)
+        for f in (REPO / "mpv" / "README.txt", REPO.parent / "tools" / "mpv" / "COPYING.GPLv3.txt"):
+            shutil.copy2(need(f, "mpv licence text"), texts / f.name)
     run_py("inject_needed.py", project / "lib" / "arm64-v8a" / "libmain.so", SO_NAME)
 
     # 7. build + align + sign
@@ -489,6 +537,7 @@ def main() -> None:
     b.add_argument("--build-tools-dir", help="Android build-tools dir (default: newest under ANDROID_SDK_ROOT/build-tools)")
     b.add_argument("--apktool-jar", help="apktool.jar (default: APKTOOL_JAR, else ANDROID_SDK_ROOT/apktool.jar)")
     b.add_argument("--dotnet", help="dotnet of a .NET 10 SDK (default: under DOTNET_ROOT, else on PATH)")
+    b.add_argument("--mpv-apk", help="a downloaded copy of the pinned mpv APK (default: downloaded once into the work dir)")
     b.add_argument("--api-level", default="24", help="NDK API level (default: 24)")
     b.set_defaults(func=cmd_build)
 

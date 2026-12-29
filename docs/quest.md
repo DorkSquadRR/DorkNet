@@ -38,7 +38,9 @@ Photon-byte-patch jobs with one native library (`libdorknet.so`) injected via a
 - loads a second library, `libdorknet_mod.so`, with the PC mod's **Video** page
   for the watch ([Plex on Remote Video Players](deploy.md#plex-on-remote-video-players)).
   The server decides who can use it, with the same per-player switch as on PC.
-  YouTube videos play on PC only; the page says so when one is on.
+  YouTube videos play on PC only; the page says so when one is on;
+- brings [mpv](https://mpv.io), which plays Plex titles from the original file
+  as on PC ([details](../DorkNet.Quest/README.md#mpv)).
 
 So the **same DNS, TLS, Photon and image-signing setup from
 [`deploy.md`](deploy.md) serves Quest** — every `*.<apex>` subdomain the PC
@@ -76,6 +78,30 @@ pitfall in their Quest client notes.
 > Covered by `DorkNet.Server.Tests/QuestPlaceholderPlatformIdTests.cs`. **Never
 > add a rule that accepts platform id `1` as a real identity** — the whole
 > no-Meta fleet sends the same value.
+
+## Steam Frame (experimental)
+
+The Quest package can run on a Steam Frame, through its Android layer
+(Lepton). It has been tried on one headset: the 3D picture, colours, sign-in
+and the Video page work, and Plex titles play in mpv. The game's own video
+player shows nothing there. The client speaks Meta's old VrApi, so the package has
+to be converted to OpenXR first, for example with
+[FramePort](https://github.com/spoopyghosty0/frameport).
+
+- Build the no-Meta package (`OculusAppId` blank) and convert that one.
+- Turn on *render each eye separately* (`frame.unity_multipass`). With both
+  eyes drawn in one pass the 3D picture is broken.
+- Allow the microphone before the first start. The permission window opens as a
+  flat window behind the game, which looks frozen until it is answered.
+- Installing the app replaces its folder in `Android/obb` with a link to the
+  installed app, which hides the `.obb`. Move the file out before installing
+  and back into a real folder afterwards. Without it the game stays flat.
+- Closing *Lepton Development* deletes the installed app, unless
+  `LEPTON_NO_CLEANUP=1` is in its launch options.
+
+**Don't hand a converted package to other players.** The conversion gives every
+copy of one build the same Android device id, and the server tells players
+without a Meta account apart by that id.
 
 ## Operator checklist
 

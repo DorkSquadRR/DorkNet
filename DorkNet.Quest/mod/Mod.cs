@@ -22,24 +22,23 @@ internal static unsafe class Mod
         }
     }
 
+    /// <summary>From dorknet-quest.cfg.</summary>
+    public static class Cfg
+    {
+        public static bool EnableTlsTrustBypass;
+    }
+
     public static Type? ResolveType(string name) => Type.Find(name);
 }
 
-/// <summary>There is no mpv here: videos play in the game's own player.</summary>
-internal static class MpvScreens
-{
-    public static bool ShowStats;
-    public static string? StateOf(object _) => null;
-    public static (double Position, double Duration, double Rate)? Playing(object _) => null;
-}
-
-/// <summary>Nor yt-dlp: YouTube videos play for players on PC.</summary>
+/// <summary>There is no yt-dlp here: YouTube videos play for players on PC.</summary>
 internal static partial class YouTube
 {
     public const string Unavailable = "This is a YouTube video. Those only play for players on PC.";
     public static bool Allowed;
     public static bool Here => false;
     public static Opened Look(string _) => new(null, Unavailable);
+    public static void Forget(string _) { }
     public static Video? Known(string _) => null;
     public static void Search(string _, Action<IReadOnlyList<Video>?> done) => done(null);
     public static void Picture(string _, bool _1, Action<byte[]?> done) => done(null);
@@ -53,12 +52,19 @@ internal static unsafe class Entry
     private static int _mainThread;
 
     /// <param name="il2cpp">The game's library, as dlopen gave it.</param>
+    /// <param name="mpv">Not 0: play videos with mpv.</param>
+    /// <param name="trustAll">Not 0: don't check the server's certificate.</param>
     [UnmanagedCallersOnly(EntryPoint = "dorknet_mod_start")]
-    private static void Start(IntPtr il2cpp, delegate* unmanaged<int, byte*, void> log)
+    private static void Start(IntPtr il2cpp, delegate* unmanaged<int, byte*, void> log, byte mpv, byte trustAll)
     {
         Mod.Log.Write = log;
+        Mod.Cfg.EnableTlsTrustBypass = trustAll != 0;
         _mainThread = Environment.CurrentManagedThreadId;
-        Run("starting", () => Il2Cpp.Load(il2cpp));
+        Run("starting", () =>
+        {
+            Il2Cpp.Load(il2cpp);
+            if (mpv != 0) MpvSetup.Prepare();
+        });
     }
 
     /// <summary>Every frame.</summary>
@@ -66,12 +72,15 @@ internal static unsafe class Entry
     private static void Frame() => Run("in a frame", static () =>
     {
         GameObject.Sweep();
-        if (Plex.Ready() is not { } b) return;
-        Web.Tick(Plex.Now(b));
-        Plex.Tick();
-        VideoWatchPage.Tick();
-        VideoVolume.Tick();
-        VideoRoom.Tick();
+        if (Plex.Ready() is { } b)
+        {
+            Web.Tick(Plex.Now(b));
+            Plex.Tick();
+            VideoWatchPage.Tick();
+            VideoVolume.Tick();
+            VideoRoom.Tick();
+        }
+        MpvScreens.Tick(); // a video that is on goes on without the rest
     });
 
     /// <summary>The game is about to send a BestHTTP.HTTPRequest.</summary>
@@ -92,6 +101,28 @@ internal static unsafe class Entry
     /// <summary>RemoteVideoPlayer.Awake() is done.</summary>
     [UnmanagedCallersOnly(EntryPoint = "dorknet_mod_player")]
     private static void Player(IntPtr player) => Run("adding a video player", () => Plex.PlayerAppeared_Postfix(GameObject.Of(player)!));
+
+    /// <summary>RemoteVideoPlayer.&lt;OnVideoUrlChanged&gt;b__0(resolvedUrl)
+    /// is about to run.</summary>
+    [UnmanagedCallersOnly(EntryPoint = "dorknet_mod_address")]
+    private static void Address(IntPtr closure, IntPtr address) => Run("reading a video's address", () =>
+    {
+        if (address != IntPtr.Zero) MpvScreens.Resolved_Prefix(GameObject.Of(closure)!, Il2Cpp.ReadString(address));
+    });
+
+    /// <summary>The coroutine that starts the game's own video player is about
+    /// to go on. Not 0: it shall end instead.</summary>
+    [UnmanagedCallersOnly(EntryPoint = "dorknet_mod_load")]
+    private static byte Load(IntPtr coroutine)
+    {
+        var ours = false;
+        Run("taking over a video player", () =>
+        {
+            var goesOn = true;
+            ours = !MpvScreens.Load_Prefix(GameObject.Of(coroutine)!, ref goesOn);
+        });
+        return ours ? (byte)1 : (byte)0;
+    }
 
     private static void Run(string doing, Action what)
     {

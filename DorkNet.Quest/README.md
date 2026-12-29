@@ -30,7 +30,8 @@ Photon shards with PC DorkNet players with no server-side version change.
 | image RSA/SHA1 verify | accept Content-Signatures the server signs with its own key | PC ImageSigning |
 | hile-warning / unknown-DLL / file-hash / ToxMod callbacks | neutralised so a re-signed, hook-loaded client is not warned/quit | `ClientMod` AntiTamper/ToxMod/FileHash |
 | integrity report + quit funnels | **log only** — names any new rejection in logcat | — |
-| Oculus `ovr_*` platform calls | (no-Meta build only) pass the entitlement / user-proof / logged-in-user requests Meta refuses for the renamed app (including the SDK's second check on the inner native message), answering the logged-in user with the placeholder user id `1` | — |
+| Oculus `ovr_*` platform calls | (no-Meta build only) pass the entitlement / user-proof / logged-in-user requests Meta refuses for the renamed app (including the SDK's second check on the inner native message), answering the logged-in user with the placeholder user id `1`. They are replaced where the game looks them up (`dlsym`), not hooked in place | — |
+| OpenXR eye pictures (`eye_colors.cpp`) | only in a build converted to OpenXR, on a headset whose runtime has no plain RGBA8 pictures (Steam Frame): the game gets a plain view of each one, so its colours aren't encoded twice and washed out | — |
 | `HTTPUpdateDelegator.Update`, `PageWrapper.Initialize`, `RemoteVideoPlayer.Awake` | run the **Video page** in the watch (next section), unless `WatchVideoPage = false` | `ClientMod` VideoWatchPage |
 | title-screen auto-login (`TitleScreenFlowModel`) | a headset with no remembered account opens the **sign-in page** instead of auto-creating an account (`AutoCreateAccount = true` restores Rec Room's behaviour) | — |
 
@@ -51,7 +52,7 @@ Photon shards with PC DorkNet players with no server-side version change.
 ### The Video page
 
 The watch page for Plex on Remote Video Players is the PC mod's own C# code:
-`mod/` compiles four files of `DorkNet.ClientMod` with .NET's NativeAOT into
+`mod/` compiles the video files of `DorkNet.ClientMod` with .NET's NativeAOT into
 `libdorknet_mod.so`, a native library that needs no .NET on the headset. The
 rest of `mod/` replaces what MelonLoader provides on PC:
 
@@ -61,12 +62,32 @@ rest of `mod/` replaces what MelonLoader provides on PC:
   addresses.
 - `Game.cs`: arrays, strings and Android's fonts. `Web.cs`: requests through
   the game's own HTTP client.
+- `MpvSetup.cs`: what mpv needs to know about a headset (below).
 - `Mod.cs`: what `libdorknet.so` calls, all on the game's main thread. After an
   unexpected error the page turns itself off and the game goes on.
 
 A name missing from the game shows in the log as
-`off: this game version lacks ...`. There is no mpv on Quest: videos play in
-the game's own player.
+`off: this game version lacks ...`.
+
+### mpv
+
+Plex titles play in [mpv](https://mpv.io), as in the PC mod: the original file,
+with its subtitles and sound tracks. `build.py` downloads the libraries of
+mpv's own Android app once (pinned by hash) and adds them to the APK, about
+14 MB; `--mpv-apk` takes a copy you already have. `MpvPlayer = false` builds
+without them, and videos then play in the game's own player, converted by Plex.
+That's also what happens to a video mpv can't open.
+
+- The game ships an older `libc++_shared.so`, so mpv's goes by the name
+  `libc++_mpvlib.so`.
+- The processor decodes, not the video chip. On a Steam Frame 1080p HEVC takes
+  about a third of one core and 4K HEVC about half of one.
+- One Remote Video Player at a time, drawn at 720p. It holds while the headset
+  has stopped the game.
+- YouTube videos still play on PC only.
+- mpv is under the GNU GPL version 3 or later. Its license text and where to
+  get the source are in the APK under `assets/mpv/`, from [`mpv/`](mpv/README.txt)
+  and `tools/mpv/`.
 
 The same code also builds for Windows (`dotnet publish DorkNet.Quest/mod -r
 win-x64`), where IL2CPP exports the same functions from `GameAssembly.dll`. A
@@ -246,6 +267,7 @@ library`, or `no library` for a player the server doesn't allow.
 | `src/dorknet_quest.cpp` | all hooks + init |
 | `mod/` | the Video page: `libdorknet_mod.so`, with code from `DorkNet.ClientMod` |
 | `src/config.h` / `config.cpp` | compile-time defaults + runtime cfg loader |
+| `src/eye_colors.h` / `eye_colors.cpp` | right colours on OpenXR runtimes with only sRGB pictures |
 | `src/third_party/And64InlineHook/` | vendored arm64 inline hooker (MIT, © Rprop) |
 | `targets/spec.json` | target signatures (class header + method), build-independent |
 | `targets/<ver>-<code>.json` | resolved RVAs + fingerprints for one build |

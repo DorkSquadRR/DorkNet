@@ -30,6 +30,9 @@ internal static class Game
     /// <summary>A method of whatever this object is.</summary>
     public static MethodInfo? Method(object on, string name) => on.GetType().GetMethod(name);
 
+    /// <summary>What a coroutine or lambda of the game belongs to.</summary>
+    public static object? Outer(object inner) => inner.GetType().GetProperty("__4__this")?.GetValue(inner);
+
     /// <summary>A string the game keeps as a plain object.</summary>
     public static string Text(object o) => IL2CPP.Il2CppStringToManaged(Pointer(o)) ?? "";
 

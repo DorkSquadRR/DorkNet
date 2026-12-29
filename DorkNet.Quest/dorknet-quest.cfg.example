@@ -76,6 +76,11 @@ AutoCreateAccount = false
 # at build time the page isn't built in at all, and .NET isn't needed.
 WatchVideoPage = true
 
+# Play Plex titles with mpv, from the original file, instead of the game's own
+# video player, which shows nothing on some headsets. Part of the Video page.
+# When false at build time mpv isn't downloaded and added (about 14 MB).
+MpvPlayer = true
+
 # ---- diagnostics (adb logcat -s DORKNET) ----
 
 LogHttp = true

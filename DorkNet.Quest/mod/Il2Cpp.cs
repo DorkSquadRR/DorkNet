@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 namespace DorkNet.ClientMod;
@@ -8,10 +9,17 @@ namespace DorkNet.ClientMod;
 internal static unsafe partial class Il2Cpp
 {
     private const string Lib = "il2cpp";
+    private static readonly ConcurrentDictionary<string, IntPtr> Loaded = new();
 
-    /// <summary>Uses a library that's already loaded.</summary>
-    public static void Load(IntPtr library) =>
-        NativeLibrary.SetDllImportResolver(typeof(Il2Cpp).Assembly, (name, _, _) => name == Lib ? library : IntPtr.Zero);
+    /// <summary>Uses the game's library, which is loaded already.</summary>
+    public static void Load(IntPtr library)
+    {
+        Use(Lib, library);
+        NativeLibrary.SetDllImportResolver(typeof(Il2Cpp).Assembly, (name, _, _) => Loaded.GetValueOrDefault(name));
+    }
+
+    /// <summary>Has our calls to a library go to one that's loaded.</summary>
+    public static void Use(string name, IntPtr library) => Loaded[name] = library;
 
     [LibraryImport(Lib)] public static partial IntPtr il2cpp_domain_get();
     [LibraryImport(Lib)] public static partial IntPtr* il2cpp_domain_get_assemblies(IntPtr domain, out nuint count);
