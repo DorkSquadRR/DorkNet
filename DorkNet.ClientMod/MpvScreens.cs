@@ -127,7 +127,12 @@ internal static class MpvScreens
         try
         {
             var gadget = Game.Outer(__instance);
-            if (gadget is null || !Wants(gadget)) return true;
+            if (gadget is null) return true;
+            if (!Wants(gadget))
+            {
+                Ended.Remove(Game.Pointer(gadget)); // the game's player loads this one itself
+                return true;
+            }
             Loaders.Add(gadget);
             Ended[Game.Pointer(gadget)] = gadget;
             _nextScan = 0; // take it up now
@@ -193,6 +198,8 @@ internal static class MpvScreens
             if (now >= _nextScan)
             {
                 _nextScan = now + ScanSeconds;
+                foreach (var (key, gadget) in Ended.ToArray())
+                    if (b.IsNull(gadget)) Ended.Remove(key);
                 Scan(b);
             }
             foreach (var (key, screen) in Screens.ToArray())
@@ -200,7 +207,6 @@ internal static class MpvScreens
                 {
                     screen.Close(b);
                     Screens.Remove(key);
-                    Ended.Remove(key);
                 }
         }
         catch (Exception ex) { TurnOff("playing", ex); }
