@@ -393,8 +393,10 @@ between rooms and its preview in the room settings, in the desktop menu and at
 the top of the watch's Explore page. In SteamVR it's also on the screen with the
 loading bar, in front of your own SteamVR backdrop. To use your own logo, replace
 `DorkNet.ClientMod/dorknet-logo.png` with another square PNG and build the mod.
-`"DorkNetLogo": false` in `dorknet-clientmod.json` keeps Rec Room's. PC only for
-now.
+SteamVR's dashboard shows the game as DorkNet too, with the pictures
+`steamvr-wide.png` and `steamvr-tall.png` from the same folder, unless Steam
+started it. `"DorkNetLogo": false` in `dorknet-clientmod.json` keeps Rec Room's.
+PC only for now.
 
 The full PC client (`tools/build_pc.py client`) also has DorkNet's icon on the
 game's exe. To put it on a client you already have, close the game and run
