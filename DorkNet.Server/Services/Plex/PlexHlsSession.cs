@@ -14,6 +14,7 @@ public sealed class PlexHlsSession
 {
     // A seek restarts the encoder, which can take a while on a busy server.
     private static readonly TimeSpan SegmentTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(10);
     private const int MaxPlaylistBytes = 4 * 1024 * 1024;
     private const int MaxSegmentBytes = 64 * 1024 * 1024;
 
@@ -54,13 +55,21 @@ public sealed class PlexHlsSession
                 "add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac&replace=true)",
         }.Select(p => $"{p.Key}={Uri.EscapeDataString(p.Value)}"));
 
-        // Plex refuses to start a session it hasn't made a decision for.
-        await session.TextAsync($"decision?{query}", ct);
-        var master = await session.TextAsync($"start.m3u8?{query}", ct);
-        var variant = Lines(master).FirstOrDefault(l => !l.StartsWith('#'))
-                      ?? throw new PlexUnavailableException("Plex sent an empty playlist.");
-        session.ReadPlaylist(await session.TextAsync(variant, ct), variant);
-        return session;
+        try
+        {
+            // Plex refuses to start a session it hasn't made a decision for.
+            await session.TextAsync($"decision?{query}", ct);
+            var master = await session.TextAsync($"start.m3u8?{query}", ct);
+            var variant = Lines(master).FirstOrDefault(l => !l.StartsWith('#'))
+                          ?? throw new PlexUnavailableException("Plex sent an empty playlist.");
+            session.ReadPlaylist(await session.TextAsync(variant, ct), variant);
+            return session;
+        }
+        catch
+        {
+            await session.StopAsync(); // it may be converting already
+            throw;
+        }
     }
 
     public async Task<byte[]> GetSegmentAsync(int index, CancellationToken ct)
@@ -71,10 +80,13 @@ public sealed class PlexHlsSession
         return await BodyAsync(res, MaxSegmentBytes, ct);
     }
 
-    /// <summary>Frees the encoder on the Plex server.</summary>
-    public async Task StopAsync(CancellationToken ct)
+    /// <summary>Frees the encoder on the Plex server, if that answers; else
+    /// Plex does by itself after a while.</summary>
+    public async Task StopAsync()
     {
-        using var res = await _plex.TranscoderAsync($"stop?session={_id}&transcodeSessionId={_id}", _id, ct);
+        using var timeout = new CancellationTokenSource(StopTimeout);
+        try { using var res = await _plex.TranscoderAsync($"stop?session={_id}&transcodeSessionId={_id}", _id, timeout.Token); }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or PlexUnavailableException) { }
     }
 
     private void ReadPlaylist(string text, string playlistUrl)

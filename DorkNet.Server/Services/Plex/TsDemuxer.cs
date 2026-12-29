@@ -143,7 +143,7 @@ public sealed class TsDemuxer
 
     private void ReadPicture(ReadOnlySpan<byte> es, long pts, long dts)
     {
-        var sample = new MemoryStream(es.Length + 64);
+        using var sample = new MemoryStream(es.Length + 64);
         var key = false;
         Span<byte> length = stackalloc byte[4];
         for (var i = NextStart(es, 0); i < es.Length;)

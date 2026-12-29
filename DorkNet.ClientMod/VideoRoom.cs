@@ -41,7 +41,9 @@ internal static class VideoRoom
     private const float NextSeconds = 15;    // how long before the end we say what follows
     private const float EndSeconds = 1.5f;   // before the end, as the game may start over there
     private const float NextRetrySeconds = 5;
-    private const int MaxReported = 4, MaxNextTries = 3;
+    // The server gives what one of us never started to the next who asks
+    // after 15 seconds, so some tries have to come later than that.
+    private const int MaxReported = 4, MaxNextTries = 5;
 
     /// <summary>A track in the file by its place there, else a file of its own.</summary>
     public readonly record struct Track(long Id, int? Index);
@@ -74,13 +76,14 @@ internal static class VideoRoom
         public float GiveUp, NextMove; // about getting there
         public float Changed, NextAsk; // when we last set the play state
         public bool Still, Asking, NoAnswer;
+        public bool Paused;            // stays so once everyone has it
         public (int Players, int Watching, int Ready)? Room;
     }
 
     private static bool _off, _asking;
     private static float _nextScan, _nextReport, _nextLook;
     private static string _told = "";
-    private static Hold? _hold;
+    private static readonly List<Hold> Holds = new(); // one for each video player at most
     private static readonly List<Watched> Playing = new();
     private static readonly Dictionary<string, Tracks> Picked = new(); // by Video Url
 
@@ -91,12 +94,21 @@ internal static class VideoRoom
     public static void AskSoon() => _nextReport = 0;
 
     /// <summary>Right after a new video was set to play for the room.</summary>
-    public static void StartTogether(Plex.Bindings b, object gadget, string url, int frame, double from)
+    /// <param name="paused">Leave it paused once everyone has loaded it.</param>
+    public static void StartTogether(Plex.Bindings b, object gadget, string url, int frame, double from, bool paused = false)
     {
         var now = Plex.Now(b);
-        _hold = _off ? null : new Hold(gadget, url, now) { Frame = frame, From = from, GiveUp = now + OpenSeconds };
+        if (HoldOf(gadget) is { } old) Holds.Remove(old);
+        if (!_off) Holds.Add(new Hold(gadget, url, now) { Frame = frame, From = from, GiveUp = now + OpenSeconds, Paused = paused });
         AskSoon();
     }
+
+    private static Hold? HoldOf(object gadget) => Holds.FirstOrDefault(h => Game.Pointer(h.Gadget) == Game.Pointer(gadget));
+
+    /// <summary>Whether someone paused this video, rather than we for the
+    /// others.</summary>
+    public static bool PausedByHand(Plex.Bindings b, object gadget) =>
+        HoldOf(gadget) is { } h ? h.Paused : Plex.Playback(b, gadget) == 1;
 
     /// <summary>Holds what's playing until everyone has jumped to the same
     /// picture and loaded it, then plays on.</summary>
@@ -104,24 +116,24 @@ internal static class VideoRoom
     {
         Plex.Take(b, gadget, () =>
         {
-            if (_off || _hold is not null || Plex.Playback(b, gadget) != 2) return;
-            _hold = new Hold(gadget, Plex.VideoUrl(b, gadget), Plex.Now(b)) { Still = true };
+            if (_off || Waiting(gadget) || Plex.Playback(b, gadget) != 2) return;
+            Holds.Add(new Hold(gadget, Plex.VideoUrl(b, gadget), Plex.Now(b)) { Still = true });
             Plex.PutPlayback(b, gadget, 1);
         });
     }
 
     /// <summary>Whether we hold this video for the others.</summary>
-    public static bool Waiting(object gadget) => _hold is { } h && Game.Pointer(h.Gadget) == Game.Pointer(gadget);
+    public static bool Waiting(object gadget) => HoldOf(gadget) is not null;
 
     /// <summary>How many of the players who say are ready, once known.</summary>
     public static (int Ready, int Of)? WaitingFor(object gadget) =>
-        Waiting(gadget) && _hold!.Room is var (_, watching, ready) ? (ready, watching) : null;
+        HoldOf(gadget)?.Room is var (_, watching, ready) ? (ready, watching) : null;
 
     /// <summary>Plays on now, whoever isn't ready.</summary>
-    public static void StopWaiting(Plex.Bindings b)
+    public static void StopWaiting(Plex.Bindings b, object gadget)
     {
-        if (_hold is not { } h) return;
-        _hold = null;
+        if (HoldOf(gadget) is not { } h) return;
+        Holds.Remove(h);
         if (!b.IsNull(h.Gadget)) Plex.SetPlayback(b, h.Gadget, 2);
     }
 
@@ -137,7 +149,7 @@ internal static class VideoRoom
         if (b.IsNull(h.Gadget) || now - h.Changed > settled
             && (Plex.VideoUrl(b, h.Gadget) != h.Url || Plex.Playback(b, h.Gadget) != (h.Still ? 1 : 2)))
         {
-            _hold = null; // someone stopped it, played on or picked something else
+            Holds.Remove(h); // someone stopped it, played on or picked something else
             return;
         }
         if (!h.Still)
@@ -152,7 +164,7 @@ internal static class VideoRoom
             Plex.Take(b, h.Gadget, () =>
             {
                 // Taking it can last: by now someone may have picked another video.
-                if (_hold != h || Plex.VideoUrl(b, h.Gadget) != h.Url) return;
+                if (!Holds.Contains(h) || Plex.VideoUrl(b, h.Gadget) != h.Url) return;
                 Plex.PutPlayback(b, h.Gadget, 1);
                 // Back to the first picture, for anyone who was quick to start.
                 if (b.Controls.Invoke(h.Gadget, null) is { } controls) b.SetFrame.Invoke(controls, new object[] { h.Frame });
@@ -171,7 +183,9 @@ internal static class VideoRoom
             });
         }
         var here = StateOf(b, h.Gadget) is "playing" or "paused" or "failed"; // the others can go on
-        if (Enough(now - h.Since, here, h.NoAnswer ? null : h.Room, h.NoAnswer)) StopWaiting(b);
+        if (!Enough(now - h.Since, here, h.NoAnswer ? null : h.Room, h.NoAnswer)) return;
+        if (h.Paused) Holds.Remove(h);
+        else StopWaiting(b, h.Gadget);
     }
 
     /// <summary>Moves a video to the place it should begin at. The room
@@ -208,7 +222,7 @@ internal static class VideoRoom
         try
         {
             var now = Plex.Now(b);
-            if (_hold is { } hold) Wait(b, hold, now);
+            foreach (var hold in Holds.ToArray()) Wait(b, hold, now);
             if (now >= _nextScan)
             {
                 _nextScan = now + ScanSeconds;
@@ -229,6 +243,7 @@ internal static class VideoRoom
         catch (Exception ex)
         {
             _off = true;
+            Holds.Clear(); // or they'd stay still
             var cause = ex is TargetInvocationException { InnerException: not null } tie ? tie.InnerException! : ex;
             Mod.Log.Warning($"[video] sync state and shared subtitles are off after an error: {cause.GetType().Name}: {cause.Message}");
         }
@@ -279,8 +294,9 @@ internal static class VideoRoom
             w.NextTries = 0;
             return;
         }
-        // Again when nothing came of it: whoever got it may have left.
-        if (now < w.NextTry) return;
+        // Again when nothing came of it: whoever got it may have left. Not
+        // while it's paused: the game never does that by itself at the end.
+        if (now < w.NextTry || Plex.Playback(b, w.Gadget) != 2) return;
         if (w.NextTries == MaxNextTries)
         {
             w.Next = null;
@@ -291,7 +307,7 @@ internal static class VideoRoom
         Plex.Run(b, "room/next", new JsonObject { ["VideoUrl"] = w.Url, ["Now"] = false }.ToJsonString(), answer =>
         {
             if (answer?.GetProperty("Url").GetString() is not { Length: > 0 } url || _off || b.IsNull(w.Gadget)
-                || Plex.VideoUrl(b, w.Gadget) != w.Url || Plex.Playback(b, w.Gadget) == 0
+                || Plex.VideoUrl(b, w.Gadget) != w.Url || Plex.Playback(b, w.Gadget) != 2
                 || WentBack(Plex.Progress(b, w.Gadget))) return;
             Mod.Log.Msg("[video] on to the next one");
             Plex.Play(b, w.Gadget, url);

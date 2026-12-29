@@ -124,7 +124,7 @@ public sealed class PlexVideoController(
         {
             var r = range.Ranges.First();
             from = r.From ?? Math.Max(0, conversion.Length - (r.To ?? 0));
-            to = r.From is null ? conversion.Length : Math.Min(conversion.Length, (r.To ?? long.MaxValue - 1) + 1);
+            to = r.From is null ? conversion.Length : Math.Min(conversion.Length - 1, r.To ?? long.MaxValue) + 1;
             if (from >= to)
             {
                 Response.StatusCode = StatusCodes.Status416RangeNotSatisfiable;
@@ -136,6 +136,6 @@ public sealed class PlexVideoController(
         }
         Response.ContentLength = to - from;
         if (HttpMethods.IsHead(Request.Method)) return;
-        await conversion.CopyToAsync(Response.Body, from, to, ct);
+        await conversions.CopyToAsync(conversion, ratingKey, kbps, Response.Body, from, to, ct);
     }
 }

@@ -112,8 +112,11 @@ def download(url: str, out: Path) -> None:
 
 def download_pinned(url: str, sha256: str, out: Path) -> None:
     download(url, out)
+    digest = hashlib.sha256()
     with open(out, "rb") as f:
-        found = hashlib.file_digest(f, "sha256").hexdigest()
+        while chunk := f.read(1 << 20):
+            digest.update(chunk)
+    found = digest.hexdigest()
     if found != sha256:
         fail(f"{url} isn't the pinned build (sha256 {found})")
 

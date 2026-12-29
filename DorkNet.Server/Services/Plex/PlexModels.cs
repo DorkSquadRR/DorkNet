@@ -70,14 +70,14 @@ public sealed record PlexItem(
     public bool IsVideo => Type is "movie" or "episode";
 
     /// <summary>The best version that can be passed through as it is, or null
-    /// when the title has to be converted.</summary>
+    /// when the title has to be converted. A version without a stated bitrate
+    /// could be of any size.</summary>
     public PlexMedia? DirectMedia(int maxHeight, int maxBitrate) =>
-        Media.Where(m => m.Playable && m.Height <= maxHeight && m.Bitrate <= maxBitrate)
+        Media.Where(m => m.Playable && m.Height <= maxHeight && m.Bitrate > 0 && m.Bitrate <= maxBitrate)
             .OrderByDescending(m => m.Height).ThenByDescending(m => m.Bitrate).FirstOrDefault();
 
     /// <summary>The best version whatever its format, or null. A title split
-    /// over several files is one only after converting, and a version without
-    /// a stated bitrate could be of any size.</summary>
+    /// over several files is one only after converting.</summary>
     public PlexMedia? OriginalMedia(int maxBitrate) =>
         Media.Where(m => m.PartKeys.Count == 1 && m.Bitrate > 0 && m.Bitrate <= maxBitrate)
             .OrderByDescending(m => m.Height).ThenByDescending(m => m.Bitrate).FirstOrDefault();

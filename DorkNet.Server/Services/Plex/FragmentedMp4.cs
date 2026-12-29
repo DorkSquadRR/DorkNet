@@ -148,7 +148,7 @@ public static class FragmentedMp4
         var parts = new List<byte[]> { Box("mfhd", [.. U32(0), .. U32(sequence)]) };
         if (video.Count > 0)
         {
-            var run = new MemoryStream();
+            using var run = new MemoryStream();
             run.Write([1, 0x00, 0x0F, 0x01]); // offset, duration, size, flags, signed composition offset
             run.Write(U32((uint)video.Count));
             run.Write(U32((uint)dataOffset));
@@ -165,7 +165,7 @@ public static class FragmentedMp4
         }
         if (audio.Count > 0)
         {
-            var run = new MemoryStream();
+            using var run = new MemoryStream();
             run.Write([0, 0x00, 0x03, 0x01]); // offset, duration, size
             run.Write(U32((uint)audio.Count));
             run.Write(U32((uint)(dataOffset + video.Sum(s => s.Data.Length))));

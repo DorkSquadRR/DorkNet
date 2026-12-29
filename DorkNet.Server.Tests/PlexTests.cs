@@ -89,6 +89,7 @@ public sealed partial class PlexTests
     [InlineData("mp4", "h264", "eac3", "high", 1080, 8000, false)]
     [InlineData("mp4", "h264", "aac", "high", 2160, 8000, false)]
     [InlineData("mp4", "h264", "aac", "high", 1080, 40000, false)]
+    [InlineData("mp4", "h264", "aac", "high", 1080, 0, false)] // unknown
     public void Only_files_the_game_can_open_are_passed_through(
         string container, string video, string audio, string profile, int height, long bitrate, bool direct)
     {
@@ -241,11 +242,13 @@ public sealed partial class PlexTests
         var (whole, _) = await Request(plex, links, links.Create(ConvertedMovie), conversions: conversions);
         var conversion = await conversions.GetAsync(ConvertedMovie, default);
 
-        await conversion.SuspendAsync(); // idle for long
+        // Closed under a viewer who paused for long: they get the rest from
+        // another one, which counts as any other.
+        await conversion.CloseAsync();
         Assert.Contains(fake.Requests, r => r.Contains("/stop?"));
         fake.DropSessions();
         var again = new MemoryStream();
-        await conversion.CopyToAsync(again, 0, conversion.Length, default);
+        await conversions.CopyToAsync(conversion, ConvertedMovie, 0, again, 0, conversion.Length, default);
         Assert.Equal(whole, again.ToArray());
 
         // Dropped by Plex without us knowing.
@@ -287,6 +290,34 @@ public sealed partial class PlexTests
 
         var (_, busy) = await Request(plex, links, links.Create(ConvertedMovie + 1), conversions: conversions);
         Assert.Equal(503, busy.StatusCode);
+
+        // The end of a range can be any number.
+        var (piece, response) = await Request(plex, links, links.Create(ConvertedMovie), $"bytes={both[0].Length - 4}-{long.MaxValue}", conversions: conversions);
+        Assert.Equal((206, 4), (response.StatusCode, piece.Length));
+    }
+
+    [Fact]
+    public async Task A_conversion_that_fails_to_start_is_stopped()
+    {
+        using var fake = new FakePlex { Variant = "session/nobody/base/index.m3u8" };
+        var (plex, _) = fake.Services();
+        await Assert.ThrowsAsync<PlexUnavailableException>(() =>
+            PlexConversion.StartAsync(plex, ConvertedMovie, plex.ConvertBitrate, NullLogger.Instance, default));
+        Assert.Contains(fake.Requests, r => r.Contains("/stop?"));
+    }
+
+    [Fact]
+    public async Task A_server_without_paging_gets_the_same_pages()
+    {
+        using var fake = new FakePlex { Unpaged = true };
+        var (plex, _) = fake.Services();
+        async Task<(string, int)> Page(int offset, int count)
+        {
+            var page = await plex.GetSectionItemsAsync(1, offset, count, default);
+            return (string.Join(',', page.Items.Select(i => i.Id)), page.Total);
+        }
+        Assert.Equal(($"{DirectMovie},{ConvertedMovie}", 3), await Page(0, 2));
+        Assert.Equal(($"{ConvertedMovie + 1}", 3), await Page(2, 2));
     }
 
     [Fact]
@@ -594,6 +625,14 @@ public sealed partial class PlexTests
         var smaller = answer.GetProperty("Url").GetString()!;
         Assert.Equal(links.Open(original)!.Value with { Kbps = 3000 }, links.Open(smaller));
         Assert.Null(links.Open(smaller.Replace("-3000-", "-4000-")));
+
+        // Nothing follows this video, in whatever quality.
+        await Send(owner.Client, "autoplay", new { VideoUrl = original, On = false });
+        await Send(owner.Client, "quality", new { VideoUrl = original, Kbps = 3000 });
+        Assert.False((await View(smaller)).GetProperty("Autoplay").GetBoolean());
+        await Send(owner.Client, "autoplay", new { VideoUrl = original, On = true });
+        await Send(owner.Client, "quality", new { VideoUrl = original, Kbps = 3000 });
+        Assert.True((await View(smaller)).GetProperty("Autoplay").GetBoolean());
 
         // The tracks in the file are gone; the picked subtitle file stays on.
         view = await View(smaller);
@@ -1059,16 +1098,64 @@ public sealed partial class PlexTests
         using var rooms = new PlexRooms(null!, clock, NullLogger<PlexRooms>.Instance);
         var (given, other) = (new PlexPlay("a", "A"), new PlexPlay("b", "B"));
 
-        Assert.True(rooms.TakeTurn("here", "1", given));
-        Assert.False(rooms.TakeTurn("here", "1", other));
-        Assert.True(rooms.TakeTurn("there", "1", other));
+        Assert.Equal(given, rooms.TakeTurn("here", "1", given, "entry")?.Play);
+        Assert.Null(rooms.TakeTurn("here", "1", other));
+        Assert.Equal(other, rooms.TakeTurn("there", "1", other)?.Play);
         clock.Now += PlexRooms.TurnTime;
-        Assert.True(rooms.TakeTurn("here", "1", other));
-        Assert.Equal(given, rooms.Turn("here", "1")!.Play);
+        // Whoever comes later gets what was given out, not what they brought.
+        var again = rooms.TakeTurn("here", "1", other);
+        Assert.Equal((given, "entry"), (again!.Play, again.Entry));
+
+        // With nothing on, two who press at once start one thing.
+        Assert.True(rooms.TakeIdleTurn("here"));
+        Assert.False(rooms.TakeIdleTurn("here"));
+        clock.Now += PlexRooms.IdleTurnTime;
+        Assert.True(rooms.TakeIdleTurn("here"));
 
         // Nobody's change to the queue is lost.
         Parallel.For(0, 200, i => rooms.EditQueue("here", q => [.. q, new PlexQueued($"{i}", i, 0, false)]));
         Assert.Equal(200, rooms.Queue("here").Count);
+    }
+
+    [Fact]
+    public void Picks_at_the_same_time_all_count()
+    {
+        var clock = new Clock();
+        using var rooms = new PlexRooms(null!, clock, NullLogger<PlexRooms>.Instance);
+        var link = new PlexLink(DirectMovie, 0, 0);
+        var (subtitles, sound) = (new PlexTrack(1, 3), new PlexTrack(2, 1));
+        for (var i = 0; i < 200; i++)
+        {
+            rooms.Choose("here", link, _ => new PlexChoice(null, null));
+            Parallel.Invoke(() => rooms.Choose("here", link, c => c with { Subtitles = subtitles }), () => rooms.Choose("here", link, c => c with { Sound = sound }));
+            Assert.Equal((subtitles, sound), (rooms.Choice("here", link).Subtitles, rooms.Choice("here", link).Sound));
+        }
+
+        // Subtitles that arrive after someone picked others change nothing.
+        rooms.SetAdding("here", link, "nl", []);
+        var adding = rooms.TakeLook("here", link)!;
+        rooms.Choose("here", link, c => c with { Subtitles = null, Adding = null });
+        rooms.Added("here", link, adding, subtitles);
+        Assert.Null(rooms.Choice("here", link).Subtitles);
+
+        rooms.SetAdding("here", link, "nl", []);
+        rooms.Added("here", link, rooms.TakeLook("here", link)!, subtitles);
+        Assert.Equal((subtitles, sound, null), (rooms.Choice("here", link).Subtitles, rooms.Choice("here", link).Sound, rooms.Adding("here", link)));
+    }
+
+    [Fact]
+    public void A_place_is_saved_when_it_changed_or_the_end_is_reached()
+    {
+        using var rooms = new PlexRooms(null!, TimeProvider.System, NullLogger<PlexRooms>.Instance);
+        Assert.False(rooms.Moved(1, "a", 7, 10, watched: false));
+        Assert.True(rooms.Moved(1, "a", 7, 110, watched: false));
+        Assert.True(rooms.Moved(1, "a", 7, 110, watched: false)); // it wasn't stored
+        rooms.Saved(1, "a", 7, 110, watched: false);
+        Assert.False(rooms.Moved(1, "a", 7, 113, watched: false));
+        Assert.True(rooms.Moved(1, "b", 7, 113, watched: false)); // another server's title
+        Assert.True(rooms.Moved(1, "a", 7, 115, watched: true));
+        rooms.Saved(1, "a", 7, 115, watched: true);
+        Assert.False(rooms.Moved(1, "a", 7, 120, watched: true));
     }
 
     /// <summary>A room with people in it who may use the library.</summary>
@@ -1215,6 +1302,7 @@ public sealed partial class PlexTests
         public HttpMessageHandler Handler { get; }
         public bool Down { get; init; }
         public string? Variant { get; init; }
+        public bool Unpaged { get; init; }
         public int Bloat { get; set; }
         public List<string> Requests { get { lock (_requests) return [.. _requests]; } }
         public IEnumerable<string> Segments => Requests.Select(r => Regex.Match(r, @"/(\d{5})\.ts$")).Where(m => m.Success).Select(m => m.Groups[1].Value);
@@ -1255,6 +1343,7 @@ public sealed partial class PlexTests
             var path = url.AbsolutePath;
             if (path == "/library/sections")
                 return Json(new { Directory = new[] { new { key = "1", type = "movie", title = "Films" }, new { key = "9", type = "movie", title = "Home Videos" }, new { key = "5", type = "artist", title = "Music" } } });
+            if (path is "/library/sections/1/all" && Unpaged) return Json(new { librarySectionID = 1, Metadata = movies[..3] });
             if (path is "/library/sections/1/all") return Json(new { librarySectionID = 1, totalSize = 3, Metadata = movies[..3] });
             if (path == "/hubs/search") return Json(new { Hub = new[] { new { type = "movie", Metadata = movies } } });
             var tv = new[]

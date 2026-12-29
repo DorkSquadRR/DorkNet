@@ -79,11 +79,11 @@ public sealed class PlexWatching(
     private async Task TellAsync(PlexConnection on, string? error)
     {
         if (_told == (on.Number, error) || connections.Current?.Number != on.Number) return;
-        _told = (on.Number, error);
         if (error is not null) log.LogWarning("[plex] watching isn't recorded: {Error}", error);
         await using var scope = scopes.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<DorkNetDbContext>().PlexAccount
             .Where(a => a.Id == PlexAccountEntity.OnlyId && a.WatcherId != null)
             .ExecuteUpdateAsync(s => s.SetProperty(a => a.WatcherError, error));
+        _told = (on.Number, error); // or the next answer tries again
     }
 }

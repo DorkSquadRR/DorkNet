@@ -11,6 +11,8 @@ public class RequestLogRedactionTests
     [InlineData("{\"Password\": \"hunter2\"}")]
     [InlineData("{\"User\":\"12\",\"Pin\":\"hunter2\"}")]
     [InlineData("{\"refresh_token\":\"hunter2\"}")]
+    [InlineData("{\"User\":\"\\u0061\",\"P\\u0069n\":\"hunter2\"}")]
+    [InlineData("{\"N\\u0065wPassw\\u006frd\" : \"a\\\"hunter2\"}")]
     [InlineData("{\"X-Plex-Token\":\"hunter2\"}")]
     [InlineData("{\"Password\":\"a\\\"hunter2\"}")]
     [InlineData("oldPassword=hunter2&newPassword=hunter2")]
@@ -30,6 +32,7 @@ public class RequestLogRedactionTests
 
     [Theory]
     [InlineData("{\"Pinned\":\"yes\",\"Tokens\":500,\"password_confirmed_at\":\"today\"}")]
+    [InlineData("{\"N\\u0061me\":\"P\\u0069n\",\"Tags\":[\"a\\\\\",\"pin\"]}")]
     [InlineData("shipping=1&spin=2&grant_type=password&username=sam")]
     public void Everything_else_stays_readable(string body) =>
         Assert.Equal(body, RequestTracingExtensions.RedactSecrets(body));

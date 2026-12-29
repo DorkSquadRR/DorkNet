@@ -232,6 +232,24 @@ public static class RequestTracingExtensions
         "(\"(?:" + SecretKeys + ")\"\\s*:\\s*)(?:\"(?:[^\"\\\\]|\\\\.)*\"|-?\\d+)",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    // Any key with an escape in it: "P\u0069n" is "Pin" to whoever reads it.
+    private static readonly Regex JsonEscapedKeyRegex = new(
+        "\"(?<key>(?>(?:[^\"\\\\]|\\\\.)*))\"(?<gap>\\s*:\\s*)(?:\"(?>(?:[^\"\\\\]|\\\\.)*)\"|-?\\d+)",
+        RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex SecretKeyRegex = new(
+        "^(?:" + SecretKeys + ")\\z", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static string RedactEscapedKey(Match match)
+    {
+        var key = match.Groups["key"].Value;
+        if (!key.Contains('\\')) return match.Value;
+        string? name;
+        try { name = System.Text.Json.JsonSerializer.Deserialize<string>($"\"{key}\""); }
+        catch (System.Text.Json.JsonException) { return match.Value; } // no JSON, so no key either
+        return SecretKeyRegex.IsMatch(name!) ? $"\"{key}\"{match.Groups["gap"].Value}\"***\"" : match.Value;
+    }
+
     private static readonly Regex FormSecretRegex = new(
         "(?<=^|&)(?<k>" + SecretKeys + ")=[^&]*",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -245,6 +263,7 @@ public static class RequestTracingExtensions
         if (string.IsNullOrEmpty(body)) return body;
         if (body.IndexOf('"') < 0 && body.IndexOf('=') < 0) return body;
         var redacted = JsonSecretRegex.Replace(body, "$1\"***\"");
+        if (redacted.Contains('\\')) redacted = JsonEscapedKeyRegex.Replace(redacted, RedactEscapedKey);
         redacted = FormSecretRegex.Replace(redacted, "${k}=***");
         return redacted;
     }

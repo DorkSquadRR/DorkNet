@@ -20,11 +20,13 @@ public sealed class PlexHistory(DorkNetDbContext db, PlexService plex)
     internal static bool IsWatched(TimeSpan duration, double position) =>
         position >= duration.TotalSeconds * 0.95;
 
-    public async Task SaveAsync(long playerId, PlexItem item, double position, CancellationToken ct)
+    /// <param name="library">The Plex server <paramref name="item"/> is on.</param>
+    /// <returns>Whether that counts as seen.</returns>
+    public async Task<bool> SaveAsync(long playerId, string library, PlexItem item, double position, CancellationToken ct)
     {
-        var (at, now, library) = ((int)position, DateTime.UtcNow, plex.Library);
+        var (at, now) = ((int)position, DateTime.UtcNow);
         var watched = item.Duration is TimeSpan length && IsWatched(length, position);
-        if (await Update() > 0) return;
+        if (await Update() > 0) return watched;
         var row = new PlexProgressEntity
         {
             PlayerId = playerId, Library = library, Title = item.Id, Show = item.Type == "episode" ? item.ShowId : null,
@@ -38,6 +40,7 @@ public sealed class PlexHistory(DorkNetDbContext db, PlexService plex)
             db.Entry(row).State = EntityState.Detached;
             await Update();
         }
+        return watched;
 
         Task<int> Update() => db.PlexProgress.Where(p => p.PlayerId == playerId && p.Library == library && p.Title == item.Id)
             .ExecuteUpdateAsync(s => s.SetProperty(p => p.Position, at).SetProperty(p => p.Watched, watched).SetProperty(p => p.UpdatedAt, now), ct);

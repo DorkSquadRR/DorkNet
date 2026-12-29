@@ -253,8 +253,9 @@ public sealed class PlexService : IDisposable
             timeout.CancelAfter(ApiTimeout);
             using var res = await SendAsync(HttpMethod.Get, pathAndQuery, accept, range: null, timeout.Token);
             if (!res.IsSuccessStatusCode || res.Content.Headers.ContentLength > maxBytes) return null;
+            await res.Content.LoadIntoBufferAsync(maxBytes, timeout.Token); // throws when there's more
             var bytes = await res.Content.ReadAsByteArrayAsync(timeout.Token);
-            if (bytes.Length == 0 || bytes.Length > maxBytes) return null;
+            if (bytes.Length == 0) return null;
             _cache.Set(key, bytes, new MemoryCacheEntryOptions { Size = bytes.Length, AbsoluteExpirationRelativeToNow = ImageLifetime });
             return bytes;
         }
@@ -289,10 +290,11 @@ public sealed class PlexService : IDisposable
     /// playlists, so anything outside it is refused.</summary>
     internal async Task<HttpResponseMessage> TranscoderAsync(string pathAndQuery, string? sessionId, CancellationToken ct)
     {
-        var root = new Uri(Connection.BaseUri, "video/:/transcode/universal/");
+        var on = Connection; // once: another server mustn't get this one's token
+        var root = new Uri(on.BaseUri, "video/:/transcode/universal/");
         if (!Uri.TryCreate(root, pathAndQuery, out var url) || !root.IsBaseOf(url))
             throw new PlexUnavailableException("Plex pointed outside its transcoder.");
-        return await SendAsync(HttpMethod.Get, url.AbsoluteUri, "*/*", range: null, ct, sessionId);
+        return await SendAsync(HttpMethod.Get, url.AbsoluteUri, "*/*", range: null, ct, sessionId, on);
     }
 
     /// <summary>Tells Plex what its watcher is at.</summary>
@@ -325,9 +327,12 @@ public sealed class PlexService : IDisposable
             using var doc = await GetJsonAsync($"{path}{sep}X-Plex-Container-Start={offset}&X-Plex-Container-Size={count}", ct);
             var container = Container(doc);
             var items = await SharedAsync(container, "Metadata", PlexItem.Long(container, "librarySectionID"), ct);
-            var total = (int)(PlexItem.Long(container, "totalSize") ?? offset + PlexItem.Array(container, "Metadata").Count());
-            // A server that ignores the paging parameters sends everything.
-            return new PlexPage(items.Take(count).ToList(), total);
+            // A server that ignores the paging parameters sends everything,
+            // and doesn't say where in the list that is.
+            var (total, start) = (PlexItem.Long(container, "totalSize"), PlexItem.Long(container, "offset"));
+            var all = total is null && start is null;
+            return new PlexPage(items.Skip(all ? offset : 0).Take(count).ToList(),
+                (int)(total ?? (all ? 0 : offset) + PlexItem.Array(container, "Metadata").Count()));
         });
 
     /// <summary>Every list goes through here, so a title from a library that
