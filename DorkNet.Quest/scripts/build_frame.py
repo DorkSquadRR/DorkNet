@@ -150,7 +150,10 @@ def convert(frameport: Path, tools: Path, build_tools: Path, apk: Path, obb: Pat
 
     link_or_copy(apk, source / apk.name)
     pkg = build.capture(build_tools / exe("aapt2"), "dump", "packagename", apk).strip()
-    link_or_copy(obb, source / pkg / f"main.{obb.name.split('.')[1]}.{pkg}.obb")
+    code = re.search(r"versionCode='([0-9]+)'", build.capture(build_tools / exe("aapt2"), "dump", "badging", apk))
+    if not code:
+        fail("could not read versionCode from the APK")
+    link_or_copy(obb, source / pkg / f"main.{code[1]}.{pkg}.obb")
     step("reading the game")
     run(frameport, "scan", source, env=env)
     step("choosing patches")
