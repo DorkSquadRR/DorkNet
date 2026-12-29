@@ -284,6 +284,32 @@ public sealed class QuestRewardChestTests : IClassFixture<DorkNetServerFactory>
         Assert.Equal(6, (await db.PlayerInventory.SingleAsync(p => p.PlayerId == player.PlayerId && p.ItemSlug == food)).Quantity);
     }
 
+    /// <summary>Also when the player had none of it yet.</summary>
+    [Fact]
+    public async Task First_boxes_opened_at_once_all_give_their_food()
+    {
+        using var setup = ApiClient();
+        var player = await GameClientSessionFactory.CreateAsync(setup, _factory.ApexDomain);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+        const string food = "consumable-foodconsumable-rootbeer";
+        var item = await db.StoreItems.Where(s => s.Slug == food).Select(s => s.Id).SingleAsync();
+        var gifts = Enumerable.Range(0, 5)
+            .Select(_ => new GiftPackageEntity { RecipientPlayerId = player.PlayerId, SourceStoreItemId = item }).ToList();
+        db.GiftPackages.AddRange(gifts);
+        await db.SaveChangesAsync();
+        using var client = ApiClient(player);
+
+        await Task.WhenAll(gifts.Select(async gift =>
+        {
+            using var consume = await client.PostAsync($"/api/avatar/v2/gifts/consume/{gift.Id}",
+                new StringContent("{}", Encoding.UTF8, "application/json"));
+            consume.EnsureSuccessStatusCode();
+        }));
+
+        Assert.Equal(5, (await db.PlayerInventory.SingleAsync(p => p.PlayerId == player.PlayerId && p.ItemSlug == food)).Quantity);
+    }
+
     /// <summary>A box with a hair dye gives the dye, once, and no clothes.</summary>
     [Fact]
     public async Task A_hair_dye_from_a_box_is_not_clothing()

@@ -897,16 +897,30 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
 
     private async Task AddToInventoryAsync(long playerId, string slug, int count)
     {
+        await db.SaveChangesAsync();
         var row = await db.PlayerInventory
             .FirstOrDefaultAsync(p => p.PlayerId == playerId && p.ItemSlug == slug);
         if (row is null)
         {
-            db.PlayerInventory.Add(new PlayerInventoryEntity { PlayerId = playerId, ItemSlug = slug, Quantity = Math.Max(1, count) });
-            await db.SaveChangesAsync();
-            return;
+            row = new PlayerInventoryEntity { PlayerId = playerId, ItemSlug = slug, Quantity = Math.Max(1, count) };
+            db.PlayerInventory.Add(row);
+            try
+            {
+                await db.SaveChangesAsync();
+                return;
+            }
+            catch (DbUpdateException)
+            {
+                // The first two of an item at the same moment: the other one
+                // made the row. Without it this was a different error.
+                db.Entry(row).State = EntityState.Detached;
+                row = await db.PlayerInventory.FirstOrDefaultAsync(p => p.PlayerId == playerId && p.ItemSlug == slug);
+                if (row is null) throw;
+                // A dye or a skin is owned or not; only food and potions add up.
+                if (TryGetHairDyePayload(slug, out _, out _) || slug.StartsWith(EquipmentSkinPrefix)) return;
+            }
         }
         // Added in the database: another box may be opened at the same time.
-        await db.SaveChangesAsync();
         await db.PlayerInventory.Where(p => p.Id == row.Id)
             .ExecuteUpdateAsync(s => s.SetProperty(p => p.Quantity, p => p.Quantity + Math.Max(1, count)));
         await db.Entry(row).ReloadAsync();
