@@ -49,6 +49,7 @@ internal static class VideoWatchPage
     private const string Controls = "controls", Recent = "recent", Continue = "continue", History = "history", Section = "section:", Entry = "item:";
 
     private const float ScanSeconds = 1.5f, TypingSeconds = 0.4f, RetrySeconds = 5f, SuggestionSeconds = 10f, ControlSeconds = 3f;
+    private const float PictureRetrySeconds = 30f;
     private const float KeepSeconds = 300f, KeepPlacesSeconds = 20f; // the latter for what tells how far someone got
     private const float PageWidth = 1920, BarHeight = 110, SearchHeight = 150;
     private const int PageSize = 60, MaxDownloads = 6, MaxKeptPictures = 200;
@@ -73,7 +74,8 @@ internal static class VideoWatchPage
     private static float _askLibrariesAt;
     private static readonly Dictionary<string, Listing> Listings = new();
     private static bool? _anyToContinue; // null: not known yet
-    private static readonly Dictionary<string, byte[]?> Pictures = new(); // null: there is none
+    private static readonly Dictionary<string, byte[]?> Pictures = new(); // null: there is none, or it didn't come
+    private static readonly Dictionary<string, float> PictureRetry = new(); // when to ask for those again
     private static readonly Queue<string> PictureAge = new();
     private static readonly HashSet<string> Downloading = new();
     private static readonly Dictionary<string, string?> Titles = new(); // by Video Url; null: unknown
@@ -144,7 +146,7 @@ internal static class VideoWatchPage
             if (page is null && rooms.Count == 0)
             {
                 (_nextScan, _askControlAt) = (0, 0); // look again as soon as one opens
-                _everyone = null; // it may be in another room
+                NewRoom(); // the next one may be in another
                 return;
             }
             var now = Plex.Now(ui);
@@ -262,7 +264,7 @@ internal static class VideoWatchPage
     {
         if (Players.Count == 0)
         {
-            (_everyone, _askControlAt) = (null, 0); // maybe another room next
+            NewRoom(); // maybe another one next
             return;
         }
         if (_askingControl || now < _askControlAt) return;
@@ -275,6 +277,14 @@ internal static class VideoWatchPage
             if (answer is { } json && changes == _everyoneChanges)
                 _everyone = json.TryGetProperty("Everyone", out var on) ? on.GetBoolean() : null;
         });
+    }
+
+    /// <summary>Forgets who may control, and an answer still on its way: it
+    /// is about the room we were in.</summary>
+    private static void NewRoom()
+    {
+        (_everyone, _askControlAt) = (null, 0);
+        _everyoneChanges++;
     }
 
     private static void LetEveryone(WatchUi ui, bool on)
@@ -422,6 +432,7 @@ internal static class VideoWatchPage
         (_libraries, _anyToContinue) = (null, null);
         Listings.Clear();
         Pictures.Clear();
+        PictureRetry.Clear();
         PictureAge.Clear();
     }
 
@@ -527,7 +538,11 @@ internal static class VideoWatchPage
                 Download(ui, _path);
                 return false;
             }
-            if (image is null) return false;
+            if (image is null)
+            {
+                if (Plex.Now(ui) >= PictureRetry.GetValueOrDefault(_path)) Download(ui, _path);
+                return false;
+            }
             _texture = ui.Picture(_node, image);
             return true;
         }
@@ -546,7 +561,13 @@ internal static class VideoWatchPage
                 Downloading.Remove(path);
                 if (!Pictures.ContainsKey(path)) PictureAge.Enqueue(path);
                 Pictures[path] = image is { Length: > 0 } ? image : null;
-                while (PictureAge.Count > MaxKeptPictures) Pictures.Remove(PictureAge.Dequeue());
+                PictureRetry[path] = Plex.Now(ui) + PictureRetrySeconds;
+                while (PictureAge.Count > MaxKeptPictures)
+                {
+                    var old = PictureAge.Dequeue();
+                    Pictures.Remove(old);
+                    PictureRetry.Remove(old);
+                }
             });
         }
     }
@@ -787,7 +808,12 @@ internal static class VideoWatchPage
             var address = inside || _words.Length == 0 ? view : "search:" + _words;
 
             if (!browse || remote) Switch(null);
-            else if (_listing?.Address != address || !Listings.ContainsKey(address)) Switch(Open(address, now));
+            else if (_listing?.Address != address || !Listings.TryGetValue(address, out var latest)) Switch(Open(address, now));
+            else if (latest != _listing && latest.Complete && !latest.Items.SequenceEqual(_listing.Items))
+            {
+                latest.Scroll = _listing.Scroll; // the same list, asked for again
+                Switch(latest);
+            }
             if (_listing is { } l)
             {
                 l.Used = now;
@@ -1168,9 +1194,9 @@ internal static class VideoWatchPage
             _forward = Chip("+30 s", () => Do(p => Plex.Seek(ui, p, 30)));
             _stop = IconButton("Stop", () => Do(p => Plex.SetPlayback(ui, p, 0)));
 
-            _playIcon = Draw((x, y) => x > 0.26 && x < 0.84 && Math.Abs(y - 0.5) < (0.84 - x) * 0.6);
-            _pauseIcon = Draw((x, y) => y > 0.2 && y < 0.8 && (x > 0.26 && x < 0.42 || x > 0.58 && x < 0.74));
-            ui.Icon(ui.Find(_stop, "Icon - Change Icon Here"), Draw((x, y) => x > 0.24 && x < 0.76 && y > 0.24 && y < 0.76));
+            _playIcon = Draw("play", (x, y) => x > 0.26 && x < 0.84 && Math.Abs(y - 0.5) < (0.84 - x) * 0.6);
+            _pauseIcon = Draw("pause", (x, y) => y > 0.2 && y < 0.8 && (x > 0.26 && x < 0.42 || x > 0.58 && x < 0.74));
+            ui.Icon(ui.Find(_stop, "Icon - Change Icon Here"), Draw("stop", (x, y) => x > 0.24 && x < 0.76 && y > 0.24 && y < 0.76));
             ui.Icon(ui.Find(_pause, "Icon - Change Icon Here"), _playIcon);
         }
 
@@ -1181,9 +1207,12 @@ internal static class VideoWatchPage
             _next = 0;
         }
 
+        private static readonly Dictionary<string, object> Icons = new(); // drawn once: they stay for good
+
         /// <summary>A 64-pixel icon from its shape, with smooth edges.</summary>
-        private object Draw(Func<double, double, bool> inside)
+        private object Draw(string name, Func<double, double, bool> inside)
         {
+            if (Icons.TryGetValue(name, out var known) && !_ui.IsNull(known)) return known;
             const int size = 64, fine = 4;
             var coverage = new byte[size * size];
             for (var i = 0; i < coverage.Length; i++)
@@ -1193,7 +1222,7 @@ internal static class VideoWatchPage
                     if (inside((i % size + (s % fine + 0.5) / fine) / size, (i / size + (s / fine + 0.5) / fine) / size)) hits++;
                 coverage[i] = (byte)(hits * 255 / (fine * fine));
             }
-            return _ui.NewIcon(coverage, size);
+            return Icons[name] = _ui.NewIcon(coverage, size);
         }
 
         public void Update(float now)

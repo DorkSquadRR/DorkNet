@@ -60,6 +60,7 @@ internal static class MpvScreens
     private static readonly Dictionary<IntPtr, Screen> Screens = new();
     private static readonly HashSet<(IntPtr, string)> GivenUp = new();
     private static readonly List<object> Loaders = new(); // gadgets whose ended coroutine is still noted
+    private static readonly Dictionary<IntPtr, object> Ended = new(); // gadgets whose coroutine we ended, until the game's runs again
 
     /// <summary>Looks everything up; false leaves the game as it is.</summary>
     public static bool Prepare(string libraryPath)
@@ -120,6 +121,7 @@ internal static class MpvScreens
             var gadget = __instance.GetType().GetProperty("__4__this")?.GetValue(__instance);
             if (gadget is null || !Wants(gadget)) return true;
             Loaders.Add(gadget);
+            Ended[Pointer(gadget)] = gadget;
             _nextScan = 0; // take it up now
             __result = false; // finished
             return false;
@@ -189,6 +191,7 @@ internal static class MpvScreens
                 {
                     screen.Close(b);
                     Screens.Remove(key);
+                    Ended.Remove(key);
                 }
         }
         catch (Exception ex) { TurnOff("playing", ex); }
@@ -320,9 +323,12 @@ internal static class MpvScreens
             }
             else if (player.Paused)
             {
-                // Once for each picture held on.
-                if (frame != s.Held && !player.Seeking && drift > MaxPausedDrift) player.Seek(target);
-                s.Held = frame;
+                // Once for each picture held on, after the last jump has landed.
+                if (frame != s.Held && !player.Seeking)
+                {
+                    if (drift > MaxPausedDrift) player.Seek(target);
+                    s.Held = frame;
+                }
             }
             else if (changed && now >= s.NextSeek && drift > MaxDrift)
             {
@@ -375,7 +381,36 @@ internal static class MpvScreens
         (_library, _ready) = (null, false);
         var cause = ex is TargetInvocationException { InnerException: not null } tie ? tie.InnerException! : ex;
         Mod.Log.Warning($"[mpv] off after an error {doing}: {cause.GetType().Name}: {cause.Message}");
-        Quit();
+        GiveBack();
+    }
+
+    /// <summary>Hands every video to the game's own player again, also one we
+    /// kept it from but never opened ourselves.</summary>
+    private static void GiveBack()
+    {
+        if (_b is { } b)
+        {
+            foreach (var s in Screens.Values)
+                Try(() => s.Close(b)); // the picture; its loading is restarted below
+            foreach (var gadget in Ended.Values)
+                Try(() =>
+                {
+                    if (b.IsNull(gadget)) return;
+                    b.SetLoader.Invoke(gadget, new object?[] { null }); // or the game starts no other
+                    if (Playback(b, gadget) == 0) return;
+                    b.SetActive.Invoke(b.ScreenObject.Invoke(gadget, null), new object[] { false });
+                    b.StartLoading.Invoke(gadget, null);
+                });
+        }
+        Screens.Clear();
+        Loaders.Clear();
+        Ended.Clear();
+
+        static void Try(Action step)
+        {
+            try { step(); }
+            catch (Exception ex) { Mod.Log.Warning($"[mpv] couldn't hand a video back: {(ex.InnerException ?? ex).Message}"); }
+        }
     }
 
     private static IntPtr Pointer(object o) => ((Il2CppObjectBase)o).Pointer;

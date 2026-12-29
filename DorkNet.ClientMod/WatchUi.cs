@@ -15,6 +15,7 @@
 // a UnityEngine.Transform.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Numerics;
@@ -34,6 +35,8 @@ internal sealed class WatchUi : Plex.Bindings
 
     private readonly Dictionary<Type, object> _il2CppTypes = new();
     private readonly Dictionary<string, object> _shelves = new();
+    private readonly Dictionary<string, float> _loadAgain = new();
+    private const float LoadAgainSeconds = 20;
     private object? _workbench;
 
     private readonly MethodInfo _translateFrom; // the game's own addition to TextMeshPro
@@ -462,8 +465,14 @@ internal sealed class WatchUi : Plex.Bindings
         if (!_shelves.TryGetValue(guid, out var shelf) || IsNull(shelf))
         {
             _shelves[guid] = shelf = Shelf("DorkNet watch part");
-            _load.Invoke(null, new[] { _toObject.Invoke(null, new object[] { guid }), shelf, false, true });
+            _loadAgain.Remove(guid);
         }
+        if (Children(shelf).FirstOrDefault() is { } part) return part;
+        // Again now and then, should it fail. A second copy would do no harm.
+        var now = Plex.Now(this);
+        if (now < _loadAgain.GetValueOrDefault(guid)) return null;
+        _loadAgain[guid] = now + LoadAgainSeconds;
+        _load.Invoke(null, new[] { _toObject.Invoke(null, new object[] { guid }), shelf, false, true });
         return Children(shelf).FirstOrDefault();
     }
 
@@ -534,19 +543,23 @@ internal sealed class WatchUi : Plex.Bindings
         var rightToLeft = IsRightToLeft(text.FirstOrDefault(char.IsLetter));
         bool Against(char c) => rightToLeft ? char.IsLetterOrDigit(c) && !IsRightToLeft(c) : IsRightToLeft(c);
         bool Along(char c) => char.IsLetterOrDigit(c) && !Against(c);
+        // Whole signs: a letter keeps its accents and an emoji its halves.
+        var signs = new List<string>();
+        for (var all = StringInfo.GetTextElementEnumerator(text); all.MoveNext();) signs.Add(all.GetTextElement());
+        static string Mirror(string sign) => sign.Length == 1 ? Mirrored(sign[0]).ToString() : sign;
         var drawn = new StringBuilder();
-        for (var i = 0; i < text.Length;)
+        for (var i = 0; i < signs.Count;)
         {
-            if (!Against(text[i]))
+            if (!Against(signs[i][0]))
             {
-                drawn.Append(rightToLeft ? Mirrored(text[i]) : text[i]);
+                drawn.Append(rightToLeft ? Mirror(signs[i]) : signs[i]);
                 i++;
                 continue;
             }
             var end = i; // of the last such letter before one of the text's own direction
-            for (var at = i; at < text.Length && !Along(text[at]); at++)
-                if (Against(text[at])) end = at;
-            for (var at = end; at >= i; at--) drawn.Append(rightToLeft ? text[at] : Mirrored(text[at]));
+            for (var at = i; at < signs.Count && !Along(signs[at][0]); at++)
+                if (Against(signs[at][0])) end = at;
+            for (var at = end; at >= i; at--) drawn.Append(rightToLeft ? signs[at] : Mirror(signs[at]));
             i = end + 1;
         }
         return (drawn.ToString(), rightToLeft);
