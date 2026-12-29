@@ -512,6 +512,7 @@ function ProfileTab({ data, onChanged, onDeleted }: { data: PlayerDetail; onChan
     isDeveloper: data.isDeveloper,
     isCommunityTeam: data.isCommunityTeam,
     isJunior: data.isJunior,
+    canUsePlex: data.canUsePlex,
   });
 
   const save = async (label: string, fn: () => Promise<unknown>) => {
@@ -555,7 +556,7 @@ function ProfileTab({ data, onChanged, onDeleted }: { data: PlayerDetail; onChan
       <div className="card !p-4">
         <h3 className="text-sm font-semibold text-ink-50 mb-1">Profile flags</h3>
         <p className="text-xs text-ink-400 mb-3">
-          Verified = blue check on profile. Developer or Community Team unlocks the watch's overhead-badge slider — once unlocked, the player picks "Developer" or "Community Team" from their in-watch settings and the label renders above their head for everyone in the room.
+          Verified = blue check on profile. Developer or Community Team unlocks the watch's overhead-badge slider — once unlocked, the player picks "Developer" or "Community Team" from their in-watch settings and the label renders above their head for everyone in the room. Plex on video players lets them browse the server's Plex library in the watch, play it in rooms they own and suggest titles in others; admins always can.
         </p>
         <div className="flex flex-col gap-2 mb-3">
           {([
@@ -563,6 +564,7 @@ function ProfileTab({ data, onChanged, onDeleted }: { data: PlayerDetail; onChan
             ['isDeveloper', 'Developer'],
             ['isCommunityTeam', 'Community Team'],
             ['isJunior', 'Junior'],
+            ['canUsePlex', 'Plex on video players'],
           ] as const).map(([k, label]) => (
             <label key={k} className="flex items-center gap-2 text-sm text-ink-200">
               <input
@@ -576,7 +578,7 @@ function ProfileTab({ data, onChanged, onDeleted }: { data: PlayerDetail; onChan
           ))}
         </div>
         <button
-          onClick={() => save('Flags', () => api(`/players/${data.id}/flags`, { method: 'POST', body: { IsVerified: flags.isVerified, IsDeveloper: flags.isDeveloper, IsCommunityTeam: flags.isCommunityTeam, IsJunior: flags.isJunior } }))}
+          onClick={() => save('Flags', () => api(`/players/${data.id}/flags`, { method: 'POST', body: { IsVerified: flags.isVerified, IsDeveloper: flags.isDeveloper, IsCommunityTeam: flags.isCommunityTeam, IsJunior: flags.isJunior, CanUsePlex: flags.canUsePlex } }))}
           className="btn-primary text-xs"
         >Save flags</button>
       </div>

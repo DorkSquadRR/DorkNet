@@ -2808,6 +2808,85 @@ Audited 40 real client routes against DorkNet. Hard breaks: POST api/inventions/
 | GET | `unity_assets/{0}/{1}/{2}` | path: {0}=URL-encoded unity asset name/id (String), {1}=target (Byte, platform), {2}=version (Int32); rooms-service client | PPBIFMDLDCB: {"UnityAssetId":String,"Target":Byte,"Version":Int32,"Filename":String,"Hash":String} |
 | GET | `video/` | URL = {media base from PAPLNIPKAMG config} + "video/" + {filename}; plain file fetch (mp4 bytes), no query/body | raw video bytes (no JSON) |
 
+**Remote Video Player URLs.** The gadget's synchronized "Video Url" is the
+`{filename}` above. `RemoteVideoPlayer.OnVideoUrlChanged` refuses absolute
+URLs and hands `{CDN}/video/{value}` to Unity's `VideoPlayer`, which on PC
+reads it with Media Foundation: ranged GETs, no auth header. MP4 (also
+fragmented) opens; HLS playlists fail with `0xC00D36C4`. A slash in the value
+is kept, which is what DorkNet's Plex links rely on
+(`video/plex/{id}-{expiry}-{signature}.mp4`, or `{id}-{kbps}-{expiry}-{signature}`
+for a conversion the room picked, `PlexVideoController`; the PC mod's
+mpv player adds `?original=1` to get the unconverted file, and reads subtitle
+files from `{link}/subtitles/{stream id}`). What picks them is
+DorkNet's own and not part of the game's contract, called by the client mods:
+
+- the library (`PlexLibraryController`), under `api/plex/v1/`: `GET status`,
+  `libraries`, `recent`, `continue`, `history`, `libraries/{id}/items`, `search?q=`,
+  `items/{id}`, `items/{id}/children`, `items/{id}/image`, and
+  `POST items/{id}/play`, `nowplaying`. They answer 404 without a configured
+  Plex server, 403 to a player who may not use it and 503 while Plex is down.
+  `status` (`{Enabled}`: whether the caller may browse) and `nowplaying` (the
+  title behind a signed link) are open to every signed-in player.
+  - `continue` lists what the caller hasn't finished, newest first, in the
+    shape of `recent`; a show appears once, with the episode to go on with.
+  - `history` is the same for the last 60 titles the caller watched, finished
+    or not, each episode by itself.
+  - `items/{id}` has `Position`: where the caller left it, in seconds, 0 for
+    the start.
+- watching together (`PlexRoomController`), under `api/plex/v1/room/`, `POST`
+  unless noted, most with the player's `VideoUrl`. The room is the live instance the caller
+  is in, never one the client names. Keys are PascalCase.
+  - `GET control` → `{Owner,Everyone}`: whether the room is the caller's, and
+    whether its owners let everyone control the video. `POST control`
+    `{Everyone}` changes that for this instance. Owner and co-owners only.
+    Below, "who may control" is an owner, a co-owner, or anyone in the room
+    while `Everyone` is on. Play, pause and seek are Photon values and never
+    reach the server; there only the mod goes by this.
+  - `report` `{Screens:[{VideoUrl,State,Position,Drift,AnyFormat,Length}]}`,
+    every 3 seconds and when the state changes; `State` is `loading`,
+    `buffering`, `playing`, `paused` or `failed`, `Length` the whole video in
+    seconds (0: unknown). Also saves the caller's place. Answers
+    `{Screens:[{VideoUrl,Subtitles,Sound,Next}]}` with the picked tracks, each
+    `{Id,Index}` or null (`Index` null: a subtitle file), and in the last
+    minute the name of what follows, else null.
+  - `ready` `{VideoUrl}` → `{Players,Watching,Ready}`: how many are in the
+    room, report this title, and have loaded it. Any player in the room.
+  - `view` `{VideoUrl}` → `{Subtitles,Sounds,Subtitle,Sound,Adding,Qualities,Quality,Players,Next,Autoplay,Queue}`:
+    tracks (`[{Id,Title}]`, subtitles also with a `Detail` that tells those in
+    one language apart, or ""), qualities (`[{Kbps,Title}]`, 0 = the original),
+    picks, subtitles on their way (`Adding`, see `subtitles/add`), everyone's
+    state and what follows: `Next` `{Title,Queued}` or null, `Queue`
+    `[{Id,Title,By,Suggested}]`. With an empty `VideoUrl` only the queue is
+    filled in. Any player in the room; only owners get suggestions.
+  - `choose` `{VideoUrl,Kind,Track}`: `Kind` is `subtitles` or `sound`, `Track`
+    an id or null for off / the usual one. Who may control.
+  - `subtitles/search` `{VideoUrl,Language}` → `{Found:[{Id,Name,Detail}]}`:
+    what Plex finds online, best first. `Language` is two lowercase letters.
+    Who may control, 30 per hour (else 429).
+  - `subtitles/add` `{VideoUrl,Id}` → `{Track}`, always null: Plex starts to
+    download one that the room's last search found (404 after 15 minutes). It
+    becomes the room's subtitles once Plex has it, which any viewer's `report`
+    or `view` notices, unless someone picks others first. Until then `view` has
+    `Adding` `{Language,Failed}`, else null; `Failed` is true for 30 seconds
+    when Plex took more than 2 minutes. Who may control, 10 per hour.
+  - `quality` `{VideoUrl,Kbps}` → `{Url}`: the link to the same title in that
+    quality, with the same expiry; 404 for one `view` didn't offer. The mod then
+    sets it as the gadget's Video Url. Who may control.
+  - `next` `{VideoUrl,Now}` → `{Url,Title}`: the link to what follows, taken
+    from the queue or else the next episode. Every mod in the room asks at the
+    end of a video (`Now` false); one owner's gets the link, everyone else null.
+    It is given again after 15 seconds if the video hasn't changed. `Now` true
+    is a press on "Play now"; with an empty `VideoUrl` it starts the queue.
+  - `autoplay` `{VideoUrl,On}`: whether something may follow this video by
+    itself. Owner and co-owners only.
+  - `queue` `{Title}` (a library id) → `{Result}`: `added` by an owner,
+    `suggested` by anyone else, `there` (already) or `full` (50 titles, 3
+    suggestions per player). For players who may browse the library.
+  - `queue/edit` `{Entry,Change}` → `{Queue}`: `Change` is `accept`, `first` or
+    `remove`. Owner and co-owners only.
+  - `GET suggestions` → `{Count}`: how many wait for the caller's answer; 0 in
+    a room that isn't theirs.
+
 #### Not HTTP routes
 
 These literals look like paths but are cache keys, deeplinks or MIME types:

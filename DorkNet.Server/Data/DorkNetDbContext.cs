@@ -92,6 +92,8 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
     public DbSet<RoomConsumableEntity> RoomConsumables => Set<RoomConsumableEntity>();
     public DbSet<RoomConsumableOwnershipEntity> RoomConsumableOwnership => Set<RoomConsumableOwnershipEntity>();
     public DbSet<ExternalLoginEntity> ExternalLogins => Set<ExternalLoginEntity>();
+    public DbSet<PlexProgressEntity> PlexProgress => Set<PlexProgressEntity>();
+    public DbSet<PlexAccountEntity> PlexAccount => Set<PlexAccountEntity>();
     // ASP.NET Core data-protection keys (sign-in cookies), kept in the
     // database so a redeploy or a second replica doesn't sign everyone out.
     public DbSet<DataProtectionKey> DataProtectionKeys => Set<DataProtectionKey>();
@@ -103,6 +105,12 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
             e.HasIndex(x => new { x.Issuer, x.Subject }).IsUnique();
             e.HasIndex(x => x.PlayerId);
         });
+        modelBuilder.Entity<PlexProgressEntity>(e =>
+        {
+            e.HasIndex(x => new { x.PlayerId, x.Library, x.Title }).IsUnique();
+            e.HasIndex(x => new { x.PlayerId, x.UpdatedAt });
+        });
+        modelBuilder.Entity<PlexAccountEntity>().Property(x => x.Id).ValueGeneratedNever();
 
         // SQLite-specific NOCASE collation works via UseCollation; Postgres
         // doesn't have NOCASE. Provider-conditional helper applied to the

@@ -226,6 +226,101 @@ Set `"AutoCreateAccount": true` in `dorknet-clientmod.json` to keep Rec Room's
 behaviour on a server that allows sign-ups. The Quest build has the same
 option (`AutoCreateAccount` in `dorknet-quest.cfg`).
 
+### Plex on Remote Video Players
+
+When the server has a Plex server configured, players can watch its films and
+shows together on a Remote Video Player (the Maker Pen gadget). While one
+stands in the room, the room's page in the watch has a **Video** button, in VR
+and in screen mode. It opens a page in the watch's own style:
+
+- **The library**, for players an admin allows: posters, seasons and episodes,
+  and search. What you pick plays for everyone in the room, also for players
+  without the mod.
+- **What's playing**, for everyone in the room while something is on: a bar at
+  the bottom, and the **Now playing** tab. With several players in the room,
+  the bar switches between them. It works for any video.
+- **The controls** in both, for the room's owners and co-owners. They can let
+  the others in too, with **Everyone can control** in Now playing: play, pause,
+  seek, subtitles, sound and quality. It is off until an owner turns it on, and
+  lasts as long as the room stays open. Picking what plays, the queue and stop
+  stay with the owners.
+
+**Continue watching** comes first and lists what you haven't finished. A show
+goes on with its next episode. A title you left part-way offers **Resume from
+28:43** next to **Start over**. The server remembers this for each player, also
+when someone else picked the title, but not for players without the mod.
+**History** lists everything you watched, finished or not, last watched first.
+Both need library access, and nobody else sees yours.
+
+**Now playing** shows everyone what's on, who is in sync and what comes next,
+and has **Your volume**: how loud videos are for you alone. The same slider is
+in the watch's audio settings, as **Videos**. For those who control the video
+there is a seek bar, start over, ±30 seconds, play and pause, and stop for
+owners. For Plex titles they also get
+
+- **Subtitles**: the ones the title has, picked for the whole room. If the
+  right ones aren't there, the same menu looks for more online: pick a language
+  (it remembers the last one), then one of the results. Plex downloads them, and
+  they turn on for the room by themselves once they're there. They stay with
+  the title in the Plex library.
+- **Sound**: the title's sound tracks, also for the whole room. This and the
+  subtitles need mpv (below); players without it hear the usual track and see
+  no subtitles.
+- **Quality**: the original, or a smaller version that Plex converts, for slow
+  connections. It changes for the whole room and goes on at the same place.
+  Conversions carry only the usual sound track, and only subtitles that Plex
+  has as separate files.
+- **In this room**: whether each player is in sync, how far behind or ahead
+  they are, or still loading. Players without the PC mod, also those on
+  Quest, show as unknown.
+  **Sync everyone** pauses until all of them are at the same picture.
+- **Up next**: the queue. Without one, an episode is followed by the next
+  episode of the show.
+
+**The next title starts by itself**, for the whole room, when a video ends. The
+watch and, with mpv, the picture count down the last 15 seconds. It needs an
+owner with the mod in the room. **Play automatically**, in Up next, turns it
+off for the video that is on; **Play now** doesn't wait for the end.
+
+**The queue.** **Add to queue** is on every film's and episode's page. Players
+who may browse but don't own the room see **Suggest for the room** there
+instead. The owners get a number on the Video button and add or dismiss the
+suggestion in Up next. The queue lasts as long as the room stays open.
+
+**A title starts for everyone at once.** After a pick, the room waits at the
+first picture until every player with the mod has loaded the beginning, at
+least 10 seconds when someone doesn't have it, and never longer than 30.
+**Start now** skips the wait.
+
+**Stats for nerds**, also in Now playing, writes over the picture how the video
+plays: formats, bitrates, decoder, dropped frames, how much is loaded and how
+far off the room it is, with the countdown to the next title below. Only you
+see it, and only with mpv.
+
+**While a video loads**, an arc turns on the screen: when it opens, after a
+jump, when the connection can't keep up, and while the room waits, with how many
+players are ready. This needs mpv too.
+
+The mod side is on by default, and the library shows only once the server says
+the player may use it. `"WatchVideoPage": false` in `dorknet-clientmod.json`
+turns the page off. Server setup: [`docs/deploy.md`](docs/deploy.md#plex-on-remote-video-players).
+
+**On Quest** the patched client has the same page in the watch. Videos play in the game's own player there: Plex
+converts them, subtitles and other sound tracks aren't shown, and Stats for
+nerds has nothing to show. See [`DorkNet.Quest`](DorkNet.Quest/README.md).
+
+**Any format, with mpv.** The game's own player only opens what
+Windows can decode, so the server has Plex convert most titles for it. With
+[mpv](https://mpv.io) the PC mod plays the original file instead: MKV, HEVC,
+AV1, any sound format, styled subtitles. The PC packages built by
+`tools/build_pc.py` include it. If you installed the mod by hand, put
+`libmpv-2.dll` (64-bit, from the `mpv-dev-x86_64` archive of a
+[Windows build](https://github.com/shinchiro/mpv-winbuild-cmake/releases)) in
+`UserData/mpv/`. Players without it, or on Quest, see the converted video at
+the same position. Sound gets quieter with
+distance but has no direction. `"MpvPlayer": false` turns it off. Only Plex
+links go to mpv; other videos stay with the game's player.
+
 ### RRO quest team size (opt-in)
 
 RRO quests ship with a baked 4-player `GameConfigurationAsset` team cap.

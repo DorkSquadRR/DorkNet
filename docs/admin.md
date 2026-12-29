@@ -62,7 +62,7 @@ that outer check.
 | Section | Routes | Workflows |
 |---|---|---|
 | Overview | `/` | Live ops dashboard, online players, active sessions, quick kick/ban/broadcast actions |
-| Moderation | `/players` | Player directory, bans, reports, per-player ban/grant/gift/password/avatar/account actions |
+| Moderation | `/players` | Player directory, bans, reports, per-player ban/grant/gift/password/avatar/account/Plex actions |
 | Activity | `/activity` | Admin audit log, per-player request logs, QA test cases + GitHub issue linking |
 | Content | `/rooms`, `/rooms/:id`, `/import-room`, `/content` | Room list/detail, room import, instances, leaderboards, community board, loading tips, 3D Charades word lists |
 | Operations | `/broadcast`, `/settings` | Server broadcast, server toggles (signups, everyone-is-friends, profanity filter, imported-room version clamp), signup codes, weekly challenges, Play menu tags, Rec Center doors, game config values |
@@ -107,6 +107,19 @@ The admin tab exposes:
 Three built-in lists (Default / April Fools / Icebreakers) are seeded on
 first boot and bound to their slots. Seeding is idempotent — admin edits
 survive restarts.
+
+## Plex on video players (`/players`)
+
+The **Plex on video players** checkbox in a player's detail card lets them
+browse the connected Plex server in the watch, in any room with a Remote Video
+Player. In a room they own they play titles for the room; elsewhere they can
+only suggest them to its owners. It also gives them their own **Continue
+watching** and **History**. Watching what's on in a room needs no permission, and
+its owners can let everyone there control it. It is stored in `PlayerEntity.CanUsePlex`, off by default, and
+checked on every request, so taking it away works at once. Admins always have
+access. Changes are in the audit log. What is already playing keeps playing
+until its link expires. Without a configured Plex server the switch does
+nothing; see [`docs/deploy.md`](deploy.md#plex-on-remote-video-players).
 
 ## Profanity filter toggle (`/settings`)
 

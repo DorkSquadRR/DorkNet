@@ -34,7 +34,10 @@ Photon-byte-patch jobs with one native library (`libdorknet.so`) injected via a
   must match the PC clients' `PhotonCloudRegion` or the two never meet);
 - accepts the self-hosted TLS chain and image signatures;
 - neutralises the integrity callbacks that would otherwise reject a re-signed,
-  hook-loaded sideload.
+  hook-loaded sideload;
+- loads a second library, `libdorknet_mod.so`, with the PC mod's **Video** page
+  for the watch ([Plex on Remote Video Players](deploy.md#plex-on-remote-video-players)).
+  The server decides who can use it, with the same per-player switch as on PC.
 
 So the **same DNS, TLS, Photon and image-signing setup from
 [`deploy.md`](deploy.md) serves Quest** — every `*.<apex>` subdomain the PC

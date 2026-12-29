@@ -3,8 +3,8 @@
 # the controller over WebSocket, and runs the jobs labelled "dorknet-builder"
 # (the Jenkinsfile at the repo root). Jenkins itself stays on the stock image.
 #
-#   PC      Python + .NET SDK          tools/build_pc.py
-#   Quest   Python/LIEF + JDK + Android NDK, build-tools, apktool
+#   PC      Python + .NET SDK, bsdtar  tools/build_pc.py
+#   Quest   Python/LIEF + JDK + Android NDK, build-tools, apktool, .NET SDK
 #                                      DorkNet.Quest/scripts/build.py
 #   Builds  restic + rclone            stock builds restored from the restic
 #                                      archive on the FTP (archive-restore.sh)
@@ -23,7 +23,7 @@ USER root
 # Debian release) -----------------------------------------------------------
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ca-certificates curl wget unzip zip bzip2 python3 python3-venv \
+      ca-certificates curl wget unzip zip bzip2 libarchive-tools python3 python3-venv \
  && . /etc/os-release \
  && wget -q "https://packages.microsoft.com/config/debian/${VERSION_ID}/packages-microsoft-prod.deb" -O /tmp/ms.deb \
  && dpkg -i /tmp/ms.deb && rm /tmp/ms.deb \

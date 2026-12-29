@@ -77,6 +77,10 @@ public class PlayerEntity
     // fresh DB is created so there's always at least one root admin.
     public bool IsAdmin { get; set; } = false;
 
+    /// <summary>May browse the Plex library in the watch, and pick what
+    /// plays in rooms of their own. Admins always may. Watching needs no permission.</summary>
+    public bool CanUsePlex { get; set; } = false;
+
     // Last IP that authenticated against this account. Updated by the
     // request-tracing pipeline so we don't write IPs from anonymous paths.
     [MaxLength(64)]

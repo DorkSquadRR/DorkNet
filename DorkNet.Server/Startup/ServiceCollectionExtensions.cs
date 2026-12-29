@@ -6,10 +6,12 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.DataProtection.KeyManagement;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using DorkNet.Server.Compat;
 using DorkNet.Server.Data;
 using DorkNet.Server.Services;
+using DorkNet.Server.Services.Plex;
 using DorkNet.Server.Versions.Late2020;
 using Serilog;
 using Serilog.Formatting.Compact;
@@ -231,6 +233,31 @@ public static class ServiceCollectionExtensions
         // request's own abort token ends the stream.
         services.AddHttpClient(DownloadsService.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan);
         services.AddSingleton<DownloadsService>();
+        // Plex on Remote Video Players. Off until an admin signs in to Plex or
+        // DorkNet:Plex:BaseUrl and DorkNet:Plex:Token are set. No client timeout (films stream for hours;
+        // PlexService limits each wait itself), no redirects (the token must
+        // not follow one elsewhere), and the token stays out of HTTP logs.
+        services.AddHttpClient(PlexService.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .RedactLoggedHeaders([PlexService.TokenHeader]);
+        // A Home user's PIN is part of an address there: nothing is logged.
+        services.AddHttpClient(PlexTv.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+            .RemoveAllLoggers();
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<PlexConnections>();
+        services.AddHostedService(sp => sp.GetRequiredService<PlexConnections>());
+        services.AddSingleton<PlexTv>();
+        services.AddScoped<PlexAccounts>();
+        services.AddSingleton<PlexWatching>();
+        services.AddHostedService(sp => sp.GetRequiredService<PlexWatching>());
+        services.AddSingleton<PlexService>();
+        services.AddSingleton<PlexLinks>();
+        services.AddSingleton<PlexRooms>();
+        services.AddScoped<PlexHistory>();
+        services.AddScoped<PlexUpNext>();
+        services.AddSingleton<PlexConversions>();
+        services.AddHostedService(sp => sp.GetRequiredService<PlexConversions>());
         // Scoped (per-request) — these services hold DbContext references and
         // must share the request's scope to participate in the request's
         // transaction lifecycle. Pre-PR-3 they were Singleton with in-process

@@ -52,6 +52,12 @@ Third-party components
   android-bin, stream-extra) by Simon Chan, under the MIT License
   (https://github.com/yume-chan/ya-webadb).
 
+  DorkNet.ClientMod can load libmpv (https://mpv.io), copyright the mpv
+  developers. The binary isn't in this repository; tools/build_pc.py adds an
+  unmodified build by mpv-winbuild-cmake to the PC packages. That build is
+  under the GNU GPL version 3 or later. Its license text, and where to get
+  its source code, are in tools/mpv/ and next to the DLL in the packages.
+
 --------------------------------------------------------------------------
 
 Acknowledgements

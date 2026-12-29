@@ -16,6 +16,8 @@
 //     server produces -- like ClientMod's TlsPatches / the PC ImageSigning,
 //   * neutralise the integrity callbacks that would reject a re-signed,
 //     hook-loaded client -- like ClientMod's AntiTamper/ToxMod/FileHash patches,
+//   * run the PC mod's Video page on the watch, which is C# compiled to
+//     libdorknet_mod.so (see mod/),
 //   * when no Meta app id is set, steer the Oculus platform path past its
 //     entitlement/login checks to the client's own credential screen.
 //
@@ -60,6 +62,7 @@ static char g_photon_region[16]  = DN_PHOTON_REGION;
 static bool g_tls_bypass         = DN_TLS_TRUST_BYPASS;
 static bool g_accept_images      = DN_ACCEPT_UNSIGNED_IMAGES;
 static bool g_auto_create_account = DN_AUTO_CREATE_ACCOUNT;
+static bool g_watch_page         = DN_WATCH_VIDEO_PAGE;
 static bool g_log_http           = DN_LOG_HTTP;
 static bool g_debug_http         = DN_DEBUG_HTTP;
 static int  g_body_max           = DN_LOG_BODY_MAX;
@@ -232,20 +235,67 @@ static void format_body(const unsigned char *d, size_t n, char *out, size_t cap)
 
 // --------------------------------------------------------------- hooks -------
 
+// The Video page (libdorknet_mod.so). It runs on the game's main thread, from
+// the hooks here; the game's own code always runs outside of it, so none of
+// its exceptions can pass through .NET code.
+typedef void (*mod_log_t)(int level, const char *text);
+static void (*mod_start)(void *il2cpp, mod_log_t log);
+static void (*mod_frame)();
+static void (*mod_request)(void *request);
+static void (*mod_page)(void *contents, void *route);
+static void (*mod_player)(void *player);
+static void *g_il2cpp;
+static bool g_mod_running;
+
+static void mod_log(int level, const char *text) {
+    if (level) LOGE("%s", text);
+    else LOGI("%s", text);
+}
+
+// Every frame, on the main thread.
+static void (*orig_HttpUpdate)(void *self, void *method);
+static void hk_HttpUpdate(void *self, void *method) {
+    orig_HttpUpdate(self, method);
+    if (!g_mod_running) {
+        mod_start(g_il2cpp, mod_log);
+        g_mod_running = true;
+    }
+    mod_frame();
+}
+
+// A page's contents were put into the watch.
+static void (*orig_PageInitialize)(void *self, void *contents, void *parent, void *route, void *method);
+static void hk_PageInitialize(void *self, void *contents, void *parent, void *route, void *method) {
+    orig_PageInitialize(self, contents, parent, route, method);
+    if (g_mod_running) mod_page(contents, route);
+}
+
+// A Remote Video Player appeared.
+static void (*orig_VideoPlayerAwake)(void *self, void *method);
+static void hk_VideoPlayerAwake(void *self, void *method) {
+    orig_VideoPlayerAwake(self, method);
+    if (g_mod_running) mod_player(self);
+}
+
 static void *(*orig_SendRequest)(void *request);
 
+static void *send_request(void *request) {
+    if (g_mod_running && request) mod_request(request);
+    return orig_SendRequest(request);
+}
+
 static void *hk_SendRequest(void *request) {
-    if (!request) return orig_SendRequest(request);
+    if (!request) return send_request(request);
     void *uri = *(void **)((char *)request + kUriFieldOffset);
-    if (!uri) return orig_SendRequest(request);
+    if (!uri) return send_request(request);
     void *uri_class = il2cpp_object_get_class(uri);
-    if (!uri_class) return orig_SendRequest(request);
+    if (!uri_class) return send_request(request);
 
     void *m_abs = il2cpp_class_get_method_from_name(uri_class, "get_AbsoluteUri", 0);
-    if (!m_abs) return orig_SendRequest(request);
+    if (!m_abs) return send_request(request);
     void *exc = nullptr;
     void *s = il2cpp_runtime_invoke(m_abs, uri, nullptr, &exc);
-    if (!s || exc) return orig_SendRequest(request);
+    if (!s || exc) return send_request(request);
 
     char url[2048];
     str_to_utf8(s, url, sizeof(url));
@@ -269,14 +319,14 @@ static void *hk_SendRequest(void *request) {
 
     // Rewrite any "<service>.rec.net" host to "<service>.<ServerHost>".
     const char *scheme_end = strstr(url, "://");
-    if (!scheme_end) return orig_SendRequest(request);
+    if (!scheme_end) return send_request(request);
     const char *host = scheme_end + 3;
     const char *host_end = host;
     while (*host_end && *host_end != '/' && *host_end != ':' && *host_end != '?') host_end++;
     size_t host_len = (size_t)(host_end - host);
     size_t suf = strlen(kOfficialSuffix);
     if (host_len <= suf || strncasecmp(host_end - suf, kOfficialSuffix, suf) != 0)
-        return orig_SendRequest(request);
+        return send_request(request);
 
     char newurl[1024];
     size_t head = (size_t)(host - url);                 // "https://"
@@ -289,7 +339,7 @@ static void *hk_SendRequest(void *request) {
     size_t new_host_len = token ? strlen(g_server_host) - (sizeof(kServiceToken) - 1) + service_len
                                 : service_len + 1 + strlen(g_server_host);
     if (head + new_host_len + strlen(host_end) + 1 >= sizeof(newurl))
-        return orig_SendRequest(request);
+        return send_request(request);
     memcpy(newurl, url, head);
     size_t p = head;
     if (token) {
@@ -310,14 +360,14 @@ static void *hk_SendRequest(void *request) {
     void *new_str = il2cpp_string_new(newurl);
     void *new_uri = il2cpp_object_new(uri_class);
     void *ctor = il2cpp_class_get_method_from_name(uri_class, ".ctor", 1);
-    if (!new_str || !new_uri || !ctor) return orig_SendRequest(request);
+    if (!new_str || !new_uri || !ctor) return send_request(request);
     void *args[1] = {new_str};
     exc = nullptr;
     il2cpp_runtime_invoke(ctor, new_uri, args, &exc);
-    if (exc) return orig_SendRequest(request);
+    if (exc) return send_request(request);
     *(void **)((char *)request + kUriFieldOffset) = new_uri;
     LOGI("intercepted %s -> %s", url, newurl);
-    return orig_SendRequest(request);
+    return send_request(request);
 }
 
 static void (*orig_CallCallback)(void *thiz, void *method);
@@ -659,6 +709,21 @@ static bool resolve_il2cpp(void *h) {
     return true;
 }
 
+static void arm_watch_page(void *il2cpp) {
+    void *mod = dlopen("libdorknet_mod.so", RTLD_NOW);
+    if (!mod) { LOGE("no Video page: %s", dlerror()); return; }
+    *(void **)&mod_start = dlsym(mod, "dorknet_mod_start");
+    *(void **)&mod_frame = dlsym(mod, "dorknet_mod_frame");
+    *(void **)&mod_request = dlsym(mod, "dorknet_mod_request");
+    *(void **)&mod_page = dlsym(mod, "dorknet_mod_page");
+    *(void **)&mod_player = dlsym(mod, "dorknet_mod_player");
+    if (!mod_start || !mod_frame || !mod_request || !mod_page || !mod_player) { LOGE("no Video page: libdorknet_mod.so is another version"); return; }
+    g_il2cpp = il2cpp;
+    if (arm(&dn_targets.page_initialize, (void *)hk_PageInitialize, (void **)&orig_PageInitialize) &&
+        arm(&dn_targets.video_player_awake, (void *)hk_VideoPlayerAwake, (void **)&orig_VideoPlayerAwake))
+        arm(&dn_targets.http_update, (void *)hk_HttpUpdate, (void **)&orig_HttpUpdate);
+}
+
 static void arm_oculus_platform_bypass() {
     void *ovr = nullptr;
     for (int i = 0; i < 600; i++) {
@@ -719,7 +784,7 @@ static void *init_thread(void *) {
                            g_photon_realtime, g_photon_voice, g_photon_chat,
                            g_photon_server, sizeof(g_photon_server), &g_photon_port,
                            g_photon_region, sizeof(g_photon_region),
-                           &g_tls_bypass, &g_accept_images, &g_auto_create_account, &g_log_http, &g_debug_http, &g_body_max);
+                           &g_tls_bypass, &g_accept_images, &g_auto_create_account, &g_watch_page, &g_log_http, &g_debug_http, &g_body_max);
 
     LOGI("DorkNet.Quest init: build %s/%s il2cpp @ 0x%lx; host-rewrite -> *.%s",
          DN_TARGET_VERSION_NAME, DN_TARGET_VERSION_CODE, (unsigned long)g_il2cpp_base, g_server_host);
@@ -747,6 +812,8 @@ static void *init_thread(void *) {
 
     if (g_accept_images)
         arm(&dn_targets.image_signature_verify, (void *)hk_image_true, nullptr);
+
+    if (g_watch_page) arm_watch_page(h);
 
     // Integrity callbacks that would reject a re-signed, hook-loaded client.
     arm(&dn_targets.hile_warning_callback, (void *)hk_void1, nullptr);

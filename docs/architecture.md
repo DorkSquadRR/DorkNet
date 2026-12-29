@@ -148,7 +148,7 @@ obscure the mirror relationship.
 | `Accounts/` | Account creation, login, profile updates |
 | `Admin/` | Admin SPA backend, gated by `AdminOnlyAttribute` |
 | `Auth/` | Photon custom-auth (`/photon/customauth`), version-check `/api/versioncheck/v4` |
-| `Cdn/` | Image transforms, room blob serving |
+| `Cdn/` | Image transforms, room blob serving, Plex video links |
 | `Clubs/` | `clubs.{apex}/*` — clubs surface |
 | `Commerce/` | `commerce.{apex}/*` — monetization catalog |
 | `Discovery/` | `discovery.{apex}/*` — room discovery + search |

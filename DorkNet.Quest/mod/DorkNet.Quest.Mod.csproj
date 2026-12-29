@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The video page of the PC mod for the Quest client, as one native
+       library without a .NET runtime (NativeAOT). libdorknet.so loads it;
+       scripts/build.py builds it with the NDK's linker:
+
+         dotnet publish -c Release -r linux-bionic-arm64
+
+       The video code itself is the PC mod's, see DorkNet.ClientMod. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <AssemblyName>dorknet_mod</AssemblyName>
+    <RootNamespace>DorkNet.ClientMod</RootNamespace>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <StripSymbols>true</StripSymbols>
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Advisories about packages are for CI to report, not to stop a build. -->
+    <WarningsNotAsErrors>NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+  </PropertyGroup>
+
+  <!-- Android is a target the SDK builds but doesn't call supported yet. -->
+  <PropertyGroup Condition="$(RuntimeIdentifier.StartsWith('linux-bionic'))">
+    <DisableUnsupportedError>true</DisableUnsupportedError>
+    <PublishAotUsingRuntimePack>true</PublishAotUsingRuntimePack>
+  </PropertyGroup>
+
+  <!-- 128 MB, in bytes (a hexadecimal value is ignored). Without a limit .NET
+       reserves many gigabytes of addresses, which Android may not have. -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.HeapHardLimit" Value="134217728" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../../DorkNet.ClientMod/Plex.cs;../../DorkNet.ClientMod/VideoRoom.cs;../../DorkNet.ClientMod/VideoVolume.cs;../../DorkNet.ClientMod/VideoWatchPage.cs;../../DorkNet.ClientMod/WatchUi.cs"
+             Link="Shared/%(Filename)%(Extension)" />
+  </ItemGroup>
+
+</Project>
