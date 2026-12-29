@@ -315,7 +315,8 @@ public class GoToController(
         long roomId, long subRoomId,
         [FromForm(Name = "CreatePrivateInstance")] bool createPrivateInstance = false,
         [FromForm(Name = "JoinMode")] int joinMode = 0,
-        [FromForm(Name = "AdditionalPlayerIds")] List<long>? additionalPlayerIds = null)
+        [FromForm(Name = "AdditionalPlayerIds")] List<long>? additionalPlayerIds = null,
+        [FromForm(Name = "ClientJoinData")] string? clientJoinData = null)
     {
         // The client sends the wire SubRoomId it read from the room details
         // (OrderIndex + 1, see RoomSceneIds); everything below works in
@@ -365,7 +366,7 @@ public class GoToController(
         }
 
         await ApplyNewInstanceAsync(resp, subRoomId: subRoomId, createPrivateInstance, joinMode);
-        await RecordResponseAsync(resp);
+        await RecordResponseAsync(resp, clientJoinData);
         await NotifyAdditionalPlayersAsync(additionalPlayerIds, resp);
         return Ok(resp);
     }
@@ -951,10 +952,18 @@ public class GoToController(
     /// the watch trips its "presence out-of-sync" detector → "Error: -2".
     /// Caller is responsible for any sub-room or private-instance
     /// mutations BEFORE handing the response in here.</summary>
-    private async Task RecordResponseAsync(MatchmakingResponseDto response)
+    private async Task RecordResponseAsync(MatchmakingResponseDto response, string? clientJoinData = null)
     {
-        if (this.CurrentPlayerId() is not long playerId) return;
         if (response.RoomInstance is null) return;
+        // Every response passes through here, so this is where the owner's
+        // voice-encryption setting reaches the instance.
+        var instanceRoomId = response.RoomInstance.RoomId;
+        response.RoomInstance.EncryptVoiceChat = await db.Rooms
+            .Where(r => r.Id == instanceRoomId)
+            .Select(r => r.EncryptVoiceChat)
+            .FirstOrDefaultAsync();
+        if (this.CurrentPlayerId() is not long playerId) return;
+        response.RoomInstance.ClientJoinData = string.IsNullOrEmpty(clientJoinData) ? null : clientJoinData;
 
         var targetRoom = response.RoomInstance;
         var currentRoom = presence.GetRoom(playerId);
@@ -1657,6 +1666,15 @@ public class RoomInstanceDto
     // (not "encryptVoiceChat"). LitJson is case-sensitive.
     [JsonPropertyName("EncryptVoiceChat")]
     public bool EncryptVoiceChat { get; set; } = false;
+
+    /// <summary><c>ClientJoinData</c> the player's own client sent with
+    /// <c>matchmake/room/{room}/{subRoom}</c>. It belongs to the player's
+    /// presence rather than the instance (the presence reader HHJLCKPJOIA has
+    /// it next to <c>roomInstance</c>) and is kept here so it lives and dies
+    /// with the room they are in. Copies for other players drop it.</summary>
+    [JsonPropertyName("clientJoinData")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ClientJoinData { get; set; }
 
     /// <summary>
     /// Returns a copy of <paramref name="room"/> with <c>photonRoomId</c>

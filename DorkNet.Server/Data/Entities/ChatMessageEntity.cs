@@ -28,6 +28,11 @@ public class ChatMessageEntity
     [MaxLength(2000)]
     public string Body { get; set; } = string.Empty;
 
+    /// <summary><c>Type</c> of the client's <c>contents</c> envelope:
+    /// Text 0, PartyInvite 1, Photo 2. <see cref="Body"/> is the envelope's
+    /// <c>Data</c>.</summary>
+    public int Type { get; set; }
+
     public DateTime SentAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>Per-message moderation state, set by

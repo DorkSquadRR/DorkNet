@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 
 namespace DorkNet.Server.Binding;
@@ -35,6 +36,13 @@ namespace DorkNet.Server.Binding;
 /// </summary>
 public sealed class FormOrJsonModelBinder : IModelBinder
 {
+    // Enums arrive as names or numbers depending on how the call site built its body.
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        Converters = { new JsonStringEnumConverter() },
+    };
+
     public async Task BindModelAsync(ModelBindingContext bindingContext)
     {
         ArgumentNullException.ThrowIfNull(bindingContext);
@@ -62,7 +70,7 @@ public sealed class FormOrJsonModelBinder : IModelBinder
                 request.Body.Position = 0;
                 var parsed = await JsonSerializer.DeserializeAsync(
                     request.Body, type,
-                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true },
+                    JsonOptions,
                     bindingContext.HttpContext.RequestAborted);
                 request.Body.Position = 0;
                 if (parsed is not null) model = parsed;

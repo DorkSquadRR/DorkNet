@@ -123,19 +123,16 @@ public class TestCaseManagementController(DorkNetDbContext db) : ControllerBase
         return Ok(ToWireCase(tc));
     }
 
-    public sealed class StatusUpdateRequest
-    {
-        public int NewStatus { get; set; }
-    }
-
+    /// <summary>The body is the bare number: the client posts
+    /// <c>Int32.ToString()</c> (FLODOBMEJAO.txt:528).</summary>
     [HttpPost("api/testcasemanagement/v1/testcase/{id}/status")]
     [Authorize]
-    public async Task<IActionResult> UpdateStatus(string id, [FromBody] StatusUpdateRequest req)
+    public async Task<IActionResult> UpdateStatus(string id, [FromBody] int newStatus)
     {
         var tc = await db.TestCases.FirstOrDefaultAsync(c => c.Id == id);
         if (tc is null) return NotFound();
-        if (req.NewStatus is < 0 or > 3) return BadRequest("invalid status");
-        tc.Status = req.NewStatus;
+        if (newStatus is < 0 or > 3) return BadRequest("invalid status");
+        tc.Status = newStatus;
         tc.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
         return Ok(ToWireCase(tc));
@@ -239,6 +236,17 @@ public class TestCaseManagementController(DorkNetDbContext db) : ControllerBase
         Tags = ParseStringList(c.TagsJson),
         c.JiraUrl,
         c.JiraBugUrl,
+        // HJNAOMJJEGJ {CreatedAt, Comment}. Stored as "player|time|text".
+        Comments = ParseStringList(c.CommentsJson)
+            .Select(line => line.Split('|', 3))
+            .Where(parts => parts.Length == 3)
+            .Select(parts => new
+            {
+                CreatedAt = DateTime.TryParse(parts[1], null,
+                    System.Globalization.DateTimeStyles.RoundtripKind, out var at) ? at : c.UpdatedAt,
+                Comment = parts[2],
+            })
+            .ToList(),
     };
 
     private static object ToWirePass(TestPassEntity p, List<TestCaseEntity> cases,

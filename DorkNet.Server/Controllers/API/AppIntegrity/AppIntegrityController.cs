@@ -42,6 +42,6 @@ public class AppIntegrityController(DorkNetDbContext db) : ControllerBase
             CreatedAt = DateTime.UtcNow,
         });
         await db.SaveChangesAsync();
-        return Ok(new { Success = true });
+        return RecNetResults.Message();
     }
 }

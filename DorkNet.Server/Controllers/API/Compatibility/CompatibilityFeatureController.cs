@@ -15,16 +15,11 @@ public class CompatibilityFeatureController(DorkNetDbContext db) : ControllerBas
 {
     /// <summary>The 2023-03-21 client GETs this (verb register <c>rdx=0</c>
     /// at RecNet.Runtime/FPIBGPIAOBI.txt:2984, immediately before the
-    /// <c>"api/banappeal/generateCode"</c> literal on :2980) and deserialises
-    /// the response as a bare <c>String</c> — the issuing method is
-    /// <c>FGLDKEJLAKB&lt;System.String&gt; HBEPHMAKCDN()</c> (:2759) and the
-    /// continuation is <c>Func&lt;IPCJLCNIBEG&lt;String&gt;,
-    /// FGLDKEJLAKB&lt;String&gt;&gt;</c> (:3019).
-    ///
-    /// It used to be POST-only returning <c>{value: code}</c>, so the client
-    /// got a 405 and, had it reached the handler, would have thrown parsing a
-    /// JSON object into a string. Ban-appeal code generation never worked.
-    /// The body is now the bare JSON string (<c>"BA-123456"</c>).</summary>
+    /// <c>"api/banappeal/generateCode"</c> literal on :2980). The body is
+    /// <c>IPCJLCNIBEG&lt;String&gt;</c> (:3019): the code goes in
+    /// <c>{Success, Error, Value}</c>. The method's own
+    /// <c>FGLDKEJLAKB&lt;String&gt;</c> is what is left after the client
+    /// unwraps it.</summary>
     [HttpGet("api/banappeal/generateCode")]
     [HttpPost("api/banappeal/generateCode")]
     [Authorize]
@@ -39,7 +34,7 @@ public class CompatibilityFeatureController(DorkNetDbContext db) : ControllerBas
             Value = code,
         });
         await db.SaveChangesAsync();
-        return Content(JsonSerializer.Serialize(code), "application/json");
+        return RecNetResults.Value(code);
     }
 
     [HttpPost("api/CampusCard/v1/UpdateAndGetSubscription")]

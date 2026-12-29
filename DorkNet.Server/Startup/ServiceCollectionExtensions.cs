@@ -208,6 +208,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<LevelService>();
         services.AddScoped<StoreService>();
         services.AddScoped<SystemNotificationService>();
+        services.AddScoped<VoteKickService>();
         services.AddScoped<QuestRewardService>();
         services.AddScoped<SignupCodeService>();
         // Singleton — the protobuf blob is identical for every room and built
@@ -240,6 +241,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<CommunityBoardService>();
         services.AddScoped<ServerSettingsService>();
         services.AddScoped<CharadesWordListService>();
+        services.AddScoped<InventionUsageService>();
         // Singletons — these own connectionless state (Redis-backed or
         // process-local) and don't need a per-request scope.
         services.AddSingleton<NotificationService>();

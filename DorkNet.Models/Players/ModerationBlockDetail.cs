@@ -43,4 +43,17 @@ public class ModerationBlockDetail
 
     [JsonPropertyName("IsBan")]
     public bool IsBan { get; set; } = false;
+
+    // Added by the 2023 client (PIBLFGPOCIB, reader LAIJIAIHGCO).
+    [JsonPropertyName("IsVoiceModAutoban")]
+    public bool IsVoiceModAutoban { get; set; } = false;
+
+    [JsonPropertyName("IsWarning")]
+    public bool IsWarning { get; set; } = false;
+
+    [JsonPropertyName("VoteKickReason")]
+    public string VoteKickReason { get; set; } = string.Empty;
+
+    [JsonPropertyName("TimeoutStartedAt")]
+    public DateTime? TimeoutStartedAt { get; set; } = null;
 }

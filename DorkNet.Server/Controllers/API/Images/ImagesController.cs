@@ -42,6 +42,7 @@ public class ImagesController(
     IObjectStorage storage,
     ImageSignatureService signatures,
     NotificationService notifications,
+    SystemNotificationService systemNotifications,
     DomainConfig domain,
     ILogger<ImagesController> logger) : ControllerBase
 {
@@ -276,6 +277,9 @@ public class ImagesController(
 
     public sealed class ImageBulkRequest
     {
+        /// <summary>The 2023 client's field, repeated: in the query for short
+        /// lists, in a POST form for long ones.</summary>
+        public List<long>? Ids { get; set; }
         public List<long>? ImageIds { get; set; }
         public List<long>? SavedImageIds { get; set; }
     }
@@ -283,10 +287,11 @@ public class ImagesController(
     [HttpGet("api/images/v5/bulk")]
     [HttpPost("api/images/v5/bulk")]
     [Authorize]
-    public async Task<IActionResult> BulkImages([FromBody] ImageBulkRequest? body)
+    public async Task<IActionResult> BulkImages(
+        [ModelBinder(typeof(Binding.FormOrJsonModelBinder))] ImageBulkRequest? body)
     {
         var pid = this.RequireCurrentPlayerId();
-        var ids = (body?.ImageIds ?? body?.SavedImageIds ?? new List<long>())
+        var ids = (body?.Ids ?? body?.ImageIds ?? body?.SavedImageIds ?? new List<long>())
             .Concat(Request.Query.SelectMany(q => q.Value)
                 .SelectMany(v => (v ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 .Select(v => long.TryParse(v, out var id) ? id : 0))
@@ -618,10 +623,14 @@ public class ImagesController(
 
     // ── Legacy v1 ops (real persistence, was Ack-only stubs) ─────────
 
+    /// <summary>The 2023 client sends <c>{SavedImageId, Cheer}</c>, where
+    /// <c>Cheer=false</c> takes the cheer back. The other ids are 2020 names.</summary>
     public sealed class CheerImageRequest
     {
+        public long SavedImageId { get; set; }
         public long ImageId { get; set; }
         public long PhotoId { get; set; }
+        public bool Cheer { get; set; } = true;
     }
 
     /// <summary>Field names the cheer-state batch accepts. The 2023-03-21
@@ -762,13 +771,12 @@ public class ImagesController(
     /// Idempotent per (player, photo).</summary>
     [HttpPost("api/images/v1/cheer")]
     [Authorize]
-    public async Task<IActionResult> CheerV1([FromBody] CheerImageRequest? body,
-        [FromForm(Name = "ImageId")] long? imageIdForm,
-        [FromForm(Name = "PhotoId")] long? photoIdForm)
+    public async Task<IActionResult> CheerV1(
+        [ModelBinder(typeof(Binding.FormOrJsonModelBinder))] CheerImageRequest? body)
     {
         var pid = this.RequireCurrentPlayerId();
-        var photoId = body?.PhotoId ?? body?.ImageId
-            ?? photoIdForm ?? imageIdForm ?? 0;
+        if (body is null) return BadRequest(new { error = "missing photoId" });
+        var photoId = new[] { body.SavedImageId, body.PhotoId, body.ImageId }.FirstOrDefault(i => i > 0);
         if (photoId <= 0) return BadRequest(new { error = "missing photoId" });
 
         var photo = await db.Photos.FirstOrDefaultAsync(p => p.Id == photoId && p.DeletedAt == null);
@@ -776,7 +784,7 @@ public class ImagesController(
 
         var existing = await db.Cheers.FirstOrDefaultAsync(c =>
             c.FromPlayerId == pid && c.TargetPhotoId == photoId);
-        if (existing is null)
+        if (body.Cheer && existing is null)
         {
             db.Cheers.Add(new CheerEntity
             {
@@ -785,6 +793,12 @@ public class ImagesController(
                 CheeredAt = DateTime.UtcNow,
             });
             photo.CheerCount += 1;
+            await db.SaveChangesAsync();
+        }
+        else if (!body.Cheer && existing is not null)
+        {
+            db.Cheers.Remove(existing);
+            photo.CheerCount = Math.Max(0, photo.CheerCount - 1);
             await db.SaveChangesAsync();
         }
         return Ok(new { photo.Id, photo.CheerCount });
@@ -901,52 +915,27 @@ public class ImagesController(
 
     public sealed class SendLinkRequest
     {
-        public long PhotoId { get; set; }
-        public long ImageId { get; set; }
-        public List<long>? RecipientIds { get; set; }
+        public string? ImageName { get; set; }
     }
 
-    /// <summary>POST <c>api/images/v1/sendlink</c> — send a link to a
-    /// photo as a DM to one or more recipients. Was Ack-only; now
-    /// inserts one <see cref="MessageEntity"/> per recipient.</summary>
+    /// <summary>POST <c>api/images/v1/sendlink</c>, body <c>{ImageName}</c>
+    /// and no recipient (KLJOGJHBONK.txt:1999): send the caller a link to the
+    /// photo so they can open it outside the game. It arrives as an in-game
+    /// message from the system account.</summary>
     [HttpPost("api/images/v1/sendlink")]
     [Authorize]
-    public async Task<IActionResult> SendLink(
-        [FromBody] SendLinkRequest? body,
-        [FromForm(Name = "PhotoId")] long? photoIdForm,
-        [FromForm(Name = "ImageId")] long? imageIdForm,
-        [FromForm(Name = "RecipientIds")] string? recipientIdsForm)
+    public async Task<IActionResult> SendLink([FromBody] SendLinkRequest body)
     {
         var pid = this.RequireCurrentPlayerId();
-        var photoId = body?.PhotoId ?? body?.ImageId ?? photoIdForm ?? imageIdForm ?? 0;
-        if (photoId <= 0) return BadRequest(new { error = "missing photoId" });
-        var photo = await db.Photos.FirstOrDefaultAsync(p => p.Id == photoId);
+        var photo = await db.Photos.FirstOrDefaultAsync(p =>
+            p.BlobName == body.ImageName && p.DeletedAt == null
+            && (p.IsPublic || p.UploaderPlayerId == pid));
         if (photo is null) return NotFound();
 
-        var recipients = body?.RecipientIds ?? ParseIdList(recipientIdsForm) ?? new();
-        if (recipients.Count == 0) return Ok(new { Sent = 0 });
-
-        var preview = $"shared a photo (id {photoId})";
-        foreach (var rid in recipients.Distinct())
-        {
-            db.Messages.Add(new MessageEntity
-            {
-                SenderPlayerId = pid,
-                RecipientPlayerId = rid,
-                Body = $"{preview} → /img/{photo.BlobName}",
-            });
-        }
-        await db.SaveChangesAsync();
-        return Ok(new { Sent = recipients.Count });
-    }
-
-    private static List<long>? ParseIdList(string? csv)
-    {
-        if (string.IsNullOrWhiteSpace(csv)) return null;
-        return csv.Split(',', StringSplitOptions.RemoveEmptyEntries)
-            .Select(s => long.TryParse(s.Trim(), out var v) ? v : 0L)
-            .Where(v => v > 0)
-            .ToList();
+        await systemNotifications.SendAsync(pid, SystemNotificationService.MessageType.TextMessage,
+            fromPlayerId: PlayerService.SystemAccountId,
+            data: $"https://{domain.Sub("img")}/{photo.BlobName}");
+        return Ok();
     }
 
     // ── Helpers ──────────────────────────────────────────────────────

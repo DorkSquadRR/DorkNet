@@ -153,7 +153,8 @@ public class PlayerStateController(
         // Real PlayerCheer notification (persisted + pushed as a Message),
         // replacing the old blank-account SubscriptionUpdateProfile misuse.
         await systemNotifications.SendAsync(playerId,
-            SystemNotificationService.MessageType.PlayerCheer, fromPlayerId: me);
+            SystemNotificationService.MessageType.PlayerCheer, fromPlayerId: me,
+            data: type.ToString(System.Globalization.CultureInfo.InvariantCulture));
         return Ok();
     }
 

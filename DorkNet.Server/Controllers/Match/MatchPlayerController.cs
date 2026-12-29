@@ -549,6 +549,7 @@ public class MatchPlayerController(
             IsInProgress = true,
             DataBlob = dataBlob ?? string.Empty,
             EventId = 0,
+            EncryptVoiceChat = personal.EncryptVoiceChat,
         };
     }
 
@@ -641,4 +642,9 @@ public class PresenceDto
     // client's own version or it reports a version mismatch. Was a stale 2020
     // value (20201210) left over from the December branch this forked from.
     public string AppVersion { get; set; } = "20230317";
+
+    /// <summary>What the player's client sent as <c>ClientJoinData</c> when it
+    /// joined <see cref="RoomInstance"/>; null when it sent none.</summary>
+    [JsonPropertyName("clientJoinData")]
+    public string? ClientJoinData => (RoomInstance as RoomInstanceDto)?.ClientJoinData;
 }

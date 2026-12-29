@@ -96,6 +96,15 @@ public class RoleController(DorkNetDbContext db) : ControllerBase
         return Ok(isMod ?? false);
     }
 
+    /// <summary>GET <c>role/screenshare/{id}</c>, the third literal passed to
+    /// the helper above: may this account share its screen into a room. Sharing
+    /// is a staff feature in this client, so it follows the developer answer;
+    /// a 404 here failed the probe for every player.</summary>
+    [HttpGet("/role/screenshare/{accountId:long}")]
+    [HttpGet("/api/role/screenshare/{accountId:long}")]
+    [AllowAnonymous]
+    public Task<ActionResult<bool>> CanScreenShare(long accountId) => IsDeveloper(accountId);
+
     /// <summary>Future-proofing for a hypothetical
     /// <c>role/communityteam/{id}</c> probe — not referenced by the 2020
     /// build, but mirrors the developer shape so a patched watch can

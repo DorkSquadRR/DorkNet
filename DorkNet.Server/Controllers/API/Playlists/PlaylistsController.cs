@@ -37,6 +37,21 @@ public class PlaylistsController(
 
     // ── Create / delete ──────────────────────────────────────────────
 
+    /// <summary>GET <c>playlists?name=X</c>: one playlist by exact name. The
+    /// client asks two ways: bare, for the list entry
+    /// (<c>NLDBPDCNNCF.txt:3398</c>), and with <c>include</c>, for the full
+    /// details with rooms and tags (<c>:4137</c>). The details are a superset
+    /// of the entry, so both get them.</summary>
+    [HttpGet("/playlists")]
+    public async Task<IActionResult> ByName([FromQuery] string? name)
+    {
+        var lowered = (name ?? string.Empty).Trim().ToLowerInvariant();
+        if (lowered.Length == 0) return NotFound();
+        var id = await db.Playlists.Where(p => p.Name.ToLower() == lowered)
+            .OrderBy(p => p.Id).Select(p => (long?)p.Id).FirstOrDefaultAsync();
+        return id is null ? NotFound() : await BuildDetailsResponseAsync(id.Value);
+    }
+
     /// <summary>POST <c>/playlists</c> — create. The 2023-03-21 client posts a
     /// form with a single field <c>name</c> (verb 2 at
     /// <c>NLDBPDCNNCF.txt:11139-11140</c>, field literal in
@@ -262,32 +277,6 @@ public class PlaylistsController(
         return found;
     }
 
-    /// <summary>KMKPEOGJDFK union entry with the per-playlist settings this
-    /// controller persists spliced back in.
-    /// <see cref="RoomsController.BuildPlaylistUnionEntry"/> still emits
-    /// hardcoded defaults for exactly the fields the client mutates here
-    /// (<c>Accessibility</c>=1, <c>WarningMask</c>=0,
-    /// <c>SupportsLevelVoting</c>=false, <c>Supports*</c>=true), so a creator
-    /// who published or restricted a playlist got the default echoed straight
-    /// back and the watch's toggle snapped to its old position. Key names are
-    /// the client's own setter fields —
-    /// <c>NLDBPDCNNCF_NestedType_{BHAHEJIEIMF,PJFBAKCHIHI,GNCDFBNCADM,AIDDFKACPLN}.txt</c>
-    /// — matched to the PascalCase read keys at
-    /// <c>MKAMHOIHOJK.txt:516-612</c>.</summary>
-    private static IDictionary<string, object> UnionEntry(PlaylistEntity p)
-    {
-        var entry = RoomsController.BuildPlaylistUnionEntry(p);
-        entry["Accessibility"] = p.Accessibility;
-        entry["WarningMask"] = p.WarningMask;
-        entry["CustomWarning"] = p.CustomWarning;
-        entry["SupportsLevelVoting"] = p.SupportsLevelVoting;
-        entry["SupportsJuniors"] = p.SupportsJuniors;
-        entry["SupportsScreens"] = p.SupportsScreens;
-        entry["SupportsTeleportVR"] = p.SupportsTeleportVR;
-        entry["SupportsWalkVR"] = p.SupportsWalkVR;
-        return entry;
-    }
-
     private async Task<IActionResult> ApplyMutation(long playlistId, Action<PlaylistEntity> mutator)
     {
         try
@@ -371,7 +360,7 @@ public class PlaylistsController(
     public async Task<IActionResult> CreatedByMe()
     {
         var rows = await playlists.CreatedByAsync(Me);
-        return Ok(rows.Select(UnionEntry).ToList());
+        return Ok(rows.Select(RoomsController.BuildPlaylistUnionEntry).ToList());
     }
 
     [HttpGet("/playlists/cheeredby/me")]
@@ -379,7 +368,7 @@ public class PlaylistsController(
     public async Task<IActionResult> CheeredByMe()
     {
         var rows = await playlists.CheeredByAsync(Me);
-        return Ok(rows.Select(UnionEntry).ToList());
+        return Ok(rows.Select(RoomsController.BuildPlaylistUnionEntry).ToList());
     }
 
     [HttpGet("/playlists/favoritedby/me")]
@@ -387,7 +376,7 @@ public class PlaylistsController(
     public async Task<IActionResult> FavoritedByMe()
     {
         var rows = await playlists.FavoritedByAsync(Me);
-        return Ok(rows.Select(UnionEntry).ToList());
+        return Ok(rows.Select(RoomsController.BuildPlaylistUnionEntry).ToList());
     }
 
     /// <summary>GET <c>/playlists/visitedby/me</c> — bare
@@ -436,7 +425,7 @@ public class PlaylistsController(
 
         // BulkAsync preserves caller order, so the recency sort survives.
         var rows = await playlists.BulkAsync(orderedIds);
-        return Ok(rows.Select(UnionEntry).ToList());
+        return Ok(rows.Select(RoomsController.BuildPlaylistUnionEntry).ToList());
     }
 
     // ── Bulk lookup ──────────────────────────────────────────────────
@@ -502,7 +491,7 @@ public class PlaylistsController(
                 if (byName.TryGetValue(wanted, out var hit) && seen.Add(hit.Id)) results.Add(hit);
         }
 
-        return Ok(results.Select(UnionEntry).ToList());
+        return Ok(results.Select(RoomsController.BuildPlaylistUnionEntry).ToList());
     }
 
     // ── Detail-response builder (BMFAGMFKODA shape) ─────────────────
@@ -548,7 +537,7 @@ public class PlaylistsController(
                 .Select(t => (object)new { Type = 0, Tag = t })
                 .ToList();
 
-        var result = UnionEntry(p);
+        var result = RoomsController.BuildPlaylistUnionEntry(p);
         result["Rooms"] = roomsWire;
         result["Tags"] = tagsWire;
         return Ok(result);

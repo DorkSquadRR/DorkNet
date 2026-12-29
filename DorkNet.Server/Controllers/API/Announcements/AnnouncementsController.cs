@@ -36,6 +36,7 @@ public class AnnouncementsController(CommunityBoardService communityBoard) : Con
                 ImageName = "",
                 LinkType = 0,
                 LinkName = "",
+                LinkButtonLabel = string.IsNullOrWhiteSpace(ann.MoreInfoUrl) ? "" : "Learn more",
                 LinkUri = ann.MoreInfoUrl ?? string.Empty,
                 Platform = 0,
                 CreatedAt = DateTime.UtcNow,

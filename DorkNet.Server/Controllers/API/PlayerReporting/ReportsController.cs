@@ -29,11 +29,12 @@ public class ReportsController(DorkNetDbContext db, ILogger<ReportsController> l
     [AllowAnonymous]
     public IActionResult VoteToKickReasons() => Ok(new[]
     {
-        new { ReportCategory = 1, Reason = "Harassment" },
-        new { ReportCategory = 2, Reason = "Inappropriate behavior" },
+        // Ids are the client's own report categories (BDOGOIGCKMK).
+        new { ReportCategory = 2, Reason = "Harassment" },
+        new { ReportCategory = 103, Reason = "Trolling" },
         new { ReportCategory = 3, Reason = "Cheating" },
-        new { ReportCategory = 4, Reason = "Spam" },
-        new { ReportCategory = 5, Reason = "Other" },
+        new { ReportCategory = 5, Reason = "Away from keyboard" },
+        new { ReportCategory = 6, Reason = "Other" },
     });
 
     [HttpPost("api/PlayerReporting/v1/report")]
@@ -149,6 +150,7 @@ public class ReportsController(DorkNetDbContext db, ILogger<ReportsController> l
         public string? Message { get; set; }
         public int? Type { get; set; }
         public long? GameSessionId { get; set; }
+        public long? ReportedPlayer { get; set; }
     }
 
     /// <summary>POST <c>api/PlayerReporting/v1/hile</c> — anti-cheat
@@ -165,7 +167,8 @@ public class ReportsController(DorkNetDbContext db, ILogger<ReportsController> l
                 form["Detail"].FirstOrDefault() ??
                 form["Body"].FirstOrDefault(),
                 int.TryParse(form["Type"].FirstOrDefault(), out var t) ? t : (int?)null,
-                long.TryParse(form["GameSessionId"].FirstOrDefault(), out var g) ? g : (long?)null);
+                long.TryParse(form["GameSessionId"].FirstOrDefault(), out var g) ? g : (long?)null,
+                long.TryParse(form["ReportedPlayer"].FirstOrDefault(), out var r) ? r : (long?)null);
         }
 
         HileRequest? body = null;
@@ -180,7 +183,8 @@ public class ReportsController(DorkNetDbContext db, ILogger<ReportsController> l
         return await SaveHileAsync(
             body?.Message ?? body?.Detail ?? body?.Body,
             body?.Type,
-            body?.GameSessionId);
+            body?.GameSessionId,
+            body?.ReportedPlayer);
     }
 
     /// <summary>POST <c>api/PlayerReporting/v1/log</c> — bare client
@@ -199,13 +203,17 @@ public class ReportsController(DorkNetDbContext db, ILogger<ReportsController> l
         return Ok(new { success = true, error = "" });
     }
 
-    private async Task<IActionResult> SaveHileAsync(string? rawDetail, int? type, long? gameSessionId)
+    private async Task<IActionResult> SaveHileAsync(
+        string? rawDetail, int? type, long? gameSessionId, long? reportedPlayer = null)
     {
         var pid = this.CurrentPlayerId();
         if (pid is not long me) return HileResult();
         var detail = (rawDetail ?? string.Empty).Trim();
         if (type is int hileType)
             detail = detail.Length == 0 ? $"Type={hileType}" : $"Type={hileType}; {detail}";
+        // Set when the client is reporting somebody else's cheating.
+        if (reportedPlayer is > 0)
+            detail = $"ReportedPlayer={reportedPlayer}; {detail}";
         if (detail.Length > 4000) detail = detail[..4000];
         db.BugReports.Add(new BugReportEntity
         {

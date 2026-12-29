@@ -1145,6 +1145,8 @@ public class RoomService(DorkNetDbContext db)
             RoomWarningMask = source.RoomWarningMask,
             CustomRoomWarning = source.CustomRoomWarning,
             DisableMicAutoMute = source.DisableMicAutoMute,
+            DisableRoomComments = source.DisableRoomComments,
+            EncryptVoiceChat = source.EncryptVoiceChat,
             LocationReplicationId = source.LocationReplicationId,
             TagsCsv = "community",              // tagged community since user-built
             CheerCount = 0,
@@ -1190,6 +1192,14 @@ public class RoomService(DorkNetDbContext db)
     public static bool WireIsRRO(RoomEntity r)
         => r.IsAGRoom && r.CreatorPlayerId == PlayerService.SystemAccountId;
 
+    /// <summary>Persistence version of rooms baked with Rec Room Studio.</summary>
+    public const int StudioPersistenceVersion = 41;
+
+    public static bool IsDeveloperOwned(RoomEntity r) =>
+        r.IsStudioRoom || (r.TagsCsv ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Contains("developer", StringComparer.OrdinalIgnoreCase);
+
     public static object ToWireRoom(RoomEntity r) => new
     {
         RoomId = r.Id,
@@ -1228,8 +1238,18 @@ public class RoomService(DorkNetDbContext db)
         CustomWarning = r.CustomRoomWarning,
         DisableMicAutoMute = r.DisableMicAutoMute,
         // 2020.12 additional required keys in the base Room reader.
-        DisableRoomComments = false,
-        EncryptVoiceChat = false,
+        DisableRoomComments = r.DisableRoomComments,
+        EncryptVoiceChat = r.EncryptVoiceChat,
+        // The rest of the 2023 room base (JOMMALIPDGI), the same values the
+        // details builder sends.
+        r.MaxPlayerCalculationMode,
+        MaxPlayers = r.MaxCapacity,
+        PersistenceVersion = r.IsStudioRoom ? StudioPersistenceVersion : 0,
+        ToxmodEnabled = false,
+        LoadScreenLocked = false,
+        IsDeveloperOwned = IsDeveloperOwned(r),
+        r.MinLevel,
+        RankingContext = (object?)null,
         CreatedAt = (r.CreatedAt == default ? DateTime.UtcNow : r.CreatedAt)
             .ToString("yyyy-MM-ddTHH:mm:ssZ"),
         Stats = new

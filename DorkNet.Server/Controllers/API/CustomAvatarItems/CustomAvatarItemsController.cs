@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DorkNet.Server.Auth;
+using DorkNet.Server.Binding;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
@@ -17,7 +18,6 @@ namespace DorkNet.Server.Controllers.API.CustomAvatarItems;
 public class CustomAvatarItemsController(
     DorkNetDbContext db,
     LevelService level,
-    DomainConfig domain,
     IObjectStorage storage,
     ILogger<CustomAvatarItemsController> logger) : ControllerBase
 {
@@ -66,13 +66,8 @@ public class CustomAvatarItemsController(
     /// param <c>"metadata"</c> carrying JsonConvert.SerializeObject of the
     /// DCKDCBDHDKI request object, then TWO file parts, <c>"thumbnailImage"</c>
     /// and <c>"design"</c>, both with filename <c>"file.bin"</c>
-    /// (:1362-1390). DCKDCBDHDKI's field order is pinned by the arg-store
-    /// sequence at :1096-1133 — +0x10 Name, +0x18 Description, +0x20 Price,
-    /// +0x24 BaseAvatarItemId(int?), +0x30 Color ("#RRGGBB", built via
-    /// ColorUtility.ToHtmlStringRGB at :1118-1131), +0x38 the permission
-    /// enum we store as ItemType. The metadata JSON KEY names live in
-    /// attribute metadata the dump doesn't render, so every field is read
-    /// through an alias list rather than a single guessed key.</summary>
+    /// (:1362-1390). The metadata keys are those DCKDCBDHDKI's generated
+    /// formatter writes (ILJOBJDPBNJ), see <see cref="DesignRequest"/>.</summary>
     [HttpPost]
     [Authorize]
     [Consumes("multipart/form-data", "application/x-www-form-urlencoded", "application/json")]
@@ -93,13 +88,10 @@ public class CustomAvatarItemsController(
             Name = name,
             Description = description,
             Price = Math.Max(MinPublicItemPrice, req.Price ?? MinPublicItemPrice),
-            ItemType = req.ItemType ?? 0,
             BaseAvatarItemId = req.BaseAvatarItemId ?? 0,
-            Color = Trim(req.Color, 64),
-            // No boolean lives in DCKDCBDHDKI, so a freshly created item is
-            // private until the permission enum (ItemType) says otherwise.
-            IsPublic = req.IsPublic ?? false,
+            Color = Trim(req.BaseAvatarItemColor, 64),
         };
+        SetAccessibility(item, req.Accessibility ?? WireAccessibility.Private);
 
         // "thumbnailImage" → ImageName (card art), "design" → AssetName (the
         // shirt texture itself). Fall back to positional order for any client
@@ -109,8 +101,6 @@ public class CustomAvatarItemsController(
             item.ImageName = await StoreImageBlobAsync(pid, thumbnail, "custom item thumbnail");
         if (asset is not null)
             item.AssetName = await StoreImageBlobAsync(pid, asset, "custom item design");
-        if (item.ImageName.Length == 0) item.ImageName = Trim(req.ImageName, 256);
-        if (item.AssetName.Length == 0) item.AssetName = Trim(req.AssetName, 256);
 
         db.CustomAvatarItems.Add(item);
         await db.SaveChangesAsync();
@@ -128,24 +118,17 @@ public class CustomAvatarItemsController(
     {
         var item = await db.CustomAvatarItems.FirstOrDefaultAsync(i => i.PublicId == id);
         if (item is null) return NotFound();
-        if (!item.IsPublic && item.CreatorPlayerId != this.CurrentPlayerId()) return Forbid();
+        if (item.ItemType == (int)WireAccessibility.Private && !item.IsPublic
+            && item.CreatorPlayerId != this.CurrentPlayerId()) return Forbid();
         return Ok(ToWire(item));
     }
 
-    /// <summary>PUT api/customAvatarItems/v1/{id} — edit an existing item's
-    /// metadata. Only GET was registered on the id route, so the details
-    /// screen's Save button 405'd ("Unable to update custom avatar item").
-    ///
-    /// The client builds the URL with String.Format("{0}/v1/{1}") over
-    /// "api/customAvatarItems" and issues verb ordinal 3 = PUT
-    /// (RecNet.Runtime/MPBLNLMCEDL.txt:1899-1913). The body is RAW JSON —
-    /// JsonConvert.SerializeObject of MOBHOFPIIIJ handed to
-    /// BNDIAONDFFF.FJLLPHFOOJJ at :1890-1920 — NOT form-urlencoded, so this
-    /// reads the body itself rather than model-binding it. MOBHOFPIIIJ
-    /// carries exactly four properties whose accessors are shared with
-    /// NOAAFNFJPFB (MOBHOFPIIIJ.txt:3-77): Name, Description, Price(int?)
-    /// and the permission enum stored here as ItemType. Every field is
-    /// optional — absent members leave the stored value alone.</summary>
+    /// <summary>PUT api/customAvatarItems/v1/{id} — edit an item. Raw JSON
+    /// body (MPBLNLMCEDL.txt:1913) with Name, Description, Price and
+    /// Accessibility; an absent member leaves the stored value alone. The
+    /// answer is parsed as <c>{Success, Error}</c>, after which the client
+    /// refetches the item itself, so returning the item here read as a failed
+    /// save.</summary>
     [HttpPut("{id:guid}")]
     [Authorize]
     public async Task<IActionResult> Update(Guid id)
@@ -168,22 +151,16 @@ public class CustomAvatarItemsController(
             item.Description = description.Length > 1024 ? description[..1024] : description;
         }
         if (req.Price is { } price) item.Price = Math.Max(MinPublicItemPrice, price);
-        if (req.ItemType is { } itemType) item.ItemType = itemType;
-        if (req.BaseAvatarItemId is { } baseItemId) item.BaseAvatarItemId = baseItemId;
-        if (req.Color is { } color) item.Color = Trim(color, 64);
-        if (req.ImageName is { } imageName) item.ImageName = Trim(imageName, 256);
-        if (req.AssetName is { } assetName) item.AssetName = Trim(assetName, 256);
-        if (req.IsPublic is { } isPublic) item.IsPublic = isPublic;
+        if (req.Accessibility is { } accessibility) SetAccessibility(item, accessibility);
         item.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-        return Ok(ToWire(item));
+        return RecNetResults.Ok();
     }
 
     /// <summary>DELETE api/customAvatarItems/v1/{id} — verb ordinal 4 on the
     /// same String.Format("{0}/v1/{1}") URL
-    /// (RecNet.Runtime/MPBLNLMCEDL.txt:2188-2199); the client is
-    /// fire-and-forget, so the missing route made deleted shirts silently
-    /// reappear on the next list refresh.
+    /// (RecNet.Runtime/MPBLNLMCEDL.txt:2188-2199), answered with
+    /// <c>{Success, Error}</c>.
     ///
     /// <see cref="CustomAvatarItemEntity"/> has no IsDeleted column (unlike
     /// UgcPurchasableEntity), and adding one is a schema migration, so this
@@ -195,7 +172,7 @@ public class CustomAvatarItemsController(
     {
         var pid = this.RequireCurrentPlayerId();
         var item = await db.CustomAvatarItems.FirstOrDefaultAsync(i => i.PublicId == id);
-        if (item is null) return Ok();
+        if (item is null) return RecNetResults.Ok();
         if (item.CreatorPlayerId != pid) return Forbid();
 
         var ownership = await db.CustomAvatarItemOwnership
@@ -207,7 +184,7 @@ public class CustomAvatarItemsController(
         logger.LogInformation(
             "[customAvatarItems] deleted {PublicId} by {Pid} ({Owners} ownership rows removed)",
             id, pid, ownership.Count);
-        return Ok();
+        return RecNetResults.Ok();
     }
 
     /// <summary>GET/POST api/customAvatarItems/v1/bulk — resolve the custom
@@ -220,7 +197,11 @@ public class CustomAvatarItemsController(
     /// empty array, remote players' shirts never rendered, and the client
     /// re-queried the same ids forever — the same failure the ugcPurchasables
     /// bulk endpoint hit. The binding is gone; <see cref="ReadIdsAsync"/>
-    /// now reads the key from the JSON body, the form and the query.</summary>
+    /// now reads the key from the JSON body, the form and the query.
+    ///
+    /// Not filtered by accessibility: a private shirt its creator is wearing
+    /// still has to render for everyone in the room, and the guid only
+    /// reaches a client through an outfit or a listing.</summary>
     [HttpGet("bulk")]
     [HttpPost("bulk")]
     [AllowAnonymous]
@@ -229,7 +210,7 @@ public class CustomAvatarItemsController(
         var ids = await ReadIdsAsync();
         if (ids.Count == 0) return Ok(Array.Empty<object>());
         var rows = await db.CustomAvatarItems
-            .Where(i => ids.Contains(i.PublicId) && (i.IsPublic || i.CreatorPlayerId == this.CurrentPlayerId()))
+            .Where(i => ids.Contains(i.PublicId))
             .ToListAsync();
         return Ok(rows.Select(ToWire));
     }
@@ -415,16 +396,8 @@ public class CustomAvatarItemsController(
     /// so the designer logged "Unable to get custom avatar design info" every
     /// time it opened.
     ///
-    /// The response DTO NCMMAGDIBND is {Int32 @0x10, Int32? @0x14, String
-    /// @0x20, String @0x28} (NCMMAGDIBND.txt:3-145). The obfuscator's name
-    /// map is per-property-name rather than per-member, so those four
-    /// accessors identify the properties: IDELLAGIFAE/MOKDHHGDMJB is the same
-    /// pair used for BaseAvatarItemId on GIOBJIGEMNG and DCKDCBDHDKI,
-    /// GJEFKPNEFGI is the Color set from ColorUtility.ToHtmlStringRGB, and
-    /// DPJMMBLGKGF / BADCCGPNLMN are the leading int and the first string of
-    /// NOAAFNFJPFB — the creator id and the image name. Hence
-    /// {CreatorPlayerId, BaseAvatarItemId, ImageName, Color}. The extra keys
-    /// are inert aliases.
+    /// The response keys are the four NCMMAGDIBND's reader registers
+    /// (INLPIKBODME).
     ///
     /// Returns an empty design rather than 404 when nothing is saved so the
     /// designer opens clean instead of showing the error toast.</summary>
@@ -436,14 +409,10 @@ public class CustomAvatarItemsController(
         var design = await LoadDesignAsync(pid) ?? new StoredDesign();
         return Ok(new
         {
-            CreatorPlayerId = (int)pid,
-            CreatorId = (int)pid,
+            CreatorAccountId = (int)pid,
             design.BaseAvatarItemId,
-            design.ImageName,
-            ImageUrl = string.IsNullOrWhiteSpace(design.ImageName)
-                ? string.Empty
-                : $"https://{domain.Sub("cdn")}/{design.ImageName}",
-            design.Color,
+            DesignFilename = design.ImageName,
+            BaseAvatarItemColor = design.Color,
         });
     }
 
@@ -473,7 +442,7 @@ public class CustomAvatarItemsController(
         var design = new StoredDesign
         {
             BaseAvatarItemId = req.BaseAvatarItemId ?? existing?.BaseAvatarItemId,
-            Color = Trim(req.Color, 64) is { Length: > 0 } color ? color : existing?.Color ?? string.Empty,
+            Color = Trim(req.BaseAvatarItemColor, 64) is { Length: > 0 } color ? color : existing?.Color ?? string.Empty,
             ImageName = existing?.ImageName ?? string.Empty,
         };
 
@@ -513,66 +482,27 @@ public class CustomAvatarItemsController(
         return Ok();
     }
 
-    [HttpPost("design")]
-    [Authorize]
-    [Consumes("application/json", "application/x-www-form-urlencoded", "multipart/form-data")]
-    public async Task<IActionResult> Design()
-    {
-        var pid = this.RequireCurrentPlayerId();
-        var req = await ReadDesignRequestAsync();
-        var name = (req.Name ?? string.Empty).Trim();
-        if (name.Length < 3) return BadRequest(new { error = "name_too_short" });
-        if (name.Length > 128) name = name[..128];
-
-        var description = (req.Description ?? string.Empty).Trim();
-        if (description.Length > 1024) description = description[..1024];
-
-        CustomAvatarItemEntity item;
-        if (req.Id is Guid id)
-        {
-            item = await db.CustomAvatarItems.FirstOrDefaultAsync(i => i.PublicId == id)
-                   ?? new CustomAvatarItemEntity { PublicId = id, CreatorPlayerId = pid };
-            if (item.Id != 0 && item.CreatorPlayerId != pid) return Forbid();
-            if (item.Id == 0) db.CustomAvatarItems.Add(item);
-        }
-        else
-        {
-            item = new CustomAvatarItemEntity { CreatorPlayerId = pid };
-            db.CustomAvatarItems.Add(item);
-        }
-
-        item.Name = name;
-        item.Description = description;
-        item.Price = Math.Max(MinPublicItemPrice, req.Price ?? item.Price);
-        item.ItemType = req.ItemType ?? item.ItemType;
-        item.BaseAvatarItemId = req.BaseAvatarItemId ?? item.BaseAvatarItemId;
-        item.Color = Trim(req.Color, 64);
-        item.ImageName = Trim(req.ImageName, 256);
-        item.AssetName = Trim(req.AssetName, 256);
-        item.IsPublic = req.IsPublic ?? item.IsPublic;
-        item.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
-
-        await EnsureOwnershipAsync(pid, item.Id);
-        return Ok(ToWire(item));
-    }
-
     /// <summary>The 2023-03-21 client buys custom items through the
     /// <c>econ/</c> host prefix — <c>econ/customAvatarItems/v1/{id}/purchase</c>
     /// — which was never registered, so every custom-shirt purchase 404'd. The
     /// rooted route below is an alias onto the same handler. <c>requestedPrice</c>
     /// arrives as a query param and is validated against the item's real price
-    /// so a tampered client can't buy at its own number.</summary>
+    /// so a tampered client can't buy at its own number.
+    ///
+    /// The success body is JEFHGGIDKEG {Balance, CurrencyType, BalanceType,
+    /// Data}. It has nowhere to say "refused", so a refusal has to be a
+    /// non-2xx: with a 200 the client showed the shirt as bought.</summary>
     [HttpPost("/econ/customAvatarItems/v1/{id:guid}/purchase")]
     [HttpPost("{id:guid}/purchase")]
     [Authorize]
     public async Task<IActionResult> Purchase(Guid id)
     {
         var pid = this.RequireCurrentPlayerId();
-        var item = await db.CustomAvatarItems.FirstOrDefaultAsync(i => i.PublicId == id && i.IsPublic);
+        var item = await db.CustomAvatarItems.FirstOrDefaultAsync(i => i.PublicId == id
+            && (i.IsPublic || i.ItemType == (int)WireAccessibility.Unlisted));
         if (item is null) return NotFound();
         if (await db.CustomAvatarItemOwnership.AnyAsync(o => o.PlayerId == pid && o.CustomAvatarItemId == item.Id))
-            return Ok(new { Success = true, AlreadyOwned = true, Item = ToWire(item) });
+            return Ok(BalanceWire(await level.GetBalanceAsync(pid, TokenCurrency)));
 
         // requestedPrice is baked into the URL the client formats —
         // "{0}/v1/{1}/purchase/?requestedPrice={2}"
@@ -582,19 +512,29 @@ public class CustomAvatarItemsController(
         // charging more than the confirmation dialog said.
         var requestedPrice = int.TryParse(Request.Query["requestedPrice"].FirstOrDefault(), out var rp) ? rp : (int?)null;
         if (requestedPrice is { } shown && shown < item.Price)
-            return Ok(new { Success = false, Error = "price_changed", Price = item.Price, Item = ToWire(item) });
+            return Conflict(new { Error = "price_changed" });
 
-        var balance = await level.GetBalanceAsync(pid, 2);
+        var balance = await level.GetBalanceAsync(pid, TokenCurrency);
         if (balance < item.Price)
-            return Ok(new { Success = false, Error = "insufficient_funds", Balance = balance });
+            return Conflict(new { Error = "insufficient_funds" });
 
-        var newBalance = await level.GrantCurrencyAsync(pid, 2, -item.Price, $"customAvatarItem:{item.PublicId}");
+        var newBalance = await level.GrantCurrencyAsync(pid, TokenCurrency, -item.Price, $"customAvatarItem:{item.PublicId}");
         await EnsureOwnershipAsync(pid, item.Id);
         item.PurchaseCount += 1;
         item.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-        return Ok(new { Success = true, Balance = newBalance, Item = ToWire(item) });
+        return Ok(BalanceWire(newBalance));
     }
+
+    private const int TokenCurrency = 2;
+
+    private static object BalanceWire(long balance) => new
+    {
+        Balance = balance,
+        CurrencyType = TokenCurrency,
+        BalanceType = 0,
+        Data = string.Empty,
+    };
 
     /// <summary>POST api/customAvatarItems/v1/{id}/report — file a moderation
     /// report against another player's custom shirt. No report route was
@@ -610,21 +550,10 @@ public class CustomAvatarItemsController(
     /// :4282), NOT form-urlencoded — so the body is read here instead of
     /// model-bound, exactly like PUT {id} above.
     ///
-    /// The issuing method IALGIAGBJMA (:4079) returns LDGADANDBIO — status
-    /// only. Its continuation chain (0x181F2F300 → 0x1836E6740 →
-    /// BFDGEKKNAPB.PEFKBAEAOPD, :4285-4294) is byte-for-byte the one the
-    /// DELETE {id} path uses (:2206-2215), and that path is satisfied by a
-    /// bare 200, so an empty 200 is the whole response contract here too.
-    ///
-    /// JEHCPEEKMML has exactly three members, pinned by field offset from the
-    /// accessor bodies (JEHCPEEKMML.txt:6/86/108) and by the arg-store
-    /// sequence that fills it (:4239-4247): +0x10 the reason enum, +0x18 the
-    /// free-text detail, +0x20 a Nullable&lt;Int32&gt;. Their JSON KEY names
-    /// live in attribute metadata Cpp2IL doesn't render — obfuscated in the
-    /// 2023.06 dump too (EFPKFBKGLCD, dump.cs:1256458-1256469) — so each is
-    /// matched against an alias list, with a positional fallback in
-    /// declaration order for anything unrecognised (Newtonsoft writes members
-    /// in declaration order and the DTO has exactly these three).
+    /// The issuing method IALGIAGBJMA (:4079) parses the answer through
+    /// BFDGEKKNAPB.PEFKBAEAOPD (:4294), so it must be <c>{Success, Error}</c>.
+    /// The body keys are ReportCategory, Details and ReportedPlayerId
+    /// (JEHCPEEKMML's formatter OBACBEGPKAK).
     ///
     /// The reason enum IS readable: LGEPGEHKNAG.KFCMACCLDEJ in the 2023.06
     /// dump (dump.cs:1250039-1250044) — CoC_Discriminatory=0, CoC_Sexual=1,
@@ -651,19 +580,16 @@ public class CustomAvatarItemsController(
         // impossible UI state; reject rather than pollute the queue.
         if (item.CreatorPlayerId == pid) return BadRequest(new { error = "cannot_report_own_item" });
 
-        var req = await ReadReportRequestAsync();
+        var req = ParseJson<ReportRequest>(await ReadBodyAsync());
         // The dialog refuses to submit without a category ("Cannot report
         // custom clothing without a report category." —
         // Assembly-CSharp/RRUI/Data/CustomAvatarItemReportModel.txt:1941), so
         // a missing reason means a non-stock caller; bucket it as Other=4.
-        var reason = req.Reason ?? 4;
+        var reason = req.ReportCategory ?? 4;
 
+        // The reported account is always the item's creator, which the row
+        // already targets, so ReportedPlayerId adds nothing to keep.
         var context = new List<string> { $"reason={ReportReasonName(reason)}({reason})" };
-        // The only in-game caller passes null for the Nullable<Int32>
-        // (CustomAvatarItemReportModel.txt:2008/2011 push rbx=0 for both it and
-        // the trailing bool), so its meaning is unproven — keep whatever a
-        // client does send rather than silently dropping evidence.
-        if (req.Context is { } ctx) context.Add($"ctx={ctx}");
 
         var details = (req.Details ?? string.Empty).Trim();
         var message = $"{ReportMarker(id)}{string.Join(' ', context)}] {details}".Trim();
@@ -679,7 +605,7 @@ public class CustomAvatarItemsController(
         {
             logger.LogInformation(
                 "[customAvatarItems] duplicate report of {PublicId} by {Pid} ignored", id, pid);
-            return Ok();
+            return RecNetResults.Ok();
         }
 
         db.Reports.Add(new ReportEntity
@@ -693,7 +619,7 @@ public class CustomAvatarItemsController(
         logger.LogInformation(
             "[customAvatarItems] reported {PublicId} (creator {Creator}) by {Pid} reason={Reason}",
             id, item.CreatorPlayerId, pid, ReportReasonName(reason));
-        return Ok();
+        return RecNetResults.Ok();
     }
 
     /// <summary>Prefix every stored custom-item report with the item guid so
@@ -711,120 +637,6 @@ public class CustomAvatarItemsController(
 
     private static string ReportReasonName(int reason) =>
         reason >= 0 && reason < ReportReasonNames.Length ? ReportReasonNames[reason] : "Unknown";
-
-    /// <summary>Read the report body. The stock client sends raw JSON, but
-    /// form encodings are accepted too so an admin/tooling caller can post the
-    /// same three fields flat.</summary>
-    private async Task<ReportRequest> ReadReportRequestAsync()
-    {
-        if (Request.HasFormContentType)
-        {
-            var form = await Request.ReadFormAsync();
-            string? Field(params string[] keys)
-            {
-                foreach (var key in keys)
-                    if (form[key].FirstOrDefault() is { } v) return v;
-                return null;
-            }
-
-            return new ReportRequest
-            {
-                Reason = ParseReportReason(Field("reason", "Reason", "reportReason", "ReportReason",
-                    "category", "Category", "reportCategory", "ReportCategory", "type", "Type")),
-                Details = Field("details", "Details", "description", "Description",
-                    "message", "Message", "comment", "Comment"),
-                Context = int.TryParse(
-                    Field("contextId", "ContextId", "instanceId", "InstanceId",
-                        "roomInstanceId", "RoomInstanceId", "roomId", "RoomId",
-                        "accountId", "AccountId", "playerId", "PlayerId"),
-                    out var ctx)
-                    ? ctx
-                    : null,
-            };
-        }
-
-        using var reader = new StreamReader(Request.Body);
-        return ParseReportJson(await reader.ReadToEndAsync());
-    }
-
-    /// <summary>Lenient JSON → <see cref="ReportRequest"/>. Alias-matched
-    /// first; anything left over is assigned positionally in JEHCPEEKMML's
-    /// declaration order (reason, detail, nullable int) so an unguessed key
-    /// spelling still lands in the right slot.</summary>
-    private static ReportRequest ParseReportJson(string json)
-    {
-        var req = new ReportRequest();
-        if (string.IsNullOrWhiteSpace(json)) return req;
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return req;
-
-            var unmatched = new List<JsonElement>();
-            foreach (var prop in doc.RootElement.EnumerateObject())
-            {
-                switch (prop.Name.ToLowerInvariant())
-                {
-                    case "reason" or "reportreason" or "category" or "reportcategory" or "type" or "reporttype":
-                        req.Reason ??= ParseReportReason(prop.Value);
-                        break;
-                    case "details" or "detail" or "description" or "reportdescription"
-                        or "message" or "comment" or "text":
-                        req.Details ??= AsString(prop.Value);
-                        break;
-                    case "contextid" or "instanceid" or "roominstanceid" or "roomid"
-                        or "accountid" or "playerid" or "reportedplayerid":
-                        req.Context ??= AsInt(prop.Value);
-                        break;
-                    default:
-                        unmatched.Add(prop.Value);
-                        break;
-                }
-            }
-
-            foreach (var value in unmatched)
-            {
-                if (req.Reason is null && ParseReportReason(value) is { } reason)
-                {
-                    req.Reason = reason;
-                    continue;
-                }
-
-                if (req.Details is null && value.ValueKind == JsonValueKind.String)
-                {
-                    req.Details = value.GetString();
-                    continue;
-                }
-
-                req.Context ??= AsInt(value);
-            }
-        }
-        catch (JsonException)
-        {
-        }
-
-        return req;
-    }
-
-    /// <summary>Accept the reason as an ordinal or as one of the enum's own
-    /// names — Newtonsoft writes an int by default, but a StringEnumConverter
-    /// on the DTO (an attribute the dump doesn't render) would write the name.</summary>
-    private static int? ParseReportReason(JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.Number => value.TryGetInt32(out var n) ? n : null,
-        JsonValueKind.String => ParseReportReason(value.GetString()),
-        _ => null,
-    };
-
-    private static int? ParseReportReason(string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return null;
-        if (int.TryParse(value, out var ordinal)) return ordinal;
-        var index = Array.FindIndex(
-            ReportReasonNames,
-            n => string.Equals(n, value, StringComparison.OrdinalIgnoreCase));
-        return index >= 0 ? index : null;
-    }
 
     private async Task EnsureOwnershipAsync(long playerId, long itemId)
     {
@@ -918,129 +730,40 @@ public class CustomAvatarItemsController(
         "customAvatarItemIds", "ids", "itemIds",
     };
 
-    /// <summary>Read the fields of a create / update / design-save request.
-    /// Three encodings have to work: the designer's multipart bodies wrap
-    /// everything in a single <c>"metadata"</c> form field holding JSON
-    /// (MPBLNLMCEDL.txt:1362 and MPBLNLMCEDL_NestedType_OPEGIAOIHMA.txt:210),
-    /// PUT {id} sends a raw JSON body, and older/admin callers post flat form
-    /// fields. The JSON key names are not in the dump — they live in attribute
-    /// metadata Cpp2IL doesn't render — so each field is matched against an
-    /// alias list rather than one guessed spelling. Only the field ORDER is
-    /// proven (from the arg-store sequence); the names are inferred.</summary>
-    private async Task<DesignRequest> ReadDesignRequestAsync()
+    /// <summary>The fields of a create, update or design save: the designer's
+    /// multipart bodies wrap them in a <c>"metadata"</c> form field holding JSON
+    /// (MPBLNLMCEDL.txt:1362, MPBLNLMCEDL_NestedType_OPEGIAOIHMA.txt:210),
+    /// PUT {id} sends the JSON raw.</summary>
+    private async Task<DesignRequest> ReadDesignRequestAsync() => ParseJson<DesignRequest>(
+        Request.HasFormContentType
+            ? (await Request.ReadFormAsync())["metadata"].FirstOrDefault() ?? string.Empty
+            : await ReadBodyAsync());
+
+    private async Task<string> ReadBodyAsync()
     {
-        if (Request.HasFormContentType)
-        {
-            var form = await Request.ReadFormAsync();
-            var metadata = form["metadata"].FirstOrDefault() ?? form["Metadata"].FirstOrDefault();
-            if (!string.IsNullOrWhiteSpace(metadata))
-                return ParseDesignJson(metadata);
-
-            string? Field(params string[] keys)
-            {
-                foreach (var key in keys)
-                    if (form[key].FirstOrDefault() is { } v) return v;
-                return null;
-            }
-
-            return new DesignRequest
-            {
-                Id = Guid.TryParse(Field("id", "Id"), out var id) ? id : null,
-                Name = Field("name", "Name"),
-                Description = Field("description", "Description"),
-                Price = int.TryParse(Field("price", "Price"), out var price) ? price : null,
-                ItemType = int.TryParse(Field("itemType", "ItemType", "permission", "Permission"), out var itemType) ? itemType : null,
-                BaseAvatarItemId = int.TryParse(Field("baseAvatarItemId", "BaseAvatarItemId"), out var baseId) ? baseId : null,
-                Color = Field("color", "Color"),
-                ImageName = Field("imageName", "ImageName"),
-                AssetName = Field("assetName", "AssetName"),
-                IsPublic = bool.TryParse(Field("isPublic", "IsPublic"), out var pub) ? pub : null,
-            };
-        }
-
         using var reader = new StreamReader(Request.Body);
-        return ParseDesignJson(await reader.ReadToEndAsync());
+        return await reader.ReadToEndAsync();
     }
 
-    /// <summary>Lenient JSON → <see cref="DesignRequest"/>. Members that are
-    /// absent stay null so callers can tell "not sent" from "sent empty" —
-    /// PUT {id} relies on that to leave untouched fields alone.</summary>
-    private static DesignRequest ParseDesignJson(string json)
+    private static readonly JsonSerializerOptions RequestJson = new(JsonSerializerDefaults.Web)
     {
-        var req = new DesignRequest();
-        if (string.IsNullOrWhiteSpace(json)) return req;
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return req;
-            foreach (var prop in doc.RootElement.EnumerateObject())
-            {
-                var value = prop.Value;
-                switch (prop.Name.ToLowerInvariant())
-                {
-                    case "id" or "customavataritemid":
-                        if (value.ValueKind == JsonValueKind.String && Guid.TryParse(value.GetString(), out var id)) req.Id = id;
-                        break;
-                    case "name" or "itemname" or "title":
-                        req.Name = AsString(value);
-                        break;
-                    case "description" or "desc":
-                        req.Description = AsString(value);
-                        break;
-                    case "price":
-                        req.Price = AsInt(value);
-                        break;
-                    // The enum at DCKDCBDHDKI+0x38 / NOAAFNFJPFB+0x3C is the
-                    // item's permission (the 06.21 dump names its config row
-                    // CustomAvatarItemPermissionFriendlyNameMapping); this
-                    // schema calls that column ItemType, hence both aliases.
-                    case "itemtype" or "type" or "permission" or "avataritemtype":
-                        req.ItemType = AsInt(value);
-                        break;
-                    case "baseavataritemid" or "baseitemid" or "avataritemid":
-                        req.BaseAvatarItemId = AsInt(value);
-                        break;
-                    case "color" or "colorhex" or "tint":
-                        req.Color = AsString(value);
-                        break;
-                    case "imagename" or "thumbnail" or "thumbnailimage":
-                        req.ImageName = AsString(value);
-                        break;
-                    case "assetname" or "design" or "designname":
-                        req.AssetName = AsString(value);
-                        break;
-                    case "ispublic" or "public":
-                        req.IsPublic = value.ValueKind switch
-                        {
-                            JsonValueKind.True => true,
-                            JsonValueKind.False => false,
-                            JsonValueKind.String => bool.TryParse(value.GetString(), out var b) ? b : null,
-                            _ => null,
-                        };
-                        break;
-                }
-            }
-        }
-        catch (JsonException)
-        {
-        }
+        Converters = { new JsonStringEnumConverter() },
+    };
 
-        return req;
+    private static T ParseJson<T>(string json) where T : new()
+    {
+        if (string.IsNullOrWhiteSpace(json)) return new T();
+        try { return JsonSerializer.Deserialize<T>(json, RequestJson) ?? new T(); }
+        catch (JsonException) { return new T(); }
     }
 
-    private static string? AsString(JsonElement value) => value.ValueKind switch
+    /// <summary>ItemType holds the wire Accessibility; IsPublic is the flag the
+    /// listings filter on. An unlisted shirt is reachable by id only.</summary>
+    private static void SetAccessibility(CustomAvatarItemEntity item, WireAccessibility accessibility)
     {
-        JsonValueKind.String => value.GetString(),
-        JsonValueKind.Number => value.ToString(),
-        _ => null,
-    };
-
-    private static int? AsInt(JsonElement value) => value.ValueKind switch
-    {
-        JsonValueKind.Number => value.TryGetInt32(out var n) ? n : null,
-        JsonValueKind.String => int.TryParse(value.GetString(), out var s) ? s : null,
-        _ => null,
-    };
+        item.ItemType = (int)accessibility;
+        item.IsPublic = accessibility == WireAccessibility.Public;
+    }
 
     /// <summary>Pick out the create request's two file parts. Named lookup
     /// first ("thumbnailImage" / "design", both sent with filename
@@ -1147,40 +870,30 @@ public class CustomAvatarItemsController(
             "application/json",
             "custom avatar design record");
 
-    private object ToWire(CustomAvatarItemEntity item) => new
+    /// <summary>NOAAFNFJPFB: exactly the keys its reader (ANNOJCNMHIG)
+    /// registers. <c>DesignFilename</c> is the shirt texture other players
+    /// download, <c>ThumbnailImageFilename</c> the card art.</summary>
+    public static object ToWire(CustomAvatarItemEntity item) => new
     {
-        Id = item.PublicId,
         CustomAvatarItemId = item.PublicId,
-        CreatorId = (int)item.CreatorPlayerId,
-        CreatorPlayerId = (int)item.CreatorPlayerId,
+        CreatorAccountId = (int)item.CreatorPlayerId,
         item.Name,
         item.Description,
         item.Price,
-        item.ItemType,
-        item.BaseAvatarItemId,
-        item.Color,
-        item.ImageName,
-        ImageUrl = string.IsNullOrWhiteSpace(item.ImageName) ? string.Empty : $"https://{domain.Sub("cdn")}/{item.ImageName}",
-        item.AssetName,
-        item.IsPublic,
+        Accessibility = item.IsPublic ? (int)WireAccessibility.Public : item.ItemType,
         item.IsFeatured,
-        item.CheerCount,
-        item.PurchaseCount,
+        item.BaseAvatarItemId,
+        BaseAvatarItemColor = item.Color,
+        DesignFilename = item.AssetName,
+        ThumbnailImageFilename = item.ImageName,
         item.CreatedAt,
-        item.UpdatedAt,
-        Status = item.IsPublic ? 1 : 0,
+        ModifiedAt = item.UpdatedAt,
     };
 
     private static string Trim(string? value, int max)
     {
         var s = (value ?? string.Empty).Trim();
         return s.Length <= max ? s : s[..max];
-    }
-
-    public sealed class BulkRequest
-    {
-        public List<Guid>? Ids { get; set; }
-        public List<Guid>? ItemIds { get; set; }
     }
 
     /// <summary>The designer's in-progress draft, as persisted to the
@@ -1207,29 +920,25 @@ public class CustomAvatarItemsController(
         public bool Deleted { get; set; }
     }
 
-    /// <summary>The three members of the client's report DTO JEHCPEEKMML,
-    /// in its declaration order: the reason enum (+0x10), the free-text
-    /// detail (+0x18) and an unidentified Nullable&lt;Int32&gt; (+0x20) that
-    /// the stock report dialog always leaves null. All nullable so
-    /// "not sent" is distinguishable from "sent empty".</summary>
+    /// <summary>JEHCPEEKMML, also sent with the reported player's id.</summary>
     public sealed class ReportRequest
     {
-        public int? Reason { get; set; }
+        public int? ReportCategory { get; set; }
         public string? Details { get; set; }
-        public int? Context { get; set; }
     }
 
+    /// <summary>The union of the client's three request bodies: create
+    /// (DCKDCBDHDKI, all of these), update (MOBHOFPIIIJ, without the base item)
+    /// and design save (GIOBJIGEMNG, the base item only). Absent members stay
+    /// null.</summary>
     public sealed class DesignRequest
     {
-        public Guid? Id { get; set; }
         public string? Name { get; set; }
         public string? Description { get; set; }
         public int? Price { get; set; }
-        public int? ItemType { get; set; }
         public int? BaseAvatarItemId { get; set; }
-        public string? Color { get; set; }
-        public string? ImageName { get; set; }
-        public string? AssetName { get; set; }
-        public bool? IsPublic { get; set; }
+        /// <summary>"#RRGGBB".</summary>
+        public string? BaseAvatarItemColor { get; set; }
+        public WireAccessibility? Accessibility { get; set; }
     }
 }
