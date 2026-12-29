@@ -75,8 +75,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="dorknet-logo.png" LogicalName="dorknet-logo.png" />
-    <EmbeddedResource Include="steamvr-wide.png" LogicalName="steamvr-wide.png" />
-    <EmbeddedResource Include="steamvr-tall.png" LogicalName="steamvr-tall.png" />
+    <EmbeddedResource Include="steamvr_capsule_main.png" LogicalName="steamvr_capsule_main.png" />
+    <EmbeddedResource Include="steamvr_portrait_main.png" LogicalName="steamvr_portrait_main.png" />
   </ItemGroup>
 
 </Project>
