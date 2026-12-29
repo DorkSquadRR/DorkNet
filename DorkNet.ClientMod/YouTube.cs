@@ -19,11 +19,14 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -33,6 +36,7 @@ internal static partial class YouTube
 {
     private const int MaxResults = 16, MaxAbout = 600;
     private const int SearchSeconds = 30, QuickSeconds = 20, LongSeconds = 60, UpdateSeconds = 180;
+    private const int MostAsked = 5;           // for one video, until all of it is on offer
     private const int KeepMinutes = 180;       // an address; YouTube's last six hours
     private const int KeepProblemSeconds = 300; // then it may work again
     private static readonly TimeSpan UpdateEvery = TimeSpan.FromDays(1), UpdateAgain = TimeSpan.FromHours(1);
@@ -47,6 +51,7 @@ internal static partial class YouTube
 
     private static string? _folder;
     private static HttpClient? _http;
+    private static HttpClient Http => _http ??= new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
 
     // Four programs at a time; the update waits for them and they for it.
     private const int Most = 4;
@@ -147,7 +152,6 @@ internal static partial class YouTube
     /// <summary>A video's picture as a JPEG, 16:9; null when there is none.</summary>
     public static void Picture(string id, bool large, Action<byte[]?> done)
     {
-        var http = _http ??= new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         Task.Run(async () =>
         {
             byte[]? picture = null;
@@ -155,7 +159,7 @@ internal static partial class YouTube
             foreach (var size in large ? new[] { "hq720", "mqdefault" } : new[] { "mqdefault" })
                 try
                 {
-                    picture = await http.GetByteArrayAsync($"https://i.ytimg.com/vi/{id}/{size}.jpg").ConfigureAwait(false);
+                    picture = await Http.GetByteArrayAsync($"https://i.ytimg.com/vi/{id}/{size}.jpg").ConfigureAwait(false);
                     break;
                 }
                 catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { /* the next size */ }
@@ -168,6 +172,50 @@ internal static partial class YouTube
     private static async Task<Opened> OpenAsync(string id)
     {
         var watch = Stopwatch.StartNew();
+        for (var asked = 1; ; asked++)
+        {
+            var found = await FindAsync(id).ConfigureAwait(false);
+            if (found.Stream is { } stream && !await WholeAsync(stream).ConfigureAwait(false))
+            {
+                Mod.Log.Msg($"[youtube] only the start of a video was on offer, after {watch.Elapsed.TotalSeconds:0.0} s; asking again");
+                if (asked < MostAsked) continue;
+                found = new(null, "YouTube isn't sending all of this video for now. Try again later.");
+            }
+            Mod.Log.Msg($"[youtube] {(found.Stream is null ? "can't play a video" : "found a video")} after {watch.Elapsed.TotalSeconds:0.0} s");
+            _ = UpdateAsync(UpdateEvery);
+            return found;
+        }
+    }
+
+    /// <summary>Whether YouTube really sends it all. Up to one answer in four
+    /// has addresses that work for the first part of the file only: no sound,
+    /// and a picture that stops after a minute. The end of the file tells, and
+    /// the next answer is most likely a good one (tried 2026-12-29).</summary>
+    private static async Task<bool> WholeAsync(Stream stream)
+    {
+        var answers = await Task.WhenAll(new[] { stream.Address, stream.Sound }.OfType<string>().Select(EndAsync)).ConfigureAwait(false);
+        return answers.All(whole => whole);
+
+        async Task<bool> EndAsync(string address)
+        {
+            if (Length.Match(address) is not { Success: true } length) return true; // no way to tell
+            var size = long.Parse(length.Groups[1].Value, CultureInfo.InvariantCulture);
+            using var ask = new HttpRequestMessage(HttpMethod.Get, address);
+            ask.Headers.Range = new(Math.Max(0, size - 1000), size - 1);
+            if (stream.Agent is not null) ask.Headers.TryAddWithoutValidation("User-Agent", stream.Agent);
+            try
+            {
+                using var answer = await Http.SendAsync(ask, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                return answer.StatusCode != HttpStatusCode.Forbidden;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException) { return true; } // the player will find out
+        }
+    }
+
+    private static readonly Regex Length = new("[?&]clen=([0-9]{1,15})(?:&|$)", RegexOptions.CultureInvariant);
+
+    private static async Task<Opened> FindAsync(string id)
+    {
         var (found, problem) = await AskAsync(id, quick: true).ConfigureAwait(false);
         if (found is null && Explain(problem) is not { Final: true })
             (found, problem) = await AskAsync(id, quick: false).ConfigureAwait(false);
@@ -177,8 +225,6 @@ internal static partial class YouTube
             // Nothing we know of, so maybe YouTube has changed.
             if (await UpdateAsync(UpdateAgain).ConfigureAwait(false)) (found, problem) = await AskAsync(id, quick: false).ConfigureAwait(false);
         }
-        Mod.Log.Msg($"[youtube] {(found?.Stream is null ? "can't play a video" : "found a video")} after {watch.Elapsed.TotalSeconds:0.0} s");
-        _ = UpdateAsync(UpdateEvery);
         return found ?? new(null, Explain(problem)?.Text ?? "YouTube didn't hand over this video.");
     }
 

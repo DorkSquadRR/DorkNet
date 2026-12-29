@@ -27,7 +27,9 @@ internal sealed unsafe class MpvPlayer : IDisposable
     private const int Alignment = 64;
     private const double SeekTimeoutSeconds = 20;
     private const double EnoughSeconds = 8; // loaded ahead before a room starts
+    private const double CutShortSeconds = 10; // before the end, for one that stopped too early
     private const ulong SeekReply = 1;
+    private const string Apart = "1"; // the sound track, when it's a file of its own
 
     // What the Quest build does differently. Set before the first player.
     /// <summary>mpv options on top of the usual ones, or instead of them.</summary>
@@ -57,6 +59,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
     // Written by the event thread.
     private volatile bool _loaded, _ended, _buffering, _seeking, _allRead;
     private volatile string? _error;
+    private bool _soundApart; // in a file of its own
     private double _position, _duration, _containerRate, _measuredRate, _ahead;
     private long _videoHeight;
     private volatile (string Type, int Id, int Place)[] _tracks = Array.Empty<(string, int, int)>();
@@ -170,7 +173,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
     /// send a whole file slowly.</param>
     public void Open(string url, string? sound = null, string? agent = null, int part = 0)
     {
-        _secret = url.Split('?')[0];
+        (_secret, _soundApart) = (url.Split('?')[0], sound is not null);
         if (agent is not null) Command(0, "set", "user-agent", agent);
         if (part > 0)
         {
@@ -178,9 +181,10 @@ internal sealed unsafe class MpvPlayer : IDisposable
             Command(0, "set", "stream-lavf-o", FormattableString.Invariant($"request_size={part}"));
             Command(0, "set", "curl-max-request-size", part.ToString(CultureInfo.InvariantCulture));
         }
-        // "%n%" says how long a value is, whatever is in it.
+        // "%n%" says how long a value is, whatever is in it. The sound has to be
+        // picked: with autoload-files off, mpv doesn't take one from another file.
         if (sound is null) Command(0, "loadfile", url);
-        else Command(0, "loadfile", url, "replace", "-1", $"audio-files-append=%{Encoding.UTF8.GetByteCount(sound)}%{sound}");
+        else Command(0, "loadfile", url, "replace", "-1", $"aid={Apart},audio-files-append=%{Encoding.UTF8.GetByteCount(sound)}%{sound}");
     }
 
     /// <summary>The file is open, and its length and frame rate are known.</summary>
@@ -188,6 +192,8 @@ internal sealed unsafe class MpvPlayer : IDisposable
     /// <summary>Why it can't be played, or null.</summary>
     public string? Error => _error;
     public bool Ended => _ended;
+    /// <summary>It ended long before its end: the rest didn't come.</summary>
+    public bool CutShort => _loaded && _ended && !Seeking && Duration > 0 && Position < Duration - CutShortSeconds;
     public bool Buffering => _buffering;
 
     /// <summary>Enough is loaded from here on to play without stopping
@@ -310,7 +316,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
     public void Sound(int? place)
     {
         if (place is int p) Select("audio", "aid", p);
-        else Command(0, "set", "aid", "auto");
+        else Command(0, "set", "aid", _soundApart ? Apart : "auto");
     }
 
     private void Select(string type, string property, int place)
@@ -486,6 +492,11 @@ internal sealed unsafe class MpvPlayer : IDisposable
                 Ask("duration", ref _duration);
                 Ask("container-fps", ref _containerRate);
                 _tracks = ReadTracks();
+                // It plays on without, and only says so in its log.
+                if (_soundApart && !_tracks.Any(t => t.Type == "audio")) _error ??= "its sound didn't open";
+                double playing = 0;
+                Ask("current-tracks/audio/id", ref playing);
+                if (_soundApart && playing == 0) _log("no sound is playing"); // no sound device, for one
                 _loaded = true;
                 break;
             case Native.EventCommandReply when e->Error < 0:
@@ -538,8 +549,8 @@ internal sealed unsafe class MpvPlayer : IDisposable
     /// out of the log.</summary>
     private string Clean(string text)
     {
-        if (_secret is { Length: > 0 } secret) text = text.Replace(secret, "<video>", StringComparison.OrdinalIgnoreCase);
-        return AnyAddress.Replace(text, "<address>");
+        text = AnyAddress.Replace(text, "<address>"); // all of it: YouTube's has the player's own address further on
+        return _secret is { Length: > 0 } secret ? text.Replace(secret, "<video>", StringComparison.OrdinalIgnoreCase) : text;
     }
 
     private static readonly Regex AnyAddress = new(@"https?://\S+", RegexOptions.CultureInvariant);
