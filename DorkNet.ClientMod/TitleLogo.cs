@@ -47,9 +47,12 @@ internal static class TitleLogo
     }
 
     /// <summary>The logo's file.</summary>
-    internal static byte[] Png()
+    internal static byte[] Png() => File(Ours);
+
+    /// <summary>One of the pictures built into the mod.</summary>
+    internal static byte[] File(string name)
     {
-        using var file = typeof(TitleLogo).Assembly.GetManifestResourceStream(Ours) ?? throw new FileNotFoundException(Ours);
+        using var file = typeof(TitleLogo).Assembly.GetManifestResourceStream(name) ?? throw new FileNotFoundException(name);
         using var png = new MemoryStream();
         file.CopyTo(png);
         return png.ToArray();

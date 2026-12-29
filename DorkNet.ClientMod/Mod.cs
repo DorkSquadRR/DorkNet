@@ -310,6 +310,7 @@ public class Mod : MelonMod
             TryPatchByName("RRUI.PageWrapper", "Initialize", postfix: nameof(TitleLogo.TitleOpened_Postfix));
             TryPatchByName("RecRoom.Platforms.VRDeviceManager", "Awake", postfix: nameof(SteamVrLoading.HeadsetsReady_Postfix));
             TryPatchByName("Valve.VR.SteamVR_Skybox", "SetOverride", prefix: nameof(SteamVrLoading.Backdrop_Prefix));
+            SteamVrDetails.Prepare(Path.Combine(ResolveUserDataDirectory(), "steamvr"));
         }
 
         // Rec Royale night mode: armed when enabled OR when a hotkey is set

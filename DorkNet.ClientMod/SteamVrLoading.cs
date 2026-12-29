@@ -47,8 +47,13 @@ internal static unsafe class SteamVrLoading
     }
 
     /// <summary>Harmony prefix on SteamVR_Skybox.SetOverride(), which would
-    /// replace the backdrop.</summary>
-    public static bool Backdrop_Prefix() => !_on;
+    /// replace the backdrop. The game calls it only while SteamVR is there, so
+    /// it's also the time to say what this game is.</summary>
+    public static bool Backdrop_Prefix()
+    {
+        SteamVrDetails.Tell();
+        return !_on;
+    }
 
     /// <summary>The bar's frames as RGBA, from the bottom row up: the first,
     /// at the top, is nearly empty and the last one full.</summary>
