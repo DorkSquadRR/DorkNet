@@ -37,6 +37,9 @@ REQUEST_CTOR = "0x1830036A0"
 # Generic wrappers in NLDBPDCNNCF / CBKANFIOBCF, by argument layout.
 WRAP_VERB_PATH = {"0x1835E53B0", "0x1835E5530", "0x181F32530", "0x1835E5230"}  # (this, verb, path)
 WRAP_NAME_VERB_PATH = {"0x1835E50A0"}  # (this, operation name, verb, path)
+# BFDGEKKNAPB.PEFKBAEAOPD<T>, "ExpandRecNetResult": reads {Success, Error, Value}
+# and hands on only Value, so the issuing method's own type hides the envelope.
+EXPAND_VALUE = "0x181F26CC0"
 
 # Named helpers: method suffix -> (verb argument or fixed verb, path argument,
 # path prefix, answers with a RecNetResult).
@@ -54,6 +57,8 @@ HELPERS = {
     "OPMAPIOEIFG.HHAAAPKCLMN": (2, 1, "account/bulk/", False),
     "OPMAPIOEIFG.ILHILCFCNFF": (0, 1, "role/", False),
 }
+# The helpers above that call EXPAND_VALUE themselves.
+EXPANDING_HELPERS = (".IBAKMFKEEDJ", "IKMMOCKDKAF.IOCFHCFLIMJ")
 # What a helper appends to the path it was given.
 HELPER_SUFFIX = {"ILHILCFCNFF": "/{1}"}
 # Fields a helper names from its own argument, which only the caller knows.
@@ -100,6 +105,9 @@ ENUM_NAMES = {
 
 # Bodies converted by a callback in a way the types alone do not show.
 RESPONSES = {
+    # GGJLNNPIHEG<FIAKMDGGIHH>: one board per club, which IOCFHCFLIMJ flattens.
+    **dict.fromkeys(("announcements/mine", "announcements/subscription/mine"),
+                    {"kind": "array", "type": "System.Collections.Generic.List`1<FIAKMDGGIHH>", "reader": "AECJMONHBHM"}),
     "eac/challenge": {"kind": "string", "type": "System.String"},
 }
 
@@ -233,11 +241,12 @@ def scan(job):
         if signature.startswith("System.String ") and isinstance(returned, str):
             strings[f"{owner.split('/')[-1]}.{name}"] = returned
         requests, params, raw_json, files, result, helpers = [], [], False, False, False, []
+        expands = any(callee == EXPAND_VALUE or callee.endswith(EXPANDING_HELPERS) for _, callee, _ in calls)
         for number, callee, args in calls:
             # An overload that takes no path shares its name with one that does.
             if (req := request_of(callee, args)) and show(req[1]) != "0":
                 verbs = req[0] if isinstance(req[0], list) else [req[0]]
-                requests.append((number, callee in WRAP_NAME_VERB_PATH, [VERBS[v] if isinstance(v, int) and 0 <= v < 7 else "?" for v in verbs], show(req[1])))
+                requests.append((number, expands or callee in WRAP_NAME_VERB_PATH, [VERBS[v] if isinstance(v, int) and 0 <= v < 7 else "?" for v in verbs], show(req[1])))
                 result |= req[2]
             if callee.startswith("BNDIAONDFFF") and callee.endswith(".AFGEDDANEKP") or callee.endswith(".AddField") or callee == "LPPEFJMCJFN.HPPLDPNMEIL":
                 key = show(args[1])
@@ -394,7 +403,7 @@ def main(dump: str, keys_path: str, out_path: str) -> None:
                 enum = re.sub(r"^System\.Nullable`1<(.*)>$", r"\1", p["type"]).split(".")[-1]
                 if enum in ENUM_NAMES:
                     p["enum"] = ENUM_NAMES[enum]
-            response = RESPONSES.get(path) or response_of(m["signature"], m["result"], m["allocated"], readers, keys)
+            response = dict(RESPONSES.get(path, {})) or response_of(m["signature"], m["result"], m["allocated"], readers, keys)
             if enveloped:
                 response["envelope"] = True  # {success, value, error} around the declared type
             contract.append({

@@ -32,6 +32,7 @@ public class RoomEarningsDistributionsController(DorkNetDbContext db) : Controll
 
     /// <summary>GET the split config for one room (client's per-room GET).</summary>
     [HttpGet("api/roomEarningsDistributions/v1/earningsDistribution/{roomId:long}")]
+    [RecNetEnvelope]
     public async Task<IActionResult> GetDistribution(long roomId)
     {
         var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId);
@@ -66,6 +67,7 @@ public class RoomEarningsDistributionsController(DorkNetDbContext db) : Controll
     [HttpPost("api/roomEarningsDistributions/v1/earningsDistribution")]
     [HttpPut("api/roomEarningsDistributions/v1/earningsDistribution")]
     [Consumes("application/json", "application/x-www-form-urlencoded", "multipart/form-data")]
+    [RecNetEnvelope]
     public async Task<IActionResult> SaveDistribution()
     {
         var me = this.RequireCurrentPlayerId();

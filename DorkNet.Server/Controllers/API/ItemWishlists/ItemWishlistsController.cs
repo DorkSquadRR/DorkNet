@@ -36,7 +36,8 @@ namespace DorkNet.Server.Controllers.API.ItemWishlists;
 ///
 ///   DELETE api/itemWishlists/v1/wishlist/me/{purchasableItemId}
 ///     - BPAIBFBKKCN.txt:375-419 (IBLKDCAIODF) — same URL, verb 4 =
-///       DELETE, fire-and-forget (LDGADANDBIO) — body ignored.
+///       DELETE. The result has no value (LDGADANDBIO), but the body still goes
+///       through ExpandRecNetResult, so it is the same envelope.
 ///
 /// Storage: rows live in ItemWishlists with the purchasable item id
 /// serialized into the existing ItemKey column (no schema change);
@@ -82,12 +83,7 @@ public class ItemWishlistsController(DorkNetDbContext db) : ControllerBase
 
         // AECMPGPHAII<BFJNGMGONED> envelope: {"Value","Success","Error"}
         // (LEEAJGDIOHI.txt:243-286).
-        return Ok(new
-        {
-            Value = ToWire(row),
-            Success = true,
-            Error = (string?)null,
-        });
+        return RecNetResults.Value(ToWire(row));
     }
 
     [HttpDelete("api/itemWishlists/v1/wishlist/me/{purchasableItemId:int}")]
@@ -97,8 +93,7 @@ public class ItemWishlistsController(DorkNetDbContext db) : ControllerBase
         await db.ItemWishlists
             .Where(w => w.PlayerId == Me && w.ItemKey == key)
             .ExecuteDeleteAsync();
-        // Fire-and-forget on the client (LDGADANDBIO) — body ignored.
-        return Ok(new { Success = true });
+        return RecNetResults.Value<object?>(null);
     }
 
     /// <summary>BFJNGMGONED wire item. Rows whose ItemKey isn't a

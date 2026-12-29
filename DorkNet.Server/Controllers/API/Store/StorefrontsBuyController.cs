@@ -514,13 +514,14 @@ public class StorefrontsBuyController(
     /// instead — the gadget paid out the wrong reward on every press. Now the
     /// body is read and the requested StoreItems row is granted directly.
     ///
-    /// The response is the plain <c>BalanceResponseDTO</c>
+    /// The value is the plain <c>BalanceResponseDTO</c>
     /// (<c>DCFKEFHJAGC.txt:6008/6055</c>) whose contract is exactly
     /// {Balance, CurrencyType, Platform} — <c>RecNet.Runtime/PECGEJAAMHB.txt:255/274/298</c>.
     /// There is no gift-package member, so nothing can be handed back through a
     /// gift box here; the item has to land in the inventory server-side.</summary>
     [HttpPost("api/storefronts/v1/buyForFreeGiftButton")]
     [HttpGet("api/storefronts/v1/buyForFreeGiftButton")]
+    [RecNetEnvelope(Noun = "item")]
     public async Task<IActionResult> BuyForFreeGiftButton(
         [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))]
         FreeGiftButtonRequest req,
@@ -530,7 +531,7 @@ public class StorefrontsBuyController(
         var balance = await level.GetBalanceAsync(pid, currencyType);
         var item = await db.StoreItems
             .FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
-        if (item is null) return Ok(BalanceResponse(balance, currencyType));
+        if (item is null) return NotFound();
 
         // RequestedPrice is what the gadget quoted, and it is the total for the
         // press — the gadget is normally free, so the item's catalogue price is
@@ -538,7 +539,7 @@ public class StorefrontsBuyController(
         // carried by the DTO but there is no coupon-mapping table to redeem it
         // against yet, so it is accepted and ignored.
         var price = Math.Max(0, req.RequestedPrice ?? 0);
-        if (balance < price) return Ok(BalanceResponse(balance, currencyType));
+        if (balance < price) return Conflict(new { Error = "insufficient_funds" });
         var newBalance = price == 0
             ? balance
             : await level.GrantCurrencyAsync(pid, currencyType, -price,
@@ -655,9 +656,10 @@ public class StorefrontsBuyController(
     /// There is no reminder catalogue on a private server — the offer feed
     /// (<c>reminder/currentTokenBundles/v2</c>) is genuinely empty — so the
     /// reminder id is resolved as the StoreItems row it points at. Unknown ids
-    /// charge nothing and return an empty Data list.</summary>
+    /// charge nothing and are refused.</summary>
     [HttpPost("api/storefronts/v1/buyPurchaseReminder")]
     [HttpGet("api/storefronts/v1/buyPurchaseReminder")]
+    [RecNetEnvelope(Noun = "item")]
     public async Task<IActionResult> BuyPurchaseReminder(
         [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))]
         PurchaseReminderRequest req,
@@ -667,13 +669,12 @@ public class StorefrontsBuyController(
         var balance = await level.GetBalanceAsync(pid, currencyType);
         var item = await db.StoreItems
             .FirstOrDefaultAsync(s => s.Id == req.PurchaseReminderId && s.IsActive);
-        if (item is null)
-            return Ok(PurchaseReminderResponse(balance, currencyType, null, null));
+        if (item is null) return NotFound();
         // Stale-price guard; 0 means the popup didn't quote a price.
         if (req.RequestedPrice > 0 && req.RequestedPrice != item.Price)
-            return Ok(PurchaseReminderResponse(balance, currencyType, null, null));
+            return Conflict(new { Error = "price_changed" });
         if (balance < item.Price)
-            return Ok(PurchaseReminderResponse(balance, currencyType, null, null));
+            return Conflict(new { Error = "insufficient_funds" });
 
         var newBalance = item.Price == 0
             ? balance

@@ -71,6 +71,7 @@ public class CustomAvatarItemsController(
     [HttpPost]
     [Authorize]
     [Consumes("multipart/form-data", "application/x-www-form-urlencoded", "application/json")]
+    [RecNetEnvelope(Noun = "item")]
     public async Task<IActionResult> Create()
     {
         var pid = this.RequireCurrentPlayerId();
@@ -489,12 +490,12 @@ public class CustomAvatarItemsController(
     /// arrives as a query param and is validated against the item's real price
     /// so a tampered client can't buy at its own number.
     ///
-    /// The success body is JEFHGGIDKEG {Balance, CurrencyType, BalanceType,
-    /// Data}. It has nowhere to say "refused", so a refusal has to be a
-    /// non-2xx: with a 200 the client showed the shirt as bought.</summary>
+    /// The value is JEFHGGIDKEG {Balance, CurrencyType, BalanceType, Data}. A
+    /// refusal is <c>success:false</c> in the envelope around it.</summary>
     [HttpPost("/econ/customAvatarItems/v1/{id:guid}/purchase")]
     [HttpPost("{id:guid}/purchase")]
     [Authorize]
+    [RecNetEnvelope(Noun = "item")]
     public async Task<IActionResult> Purchase(Guid id)
     {
         var pid = this.RequireCurrentPlayerId();

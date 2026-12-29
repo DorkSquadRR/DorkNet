@@ -400,7 +400,10 @@ public sealed class RoomRoles2023Tests : IClassFixture<DorkNetServerFactory>
 
         var bad = Body(Controllers.RecNetEnvelopeAttribute.Wrap(
             new Microsoft.AspNetCore.Mvc.BadRequestObjectResult(new { error = "cannot_change_creator_role" })));
-        Assert.Equal("cannot_change_creator_role", bad.GetProperty("error").GetString());
+        Assert.Equal("Cannot change creator role.", bad.GetProperty("error").GetString());
+
+        var missing = Body(Controllers.RecNetEnvelopeAttribute.Wrap(new Microsoft.AspNetCore.Mvc.NotFoundResult(), "club"));
+        Assert.Equal("That club doesn't exist.", missing.GetProperty("error").GetString());
 
         // An envelope the handler built itself is left alone.
         var already = new Microsoft.AspNetCore.Mvc.OkObjectResult(new { success = false, value = (object?)null, error = "x" });

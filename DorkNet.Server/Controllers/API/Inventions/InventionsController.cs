@@ -1230,6 +1230,7 @@ public class InventionsController(
     [HttpPost("remote-run/push-to-studio")]
     [HttpPost("roomserver/remote-run/push-to-studio")]
     [Authorize]
+    [RecNetEnvelope]
     public async Task<ActionResult> PushToStudio(
         [ModelBinder(typeof(Binding.FormOrJsonModelBinder))] PushToStudioRequest req)
     {
