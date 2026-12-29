@@ -24,6 +24,36 @@ public sealed class RoomBrowse2023Tests : IClassFixture<DorkNetServerFactory>
 
     public RoomBrowse2023Tests(DorkNetServerFactory factory) => _factory = factory;
 
+    /// <summary>Postgres tells upper from lower case where SQLite doesn't, so
+    /// this only says something about the real database when it runs there.</summary>
+    [Fact]
+    public async Task A_search_ignores_case_and_a_hash_looks_at_the_tags()
+    {
+        using var player = await TestPlayer.SignInAsync(_factory);
+        var (word, tag) = ($"Golf{Guid.NewGuid():N}"[..12], $"Tag{Guid.NewGuid():N}"[..12]);
+        await _factory.AddAsync(Room(1, word, $"quest,{tag}"), Room(2, $"About{tag}", "recroomoriginal"));
+
+        foreach (var text in new[] { word, word.ToUpperInvariant(), word.ToLowerInvariant() })
+            Assert.Equal([word], await FindAsync("search?query=" + text));
+        Assert.Equal([word, $"About{tag}"], (await FindAsync("search?query=" + tag.ToUpperInvariant())).OrderDescending());
+        Assert.Equal([word], await FindAsync("search?query=%23" + tag.ToUpperInvariant()));
+        Assert.Contains(word, await FindAsync("hot?tag=" + tag.ToUpperInvariant()));
+
+        // The game's name for the Rec Room Originals list.
+        var originals = await FindAsync("hot?tag=rro");
+        Assert.Contains($"About{tag}", originals);
+        Assert.DoesNotContain(word, originals);
+
+        async Task<List<string?>> FindAsync(string list) =>
+            (await player.GetAsync("rooms", $"rooms/{list}&skip=0&take=100")).Body.GetProperty("Results").EnumerateArray()
+                .Select(r => r.GetProperty("Name").GetString()).ToList();
+        RoomEntity Room(int number, string name, string tags) => new()
+        {
+            Id = 9_500_000 + Random.Shared.Next(1, 40_000) * 10 + number, Name = name, Description = "", TagsCsv = tags, HotScore = 1_000_000,
+            CreatorPlayerId = player.Id, ImageName = RoomService.DefaultRoomImageName, Accessibility = 1, IsAGRoom = true,
+        };
+    }
+
     [Fact]
     public async Task Search_rooms_2023_path_with_embedded_paging_returns_matches()
     {

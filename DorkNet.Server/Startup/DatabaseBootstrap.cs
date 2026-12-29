@@ -233,6 +233,7 @@ public static class DatabaseBootstrap
         await clubService.SeedDefaultsAsync();
         var storeService = scope.ServiceProvider.GetRequiredService<StoreService>();
         await storeService.SeedAsync();
+        await storeService.RepairWardrobesAsync();
 
         // Seed the three built-in 3D Charades word lists (Default / April
         // Fools / Icebreakers) and bind each client card-source slot to

@@ -135,9 +135,9 @@ public class RoomsController(
     {
         var rows = await PublicRoomQuery()
             .Where(r =>
-                EF.Functions.Like(r.TagsCsv, "%contest%") ||
-                EF.Functions.Like(r.TagsCsv, "%winner%") ||
-                EF.Functions.Like(r.TagsCsv, "%featured%"))
+                r.TagsCsv.ToLower().Contains("contest") ||
+                r.TagsCsv.ToLower().Contains("winner") ||
+                r.TagsCsv.ToLower().Contains("featured"))
             .OrderByDescending(r => r.HotScore)
             .ThenBy(r => r.Name)
             .Skip(Math.Max(skip, 0))
@@ -287,8 +287,8 @@ public class RoomsController(
         var query = PublicRoomQuery().Where(r => r.Id != roomId);
         if (tags.Length > 0)
         {
-            var primaryTag = tags[0];
-            query = query.Where(r => EF.Functions.Like(r.TagsCsv, $"%{primaryTag}%"));
+            var primaryTag = tags[0].ToLowerInvariant();
+            query = query.Where(r => r.TagsCsv.ToLower().Contains(primaryTag));
         }
 
         var similar = await query
@@ -2747,12 +2747,12 @@ public class RoomsController(
             "developer" or "studio" or "rrstudio" => query.Where(r =>
                 r.IsStudioRoom
                 || r.IsRoomLinkedToRecRoomStudio
-                || EF.Functions.Like(r.TagsCsv, "%developer%")
-                || EF.Functions.Like(r.TagsCsv, "%studio%")),
+                || r.TagsCsv.ToLower().Contains("developer")
+                || r.TagsCsv.ToLower().Contains("studio")),
             "rrplus" or "recroomplus" => query.Where(r =>
-                EF.Functions.Like(r.TagsCsv, "%rrplus%")
-                || EF.Functions.Like(r.TagsCsv, "%recroomplus%")),
-            _ => query.Where(r => EF.Functions.Like(r.TagsCsv, $"%{key}%")),
+                r.TagsCsv.ToLower().Contains("rrplus")
+                || r.TagsCsv.ToLower().Contains("recroomplus")),
+            _ => query.Where(r => r.TagsCsv.ToLower().Contains(key)),
         };
 
         var rows = await query
