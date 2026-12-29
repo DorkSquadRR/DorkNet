@@ -385,12 +385,13 @@ theme, keep their colours. The colours are three tables at the top of
 PC only for now. `"DarkMode": false` in `dorknet-clientmod.json` takes the
 choice away, and the title pages get the game's own colours back.
 
-### DorkNet's logo on the title and loading screens
+### DorkNet's logo instead of Rec Room's
 
 The mod shows DorkNet's logo instead of Rec Room's where you choose an account,
-while the game signs in, on the connection error and update pages, and on the
-screen between rooms. In SteamVR it's also on the screen with the loading bar,
-in front of your own SteamVR backdrop. To use your own logo, replace
+while the game signs in, on the connection error and update pages, on the screen
+between rooms and its preview in the room settings, in the desktop menu and at
+the top of the watch's Explore page. In SteamVR it's also on the screen with the
+loading bar, in front of your own SteamVR backdrop. To use your own logo, replace
 `DorkNet.ClientMod/dorknet-logo.png` with another square PNG and build the mod.
 `"DorkNetLogo": false` in `dorknet-clientmod.json` keeps Rec Room's. PC only for
 now.
