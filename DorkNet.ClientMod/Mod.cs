@@ -274,9 +274,10 @@ public class Mod : MelonMod
                                                   postfix: nameof(VideoWatchPage.PageOpened_Postfix));
         }
 
-        // mpv on Remote Video Players. Without either hook the other must not
-        // act: the game's player would then never start.
-        if (Cfg.MpvPlayer && MpvScreens.Prepare(Path.Combine(ResolveUserDataDirectory(), "mpv", "libmpv-2.dll")))
+        // mpv on Remote Video Players. Without any one of the hooks, Plex's
+        // included, the others must not act: the game's player would then
+        // never start.
+        if (Cfg.MpvPlayer && _plexArmed && MpvScreens.Prepare(Path.Combine(ResolveUserDataDirectory(), "mpv", "libmpv-2.dll")))
         {
             const string gadget = "RecRoom.Core.Creation.Videos.RemoteVideoPlayer";
             _mpvArmed = TryPatchByName(gadget + "+HCGEHBLGENN", "_OnVideoUrlChanged_b__0",

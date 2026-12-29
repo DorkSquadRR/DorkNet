@@ -151,6 +151,8 @@ internal static class VideoRoom
             (h.Still, h.Changed) = (true, now);
             Plex.Take(b, h.Gadget, () =>
             {
+                // Taking it can last: by now someone may have picked another video.
+                if (_hold != h || Plex.VideoUrl(b, h.Gadget) != h.Url) return;
                 Plex.PutPlayback(b, h.Gadget, 1);
                 // Back to the first picture, for anyone who was quick to start.
                 if (b.Controls.Invoke(h.Gadget, null) is { } controls) b.SetFrame.Invoke(controls, new object[] { h.Frame });
@@ -269,14 +271,19 @@ internal static class VideoRoom
             (w.Next, w.Left, w.NextTries) = (null, double.MaxValue, 0);
             return;
         }
-        w.Left = Plex.Progress(b, w.Gadget) is var (at, length, _) ? length - at : double.MaxValue;
+        var place = Plex.Progress(b, w.Gadget);
+        w.Left = place is var (at, length, _) ? length - at : double.MaxValue;
         if (w.NextTries == 0 && (w.Left > EndSeconds || Plex.Playback(b, w.Gadget) != 2)) return;
+        if (w.NextTries > 0 && WentBack(place))
+        {
+            w.NextTries = 0;
+            return;
+        }
         // Again when nothing came of it: whoever got it may have left.
         if (now < w.NextTry) return;
         if (w.NextTries == MaxNextTries)
         {
             w.Next = null;
-            if (w.Left > NextSeconds) w.NextTries = 0; // someone went back
             return;
         }
         w.NextTries++;
@@ -284,11 +291,17 @@ internal static class VideoRoom
         Plex.Run(b, "room/next", new JsonObject { ["VideoUrl"] = w.Url, ["Now"] = false }.ToJsonString(), answer =>
         {
             if (answer?.GetProperty("Url").GetString() is not { Length: > 0 } url || _off || b.IsNull(w.Gadget)
-                || Plex.VideoUrl(b, w.Gadget) != w.Url || Plex.Playback(b, w.Gadget) == 0) return;
+                || Plex.VideoUrl(b, w.Gadget) != w.Url || Plex.Playback(b, w.Gadget) == 0
+                || WentBack(Plex.Progress(b, w.Gadget))) return;
             Mod.Log.Msg("[video] on to the next one");
             Plex.Play(b, w.Gadget, url);
         });
     }
+
+    /// <summary>Whether someone left the end for an earlier place. Not at the
+    /// very start: there the game's own player may have started over by itself.</summary>
+    internal static bool WentBack((double Position, double Duration, double FrameRate)? place) =>
+        place is var (at, length, _) && at > NextSeconds && length - at > NextSeconds;
 
     private static string States(Plex.Bindings b) =>
         string.Join(' ', Playing.Where(w => !b.IsNull(w.Gadget)).Select(w => w.Url + StateOf(b, w.Gadget)));
