@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, get } from '../lib/api';
 import { imageCdnUrl } from '../lib/types';
+import { Confirm } from '../components/Confirm';
+import { Empty } from '../components/Empty';
 import { PageHeader } from '../components/PageHeader';
+import { Loading, LoadError } from '../components/Panel';
 import { useToast } from '../components/Toast';
-import { Plus, Trash } from '../components/Icons';
+import { Plus } from '../components/Icons';
 
 interface LoadingScreenTip {
   id?: number;
@@ -30,16 +33,20 @@ function blankTip(): LoadingScreenTip {
   };
 }
 
-export function LoadingTips({ embedded }: { embedded?: boolean } = {}) {
+export function LoadingTips() {
   const [tips, setTips] = useState<LoadingScreenTip[] | null>(null);
+  // As the server last had them, to tell which tips have unsaved edits.
+  const [saved, setSaved] = useState<Record<number, string>>({});
   const [err, setErr] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<number | null>(null);
   const toast = useToast();
 
-  useEffect(() => {
+  const load = () => {
     get<LoadingScreenTip[]>('/loadingscreentips')
-      .then(setTips)
+      .then(list => { setTips(list); setSaved(Object.fromEntries(list.map(t => [t.id, JSON.stringify(t)]))); setErr(null); })
       .catch(e => setErr((e as Error).message));
-  }, []);
+  };
+  useEffect(load, []);
 
   const update = (idx: number, next: LoadingScreenTip) => {
     if (!tips) return;
@@ -53,36 +60,17 @@ export function LoadingTips({ embedded }: { embedded?: boolean } = {}) {
     setTips(tips.filter((_, i) => i !== idx));
   };
 
-  const addNew = async () => {
-    try {
-      const created = await api<LoadingScreenTip>('/loadingscreentips', {
-        method: 'POST',
-        body: blankTip(),
-      });
-      setTips([...(tips ?? []), created]);
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    }
-  };
+  // Stays here until it is saved, so players never get an empty tip.
+  const addNew = () => setTips([blankTip(), ...(tips ?? [])]);
 
   const save = async (idx: number) => {
     if (!tips) return;
     const t = tips[idx];
     try {
-      if (t.id) {
-        const saved = await api<LoadingScreenTip>(`/loadingscreentips/${t.id}`, {
-          method: 'PUT',
-          body: t,
-        });
-        update(idx, saved);
-      } else {
-        const saved = await api<LoadingScreenTip>('/loadingscreentips', {
-          method: 'POST',
-          body: t,
-        });
-        update(idx, saved);
-      }
-      toast.push('Saved', 'success');
+      const now = await api<LoadingScreenTip>(t.id ? `/loadingscreentips/${t.id}` : '/loadingscreentips', { method: t.id ? 'PUT' : 'POST', body: t });
+      setTips(list => list && list.map(x => (x === t ? now : x)));
+      setSaved(s => ({ ...s, [now.id!]: JSON.stringify(now) }));
+      toast.push(`Saved “${now.title || 'untitled'}”.`, 'success');
     } catch (e) {
       toast.push((e as Error).message, 'error');
     }
@@ -91,70 +79,62 @@ export function LoadingTips({ embedded }: { embedded?: boolean } = {}) {
   const remove = async (idx: number) => {
     if (!tips) return;
     const t = tips[idx];
-    if (!confirm(`Delete tip "${t.title || '(untitled)'}"?`)) return;
     try {
       if (t.id) await api(`/loadingscreentips/${t.id}`, { method: 'DELETE' });
       removeLocal(idx);
-      toast.push('Deleted', 'success');
+      toast.push('Tip deleted.', 'success');
     } catch (e) {
       toast.push((e as Error).message, 'error');
     }
   };
 
-  const addBtn = <button onClick={addNew} className="btn-primary text-xs"><Plus /> Add tip</button>;
-
   return (
     <div>
-      {embedded ? (
-        <div className="flex justify-end mb-3">{addBtn}</div>
-      ) : (
-        <PageHeader
-          title="Loading screen tips"
-          blurb="The list the watch fetches from cdn.localhost/config/LoadingScreenTipData on every dorm load. Edit, upload an image, or scope a tip to specific rooms — saves are live immediately."
-          actions={addBtn}
-        />
-      )}
-
-      {err && (
-        <div className="card border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger mb-4">
-          {err}
-        </div>
-      )}
-
-      {tips === null && !err && (
-        <div className="card !p-6 text-center text-xs text-ink-400">Loading tips…</div>
-      )}
-
-      {tips && tips.length === 0 && (
-        <div className="card !p-6 text-center text-xs text-ink-400">
-          No tips yet — add one with the button above.
-        </div>
-      )}
+      <PageHeader
+        title="Loading tips"
+        blurb="Shown on the loading screen. Changes reach players the next time they load a room."
+        actions={<button type="button" onClick={addNew} className="btn-primary" disabled={!tips}><Plus /> Add a tip</button>}
+      />
+      {err && <LoadError what="the tips" error={err} onRetry={load} className="mb-3.5" />}
+      {tips === null && !err && <Loading what="tips" />}
+      {tips?.length === 0 && <div className="card"><Empty title="No tips yet" blurb="Players see a plain loading screen." /></div>}
 
       {tips && (
-        <div className="space-y-3">
+        <div className="grid gap-3.5">
           {tips.map((t, i) => (
             <TipEditor
               key={t.id ?? `new-${i}`}
               tip={t}
+              changed={!t.id || saved[t.id] !== JSON.stringify(t)}
               onChange={next => update(i, next)}
               onSave={() => save(i)}
-              onRemove={() => remove(i)}
+              onRemove={() => (t.id ? setDeleting(i) : removeLocal(i))}
             />
           ))}
         </div>
       )}
+      <Confirm
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        title="Delete this tip"
+        body={<>“{deleting !== null && tips?.[deleting]?.title || 'Untitled'}” is gone for good. To only hide it, turn off “Show this tip”.</>}
+        confirmLabel="Delete tip"
+        destructive
+        onConfirm={() => remove(deleting!)}
+      />
     </div>
   );
 }
 
 function TipEditor({
   tip,
+  changed,
   onChange,
   onSave,
   onRemove,
 }: {
   tip: LoadingScreenTip;
+  changed: boolean;
   onChange: (next: LoadingScreenTip) => void;
   onSave: () => void;
   onRemove: () => void;
@@ -165,7 +145,7 @@ function TipEditor({
 
   const handleFile = async (file: File) => {
     if (!file.type.startsWith('image/')) {
-      toast.push('Please pick an image file', 'error');
+      toast.push('Choose a picture.', 'error');
       return;
     }
     setUploading(true);
@@ -177,7 +157,7 @@ function TipEditor({
         { method: 'POST', formData: fd, timeoutMs: 60_000 },
       );
       onChange({ ...tip, imageName: res.imageName });
-      toast.push(res.reused ? 'Image already on file — reused' : `Uploaded (${(res.bytes / 1024).toFixed(0)} KB)`, 'success');
+      toast.push('Picture added. Save the tip to keep it.', 'success');
     } catch (e) {
       toast.push((e as Error).message, 'error');
     } finally {
@@ -189,121 +169,47 @@ function TipEditor({
   const preview = imageCdnUrl(tip.imageName, 'width=160&sig=p1');
 
   return (
-    <div className="card !p-4 space-y-3">
-      <div className="flex gap-3">
-        <div
-          className="shrink-0 size-24 rounded bg-ink-900 border border-ink-800 overflow-hidden flex items-center justify-center cursor-pointer hover:border-brand-500"
-          onClick={() => fileInput.current?.click()}
-          title="Click to upload"
-        >
-          {preview ? (
-            <img src={preview} className="size-full object-cover" alt="" />
-          ) : (
-            <span className="text-[10px] text-ink-500 px-1 text-center">{uploading ? 'Uploading…' : 'Pick image'}</span>
-          )}
+    <section className="card p-4 sm:px-[18px]" aria-label={tip.title || 'New tip'}>
+      <div className="flex flex-col gap-4 sm:flex-row">
+        <div className="shrink-0">
+          <button type="button" onClick={() => fileInput.current?.click()} disabled={uploading} className="flex size-28 items-center justify-center overflow-hidden rounded-md bg-ink-850 text-[13px] text-ink-400 hover:text-ink-50">
+            {preview ? <img src={preview} className="size-full object-cover" alt="Picture of this tip. Choose another." /> : uploading ? 'Uploading…' : 'Add a picture'}
+          </button>
+          {tip.imageName && <button type="button" onClick={() => onChange({ ...tip, imageName: '' })} className="link mt-1.5 !text-[13px]">Remove picture</button>}
+          <input ref={fileInput} type="file" accept="image/*" className="hidden" aria-label="Picture" onChange={e => { const f = e.target.files?.[0]; if (f) handleFile(f); }} />
         </div>
-        <input
-          ref={fileInput}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          onChange={e => { const f = e.target.files?.[0]; if (f) handleFile(f); }}
-        />
-        <div className="flex-1 space-y-2">
-          <input
-            value={tip.title}
-            onChange={e => onChange({ ...tip, title: e.target.value })}
-            placeholder="Tip title (shown bold on the splash)"
-            className="input text-sm w-full"
-            maxLength={128}
-          />
-          <textarea
-            value={tip.message}
-            onChange={e => onChange({ ...tip, message: e.target.value })}
-            placeholder="Tip body (the actual text the player reads)"
-            className="input text-xs w-full"
-            rows={2}
-            maxLength={512}
-          />
-          <div className="flex gap-1.5 items-center">
-            <button
-              type="button"
-              onClick={() => fileInput.current?.click()}
-              disabled={uploading}
-              className="btn-secondary text-xs"
-            >
-              {uploading ? 'Uploading…' : preview ? 'Replace image' : 'Upload image'}
-            </button>
-            {tip.imageName && (
-              <button
-                type="button"
-                onClick={() => onChange({ ...tip, imageName: '' })}
-                className="btn-ghost text-xs text-danger"
-              >
-                Clear image
-              </button>
-            )}
-            <span className="font-mono text-[11px] text-ink-400 truncate flex-1" title={tip.imageName}>
-              {tip.imageName || <span className="italic text-ink-600">no image</span>}
-            </span>
-          </div>
+        <div className="grid min-w-0 flex-1 gap-3">
+          <label className="block">
+            <span className="label mb-1 block">Title</span>
+            <input value={tip.title} onChange={e => onChange({ ...tip, title: e.target.value })} className="input" maxLength={128} />
+          </label>
+          <label className="block">
+            <span className="label mb-1 block">Text</span>
+            <textarea value={tip.message} onChange={e => onChange({ ...tip, message: e.target.value })} className="input" rows={2} maxLength={512} />
+          </label>
+          <label className="block">
+            <span className="label mb-1 block">Only while loading these rooms (optional)</span>
+            <input value={tip.roomNamesCsv} onChange={e => onChange({ ...tip, roomNamesCsv: e.target.value })} placeholder="DormRoom,MakerRoom" className="input" />
+          </label>
+          <details>
+            <summary className="link w-fit cursor-pointer">More options</summary>
+            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              {([['sortOrder', 'Order', 0], ['context', 'Context number', 0], ['platformMask', 'Platform mask', -1]] as const).map(([key, label, fallback]) => (
+                <label key={key} className="block">
+                  <span className="label mb-1 block">{label}</span>
+                  <input type="number" value={tip[key]} onChange={e => { const n = parseInt(e.target.value, 10); onChange({ ...tip, [key]: Number.isNaN(n) ? fallback : n }); }} className="input" />
+                </label>
+              ))}
+            </div>
+          </details>
         </div>
       </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
-        <label className="flex flex-col gap-1">
-          <span className="text-ink-400">Room scope (csv, optional)</span>
-          <input
-            value={tip.roomNamesCsv}
-            onChange={e => onChange({ ...tip, roomNamesCsv: e.target.value })}
-            placeholder="DormRoom,MakerRoom"
-            className="input text-xs"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-ink-400">Context (int)</span>
-          <input
-            type="number"
-            value={tip.context}
-            onChange={e => onChange({ ...tip, context: parseInt(e.target.value) || 0 })}
-            className="input text-xs"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-ink-400">Platform mask</span>
-          <input
-            type="number"
-            value={tip.platformMask}
-            onChange={e => onChange({ ...tip, platformMask: parseInt(e.target.value) || -1 })}
-            className="input text-xs"
-          />
-        </label>
-        <label className="flex flex-col gap-1">
-          <span className="text-ink-400">Sort order</span>
-          <input
-            type="number"
-            value={tip.sortOrder}
-            onChange={e => onChange({ ...tip, sortOrder: parseInt(e.target.value) || 0 })}
-            className="input text-xs"
-          />
-        </label>
+      <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-ink-800 pt-3">
+        <label className="mr-auto flex items-center gap-2"><input type="checkbox" checked={tip.isActive} onChange={e => onChange({ ...tip, isActive: e.target.checked })} /> Show this tip</label>
+        {changed && <span className="mr-1 text-[13px] text-ink-400">Not saved yet</span>}
+        <button type="button" onClick={onRemove} className="btn-warn">{tip.id ? 'Delete…' : 'Discard'}</button>
+        <button type="button" onClick={onSave} className="btn-primary" disabled={!changed || uploading}>Save</button>
       </div>
-
-      <div className="flex items-center gap-3">
-        <label className="flex items-center gap-1.5 text-xs text-ink-300 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={tip.isActive}
-            onChange={e => onChange({ ...tip, isActive: e.target.checked })}
-          />
-          Active (served to watch)
-        </label>
-        <div className="flex-1" />
-        <button onClick={onSave} className="btn-primary text-xs">Save</button>
-        <button onClick={onRemove} className="btn-ghost text-xs text-danger" title="Delete tip">
-          <Trash />
-        </button>
-      </div>
-    </div>
+    </section>
   );
 }

@@ -111,6 +111,12 @@ The post-consolidation discipline:
 3. **Data transforms** (renames of seed rows, backfills, etc.) go in
    `LegacyUpgrades.cs` as new private methods, NOT as new migrations.
    They run on every boot and are idempotent.
+4. **Every new column, table or index also needs an `Ensure*Async` step**
+   in `Startup/DatabaseBootstrap.cs`, for Postgres and for SQLite. A
+   migration only builds new databases: on one that already exists,
+   Postgres skips migrations and SQLite marks them as applied without
+   running them. `SchemaBootstrapParityTests` checks tables and columns
+   for both.
 
 ## Regenerating Initial from scratch
 

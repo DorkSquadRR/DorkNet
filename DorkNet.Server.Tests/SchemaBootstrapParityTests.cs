@@ -22,8 +22,10 @@ namespace DorkNet.Server.Tests;
 /// The two mechanisms, and the invariant each test asserts:
 ///
 /// <list type="number">
-/// <item><b>SQLite</b> applies committed EF migrations via <c>Database.Migrate()</c>.
-/// So the migration history alone must be able to build the current model.</item>
+/// <item><b>SQLite</b> applies committed EF migrations via <c>Database.Migrate()</c>
+/// on a NEW database only. For one that already exists, boot marks every
+/// migration as applied without running it, so it too depends on the
+/// <c>Ensure*</c> helpers.</item>
 /// <item><b>Postgres</b> is <c>EnsureCreated</c>-only and NEVER replays
 /// migrations. A database created before a column existed only gets it from an
 /// idempotent <c>Ensure*</c> ALTER in <see cref="DorkNet.Server.Startup"/>'s
@@ -60,7 +62,7 @@ public sealed class SchemaBootstrapParityTests
         await db.Database.MigrateAsync();
 
         var actual = await ReadSqliteSchemaAsync(connection);
-        var (patchedTables, patchedColumns) = ReadBootstrapPatches(postgresOnly: false);
+        var (patchedTables, patchedColumns) = ReadBootstrapPatches(provider: null);
         var missing = new List<string>();
 
         foreach (var entity in db.Model.GetEntityTypes())
@@ -105,22 +107,25 @@ public sealed class SchemaBootstrapParityTests
     }
 
     /// <summary>Every column added AFTER the Initial migration must also be
-    /// added by an idempotent Postgres <c>ALTER</c> in DatabaseBootstrap.
+    /// added by an idempotent <c>ALTER</c> in DatabaseBootstrap, for both
+    /// providers.
     ///
-    /// Postgres never replays migrations, so a migration alone reaches only
-    /// brand-new databases. A production database created before the column
+    /// Neither replays migrations on a database that already exists, so a
+    /// migration alone reaches only brand-new ones. A production database created before the column
     /// existed gets it from the Ensure* helpers or not at all — the exact hole
     /// that broke matchmake/dorm (PrivateInstances.RoomCode),
     /// club/home/me (Clubs.ClubChatEnabled) and the chat inbox
     /// (ChatMessages.ModerationState).</summary>
-    [Fact]
-    public void Post_initial_columns_are_patched_for_existing_postgres_databases()
+    [Theory]
+    [InlineData("postgres")]
+    [InlineData("sqlite")]
+    public void Post_initial_columns_are_patched_for_existing_databases(string provider)
     {
         var migrations = FindRepoDirectory("DorkNet.Server", "Migrations");
-        var (patchedTables, patchedColumns) = ReadBootstrapPatches(postgresOnly: true);
+        var (patchedTables, patchedColumns) = ReadBootstrapPatches(provider);
 
         // Anything AddColumn'd by a migration other than Initial post-dates the
-        // baseline, so an existing Postgres database will not have it.
+        // baseline, so an existing database will not have it.
         var gaps = new List<string>();
         foreach (var file in Directory.GetFiles(migrations, "*.cs"))
         {
@@ -154,12 +159,11 @@ public sealed class SchemaBootstrapParityTests
 
         Assert.True(gaps.Count == 0,
             $"""
-             {gaps.Count} schema change(s) reach new databases only.
+             {gaps.Count} schema change(s) reach new {provider} databases only.
 
-             The Postgres path is EnsureCreated-only and never replays
-             migrations, so a migration alone does NOT add these to a database
-             that already exists — a deployed server will throw
-             "column does not exist" on every request that touches them.
+             A database that already exists never replays migrations, so a
+             migration alone does NOT add these to it — a deployed server will
+             throw "column does not exist" on every request that touches them.
 
              Add an idempotent ALTER/CREATE to an Ensure*Async helper in
              DorkNet.Server/Startup/DatabaseBootstrap.cs for:
@@ -175,12 +179,11 @@ public sealed class SchemaBootstrapParityTests
     /// strings, so a quoted identifier appears as two literal quote characters
     /// (<c>""Playlists""</c>).
     ///
-    /// <paramref name="postgresOnly"/> keys off <c>IF NOT EXISTS</c>: the
-    /// Postgres branch uses it, while the SQLite branch omits it and swallows
-    /// the duplicate-column error instead. So requiring it isolates the branch
-    /// that an existing Postgres database actually depends on.</summary>
+    /// <paramref name="provider"/> keys off <c>IF NOT EXISTS</c>: the Postgres
+    /// branch uses it, while the SQLite branch omits it and swallows the
+    /// duplicate-column error instead. Null reads both.</summary>
     private static (HashSet<string> Tables, HashSet<string> Columns) ReadBootstrapPatches(
-        bool postgresOnly)
+        string? provider)
     {
         var bootstrap = Path.Combine(
             FindRepoDirectory("DorkNet.Server", "Startup"), "DatabaseBootstrap.cs");
@@ -191,7 +194,12 @@ public sealed class SchemaBootstrapParityTests
         // up as either two quote characters (verbatim, @"... ""X"" ...") or one
         // (raw, """... "X" ..."""). Accept either.
         const string Q = "\"{1,2}";
-        var ifNotExists = postgresOnly ? @"IF\s+NOT\s+EXISTS\s+" : @"(?:IF\s+NOT\s+EXISTS\s+)?";
+        var ifNotExists = provider switch
+        {
+            "postgres" => @"IF\s+NOT\s+EXISTS\s+",
+            "sqlite" => "",
+            _ => @"(?:IF\s+NOT\s+EXISTS\s+)?",
+        };
 
         var columns = Regex
             .Matches(sql,

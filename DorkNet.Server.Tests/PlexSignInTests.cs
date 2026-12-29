@@ -130,6 +130,38 @@ public sealed partial class PlexTests
     }
 
     [Fact]
+    public async Task A_change_from_before_another_one_is_refused()
+    {
+        using var tv = new FakeTv { Claimed = true };
+        using var factory = new DorkNetServerFactory();
+        using var app = tv.Host(factory);
+        var admin = await AdminAsync(app, factory, tv, admin: true);
+        await admin.SignInAsync();
+
+        // Another admin picks another server while Plex is asked.
+        void SwitchDuring(string path) => tv.Meanwhile = async asked =>
+        {
+            if (asked != path) return;
+            tv.Meanwhile = null;
+            await using var scope = app.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+            var row = await db.PlexAccount.SingleAsync();
+            (row.ServerId, row.WatcherId, row.UpdatedAt) = (row.ServerId + "-other", null, row.UpdatedAt.AddSeconds(1));
+            await db.SaveChangesAsync();
+            await app.Services.GetRequiredService<PlexConnections>().ReloadAsync(default);
+        };
+        SwitchDuring("/api/home/users/2/switch");
+        await admin.Fails("server-changed", HttpMethod.Put, "watcher", new { User = "2" });
+        Assert.Equal(JsonValueKind.Null, (await admin.Json(HttpMethod.Get, "")).GetProperty("Watcher").ValueKind);
+
+        await admin.Json(HttpMethod.Put, "server", new { Id = FakeTv.Main });
+        await admin.Send(HttpMethod.Put, "libraries", new { Ids = (string[]?)null }); // drops what is cached
+        SwitchDuring("/library/sections");
+        await admin.Fails("server-changed", HttpMethod.Get, "libraries");
+        Assert.Null(tv.Meanwhile);
+    }
+
+    [Fact]
     public async Task A_server_is_picked_at_an_address_that_answers_as_it()
     {
         using var tv = new FakeTv { Claimed = true, Servers = 2 };
@@ -321,6 +353,7 @@ public sealed partial class PlexTests
         public bool Down { get; set; }
         public bool Refuses { get; set; }
         public string? Dead { get; set; }
+        public Func<string, Task>? Meanwhile { get; set; } // before anything is answered
         public int Servers { get; init; } = 1;
         public string AccountToken { get; set; } = "account-token";
         public List<string> Requests { get { lock (_requests) return [.. _requests]; } }
@@ -344,6 +377,7 @@ public sealed partial class PlexTests
             var query = HttpUtility.ParseQueryString(url.Query);
             var token = req.Headers.TryGetValues(PlexService.TokenHeader, out var sent) ? sent.Single() : null;
             lock (_requests) _requests.Add(url.Host == "plex.tv" ? $"{req.Method} {url.AbsolutePath}" : url.AbsoluteUri);
+            if (Meanwhile is { } happens) await happens(url.AbsolutePath);
             if (url.Host == "plex.tv")
             {
                 Assert.Equal("https", url.Scheme);

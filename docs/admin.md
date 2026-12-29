@@ -59,31 +59,119 @@ that outer check.
 
 ## Navigation
 
-| Section | Routes | Workflows |
+![Overview: server checks, players online, reports, live rooms and admin activity](images/admin/overview.png)
+
+A menu on the left lists every page, with counts for players online, bans,
+live rooms, open reports and server problems. On a phone it opens from the
+menu button. The search box at the top (`Ctrl K`, or `/` outside a field)
+finds players, rooms, pages and single settings, and acts on a player by
+name.
+
+![Typing "kick fern" in the search box offers to kick that player](images/admin/search.png)
+
+| Group | Page | Route | What it does |
+|---|---|---|---|
+| | Overview | `/` | Server checks, players online against last week, reports waiting, live rooms, latest admin activity |
+| | Reports | `/reports` | Report queue grouped per player; ban, close or dismiss, one or many at once |
+| People | Players | `/players` | Every account with search, filters, sorting and bulk actions |
+| | One player | `/players/:id` | History (reports, bans, rooms, purchases, requests), account facts, admin notes, account tools |
+| | Bans | `/bans` | Banned players and addresses |
+| | Sign-up codes | `/signup-codes` | Single-use account codes |
+| Rooms | Live rooms | `/live` | Open instances, who is in them, close one |
+| | All rooms | `/rooms`, `/rooms/:id?tab=roles` | Room list and room details |
+| | Import a room | `/import-room`, `/import-room-legacy` | `.zip` export, or loose `.room` files |
+| In the game | Announcements | `/announcements` | Message to everyone online, maintenance countdown |
+| | Store | `/store` | Prices, what is on sale and where ([below](#store-store)) |
+| | Plex | `/plex` | Plex account, server, libraries and watch history ([below](#plex-on-video-players-plex)) |
+| | Community board | `/community` | The board in every dorm |
+| | Loading tips | `/loading-tips` | Loading screen tips |
+| | Charades words | `/charades` | 3D Charades word lists |
+| Server | Health | `/health` | Checks, slowest and failing requests, recent failures |
+| | Requests | `/requests` | One player's recent requests |
+| | Admin activity | `/activity` | Everything admins did |
+| | Settings | `/settings` | Server switches, sign-in provider, Play menu tags, Rec Center doors, base rooms, weekly challenges, game values, circuit limits |
+| | Client tests | `/tests` | QA test cases and their GitHub issues |
+
+Pages refresh themselves every 10 to 60 seconds while they are visible.
+Filters, tabs and sorting live in the address, so a view can be bookmarked.
+Addresses from earlier versions (`/content?tab=tips`, `/players?tab=bans`,
+`/logs`, …) redirect to the page that replaced them; the list is in
+`admin-ui/src/App.tsx`.
+
+More pictures: [Reports](images/admin/reports.png),
+[Players](images/admin/players.png), [one player](images/admin/player.png),
+[Store](images/admin/store.png), [Health](images/admin/health.png),
+[Settings](images/admin/settings.png), [dark theme](images/admin/overview-dark.png),
+[phone](images/admin/phone.png). They show made-up players.
+
+The build refers to its files relatively, so it also works under a path
+prefix. `StaticHostExtensions.IndexFor` rewrites those references for
+addresses more than one level deep, so `/players/12` can be opened directly.
+
+### Theme
+
+The page follows the operating system's light or dark theme until someone
+picks one from the account menu. The script in `index.html` applies the saved
+`dorknet.admin.theme` before the first paint. Colours are RGB channels in
+`admin-ui/src/index.css`; the strongest text is `ink-50` and the page
+background `ink-950` in both themes. Text is Public Sans, with system fonts
+while it loads.
+
+## Operations data
+
+`Services/Operations` records what the dashboard shows. `OperationsWorker`
+saves every 15 seconds and prunes hourly:
+
+| Table | Holds | Kept |
 |---|---|---|
-| Overview | `/` | Live ops dashboard, online players, active sessions, quick kick/ban/broadcast actions |
-| Moderation | `/players` | Player directory, bans, reports, per-player ban/grant/gift/password/avatar/account/Plex actions |
-| Activity | `/activity` | Admin audit log, per-player request logs, QA test cases + GitHub issue linking |
-| Content | `/rooms`, `/rooms/:id`, `/import-room`, `/content` | Room list/detail, room import, instances, leaderboards, community board, loading tips, 3D Charades word lists |
-| Operations | `/broadcast`, `/settings` | Server broadcast, server toggles (signups, everyone-is-friends, profanity filter, imported-room version clamp), signup codes, weekly challenges, Play menu tags, Rec Center doors, game config values |
+| `ServerSamples` | Players online and rooms open | 62 days |
+| `RequestMetrics` | Requests, failures and response times per route, in five-minute slots | 8 days |
+| `RequestFailures` | Requests that ended in a 5xx or an exception, with secrets redacted | 8 days |
+| `PlayerActivity` | Online, offline, room joins and purchases per player | 90 days |
+| `PlayerNotes` | Notes admins leave about a player | Until deleted |
 
-Several older admin URLs are kept as redirects:
+Charts start empty on the first run and fill as the server runs. Endpoints,
+all under `/api/admin/v1`: `summary`, `overview`, `health`,
+`health/requests`, `players/table`, `players/{id}/summary`,
+`players/{id}/history`, `players/{id}/notes`, `notes/{id}`, `reports/queue`,
+`reports/close`, `bans`, `activity`, `search`. `reports/queue?about=player-12`
+(or `room-`, `invention-`, `event-`) keeps the reports about one thing.
 
-| Old route | Current route |
-|---|---|
-| `/bans` | `/players?tab=bans` |
-| `/reports` | `/players?tab=reports` |
-| `/gift`, `/passwords`, `/grants` | `/players` |
-| `/audit` | `/activity?tab=audit` |
-| `/logs` | `/activity?tab=logs` |
-| `/rr-originals`, `/instances`, `/leaderboards` | `/rooms` |
-| `/community` | `/content?tab=community` |
-| `/loading-tips` | `/content?tab=tips` |
-| `/signup-codes` | `/settings?tab=signup` |
+`players/{id}/gift` takes an optional `RequestId` (a UUID). Sending the same
+one to the same player again answers with the gift already sent, so trying
+again after a lost answer never gives something twice.
 
-`/import-room-legacy` still exists for the legacy room importer.
+## Sign-in provider (`/settings#sign-in`)
 
-## 3D Charades word lists (`/content?tab=charades`)
+Shows how [external sign-in](deploy.md#external-sign-in-openid-connect) is set
+up: whether the provider answers right now, its issuer, client ID and scopes,
+how many players linked an account, and the callback addresses to register.
+`GET /api/admin/v1/settings/sign-in` serves it. It is read only, because the
+values come from the server's environment, and it reports only whether a
+client secret is set, never the secret.
+
+## Store (`/store`)
+
+One row per item, with its colours folded into it. Click a price to change it
+in place, use the switch to put an item on sale or hide it, or open the item
+for one colour's price, the shop that sells it, an end date and its name.
+Tick several rows to change them together. **Bought** counts the last 30 days.
+
+- `GET /api/admin/v1/store` lists every item.
+- `POST /api/admin/v1/store/change` takes `{Ids, Price, CurrencyType,
+  IsActive, Storefront, AvailableUntil, NoEnd, Name}`. Fields left out stay as
+  they are; `NoEnd` removes the end date. It changes every listed item or, if
+  anything is refused, none, and writes one activity entry.
+
+Prices start at 1 token when an item is first added and are never touched
+again: a restart keeps what an admin set. Items the server ships with can be
+hidden but not deleted, because startup would add them back. **Never shown**
+lists rows the 2023 client can't display.
+
+A player who has the shop open while a price goes up is not charged the new
+price; the purchase is refused and the game says the price has changed.
+
+## 3D Charades word lists (`/charades`)
 
 The March 2023 client fetches a charades deck at card-box spawn from
 `GET api/activities/charades/v1/words/{source}`, where `{source}` is one
@@ -93,7 +181,7 @@ il2cpp dump). The response is a JSON array of
 `{ "EN_US": "<phrase>", "Difficulty": <int> }` (`Difficulty` is the client
 `CNMMMNJJDMM` enum: 0 easy, 1 hard, 10 very hard, 20 icebreaker).
 
-The admin tab exposes:
+The page has:
 
 - A **library** of unlimited named word lists (`CharadesWordListEntity`
   rows), each with a per-card difficulty. Paste-import accepts one phrase
@@ -108,18 +196,57 @@ Three built-in lists (Default / April Fools / Icebreakers) are seeded on
 first boot and bound to their slots. Seeding is idempotent — admin edits
 survive restarts.
 
-## Plex on video players (`/players`)
+## Plex on video players (`/plex`)
 
-The **Plex on video players** checkbox in a player's detail card lets them
-browse the connected Plex server in the watch, in any room with a Remote Video
-Player. In a room they own they play titles for the room; elsewhere they can
+Connects one Plex server, so players can browse it on the watch and play
+titles on a Remote Video Player. What players see is in
+[`docs/deploy.md`](deploy.md#plex-on-remote-video-players).
+
+**Sign in with Plex** opens Plex's own page in a new tab, and this page asks
+the server every two seconds until Plex says it's done. The password never
+passes through DorkNet. After that:
+
+- **Server**: which of the account's servers to use. Finding the best
+  address for it can take 15 seconds. Another server starts with all its
+  libraries and nobody's watching recorded.
+- **Libraries**: all of them, including ones added later, or only the ones
+  picked here.
+- **Record watching as**: nobody (the default) or one Plex Home user.
+  Whatever any room plays then shows up in that user's Plex history and
+  Continue Watching. A user with a PIN needs it once, when they are picked. It
+  goes to Plex and is neither saved nor written to a log.
+- **Sign out** stops Plex for everyone in the game, unless the environment
+  still has Plex settings; the server then goes back to those.
+
+A server set up through `DorkNet__Plex__*` keeps working and shows as set up
+in the environment. Signing in replaces those settings. Signing in again with the same account
+keeps the choices; another account starts over.
+
+Everything is under `api/admin/v1/plex`; ids are strings.
+
+| Request | Does |
+|---|---|
+| `GET` | `{Source, Account, Server, Watcher}`. `Source` is `none`, `environment` or `account`; `Server` and `Watcher` carry an `Error` sentence when something is wrong. The server may still work, slowly, through Plex's relay |
+| `DELETE` | Signs out |
+| `POST sign-in`, `POST sign-in/check` `{Id}` | Starts a sign-in and gives its `Url`; then `waiting`, `done` or `expired` |
+| `GET servers`, `PUT server` `{Id}` | Servers of the account, and which one is used |
+| `GET libraries`, `PUT libraries` `{Ids, Server}` | `{Server, All, Items}`; `Ids: null` means all. `Server` is the one the ids were read from; `server-changed` when another is in use by now |
+| `GET users`, `PUT watcher` `{User, Pin}` | Plex Home users, and whose watching is recorded; `User: null` means nobody |
+
+A refusal is `422 {Error, Message}` and trouble at Plex `502`; the page shows
+`Message` as it is. Every change is in the admin activity.
+
+### Who can use it
+
+Admins always can. For anyone else, turn on **Plex on video players** under
+**Role and access** on the player's page (`PlayerEntity.CanUsePlex`, off by
+default). In a room they own they play titles for the room; elsewhere they can
 only suggest them to its owners. It also gives them their own **Continue
-watching** and **History**. Watching what's on in a room needs no permission, and
-its owners can let everyone there control it. It is stored in `PlayerEntity.CanUsePlex`, off by default, and
-checked on every request, so taking it away works at once. Admins always have
-access. Changes are in the audit log. What is already playing keeps playing
-until its link expires. Without a configured Plex server the switch does
-nothing; see [`docs/deploy.md`](deploy.md#plex-on-remote-video-players).
+watching** and **History**. Watching what's on in a room needs no permission,
+and its owners can let everyone there control it.
+
+It is checked on every request, so taking it away works at once, but what is
+already playing keeps playing until its link expires.
 
 ## YouTube on video players
 
@@ -128,9 +255,12 @@ Video Players. They are on by default, for every room's owners and co-owners,
 with or without a Plex server. The video goes from YouTube straight to each
 player's PC; this server only signs which one is on, and never contacts
 YouTube. Turning them off refuses new ones at once and skips those in queues.
-What is on plays to its end. Endpoint: `POST api/admin/v1/settings/youtube`
-with `{"Disabled": bool}`, in the audit log as `youtube_disabled` or
-`youtube_enabled`.
+What is on plays to its end.
+
+The switch is **YouTube on video players** under **Server** in Settings
+(`/settings`), also when Plex isn't connected. Endpoint:
+`POST api/admin/v1/settings/youtube` with `{"Disabled": bool}`, in the audit
+log as `youtube_disabled` or `youtube_enabled`.
 
 ## Profanity filter toggle (`/settings`)
 
@@ -381,7 +511,7 @@ QA test cases can file and track GitHub issues. Configure with:
 endpoints answer `503` with the reason, and the background reconciler logs once
 and idles. A server with no GitHub credentials is a normal deployment.
 
-UI: **Activity → Test cases** (`/activity?tab=testcases`). File or unlink an
+UI: **Client tests** (`/tests`). File or unlink an
 issue per case, or reconcile them all. The buttons disable themselves with an
 explanation when GitHub is unconfigured rather than failing on click.
 

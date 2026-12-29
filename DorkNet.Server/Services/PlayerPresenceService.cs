@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using DorkNet.Server.Controllers.Match;
+using DorkNet.Server.Services.Operations;
 using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 
@@ -50,6 +51,7 @@ public class PlayerPresenceService
     private readonly ConcurrentDictionary<long, DateTimeOffset> _localBootDormGraceExpires = new();
     private readonly ConcurrentDictionary<long, DateTimeOffset> _localNoRoomExpires = new();
     private readonly IConnectionMultiplexer? _redis;
+    private readonly OperationsRecorder? _operations;
     private readonly ILogger<PlayerPresenceService>? _log;
 
     /// <summary>
@@ -89,14 +91,17 @@ public class PlayerPresenceService
 
     public PlayerPresenceService(
         IConnectionMultiplexer? redis = null,
-        ILogger<PlayerPresenceService>? log = null)
+        ILogger<PlayerPresenceService>? log = null,
+        OperationsRecorder? operations = null)
     {
+        _operations = operations;
         _redis = redis;
         _log = log;
     }
 
     public void SetRoom(long playerId, RoomInstanceDto room)
     {
+        if (room is not null) _operations?.JoinedRoom(playerId, room.RoomId, room.RoomInstanceId, room.Name);
         if (_redis is { } mux)
         {
             try

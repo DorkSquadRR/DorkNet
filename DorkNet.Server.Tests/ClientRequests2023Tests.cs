@@ -92,22 +92,23 @@ public sealed class ClientRequests2023Tests(DorkNetServerFactory factory) : ICla
     // ── Store ────────────────────────────────────────────────────────────
 
     [Theory]
-    [InlineData(0, 40, 409)]   // can't afford it
-    [InlineData(100, 1, 409)]  // the tile showed an old price
-    [InlineData(100, 40, 200)]
-    public async Task Buying_fails_out_loud_when_it_did_not_happen(long balance, int shownPrice, int expected)
+    [InlineData(0, 40, 2)]   // can't afford it
+    [InlineData(100, 1, 6)]  // the tile showed an old price
+    [InlineData(100, 40, 0)]
+    public async Task Buying_says_why_when_it_did_not_happen(long balance, int shownPrice, int reason)
     {
         using var player = await TestPlayer.SignInAsync(factory);
         await SetBalanceAsync(player, balance);
         var slug = $"consumable-{Guid.NewGuid():N}";
         var item = await factory.AddAsync(new StoreItemEntity { Slug = slug, DisplayName = "Snack", Price = 40, CurrencyType = 2, IsActive = true });
 
-        var (status, _) = await player.JsonAsync(HttpMethod.Post, "api", "api/storefronts/v2/buyItem",
+        // The game picks its message from this; a failed request only gets a general one.
+        var (status, body) = await player.JsonAsync(HttpMethod.Post, "api", "api/storefronts/v2/buyItem",
             new { StorefrontType = 1, CurrencyType = 2, PurchasableItemId = item.Id, RequestedPrice = shownPrice });
 
-        Assert.Equal(expected, status);
-        Assert.Equal(expected == 200, await factory.DbAsync(db => db.PlayerInventory.AnyAsync(i => i.PlayerId == player.Id && i.ItemSlug == slug)));
-        Assert.Equal(expected == 200 ? balance - 40 : balance, await BalanceAsync(player));
+        Assert.Equal((200, reason), (status, Prop(Prop(body, "BalanceUpdates")[0], "UpdateResponse").GetInt32()));
+        Assert.Equal(reason == 0, await factory.DbAsync(db => db.PlayerInventory.AnyAsync(i => i.PlayerId == player.Id && i.ItemSlug == slug)));
+        Assert.Equal(reason == 0 ? balance - 40 : balance, await BalanceAsync(player));
     }
 
     [Fact]

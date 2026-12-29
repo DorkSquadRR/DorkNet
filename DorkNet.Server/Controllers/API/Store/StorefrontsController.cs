@@ -435,7 +435,7 @@ public class StorefrontsController(
 
         var amount = body?.Amount ?? 0L;
         if (amount == 0) return Ok(new { Added = 0L });
-        var newBalance = await level.GrantCurrencyAsync(playerId, type, amount, $"balanceAddType:{me}");
+        var newBalance = await level.GrantCurrencyAsync(playerId, type, amount, $"balanceAddType:{me}", isPurchase: false);
         return Ok(new
         {
             CurrencyType = type,

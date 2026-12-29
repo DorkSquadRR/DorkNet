@@ -559,7 +559,7 @@ DorkNet__Plex__OriginalBitrate=40000
 ```
 
 Nobody has access until you give it: tick **Plex on video players** on the
-player in the admin panel ([`docs/admin.md`](admin.md#plex-on-video-players-players)).
+player in the admin panel ([`docs/admin.md`](admin.md#plex-on-video-players-plex)).
 Admins always have it.
 
 **What is stored.** The sign-in is one row in the database (`PlexAccount`). Its

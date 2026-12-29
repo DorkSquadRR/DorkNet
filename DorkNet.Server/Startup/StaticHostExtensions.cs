@@ -139,9 +139,21 @@ public static class StaticHostExtensions
                     hdrs.CacheControl = "no-cache, no-store, must-revalidate";
                     hdrs.Pragma = "no-cache";
                     hdrs.Expires = "0";
-                    await using var stream = index.CreateReadStream();
-                    await stream.CopyToAsync(ctx.Response.Body);
+                    using var reader = new StreamReader(index.CreateReadStream());
+                    await ctx.Response.WriteAsync(IndexFor(path, await reader.ReadToEndAsync(ctx.RequestAborted)), ctx.RequestAborted);
                 });
             });
+    }
+
+    /// <summary>The built index.html names its files relative to itself
+    /// (<c>./assets/…</c>), so it also works under a path prefix. Opened at a
+    /// deeper address such as <c>/players/12</c>, those would be looked up in
+    /// <c>/players/assets/</c>; this points them back up to where they are.</summary>
+    public static string IndexFor(string path, string html)
+    {
+        var depth = path.TrimStart('/').Count(c => c == '/');
+        if (depth == 0) return html;
+        var up = string.Concat(Enumerable.Repeat("../", depth));
+        return html.Replace("=\"./", $"=\"{up}");
     }
 }
