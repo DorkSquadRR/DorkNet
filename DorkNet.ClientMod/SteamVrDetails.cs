@@ -2,11 +2,16 @@
 // wide and a tall picture. Started outside Steam the game has none of them,
 // only an entry SteamVR makes up from the exe's name ("system.generated...").
 //
-// We describe that same entry in an application manifest, so the player's
-// SteamVR settings for the game stay with it. It's a temporary one: SteamVR
-// forgets it when it closes. An entry of any other kind, like the one of a game
-// Steam started, isn't ours to change.
-// (2023-03-21: Valve.VR.OpenVR.Applications; tried with SteamVR 2.x)
+// The dashboard never shows a picture for an entry of that kind, so we describe
+// one of our own in an application manifest and tell SteamVR that this process
+// is it. It's a temporary one: SteamVR forgets it when it closes. A game that
+// has another entry, like one Steam started, keeps it.
+//
+// A manifest has a field for the tall picture too, but SteamVR 2.19 mixes up
+// what's in it and then shows neither. It does find the tall one by itself,
+// next to a wide one with a name like these two have.
+// (2023-03-21: Valve.VR.OpenVR.Applications; SteamVR 2.19: systemui.js looks
+// for "system.generated" in the key, and vrserver.exe for "_capsule_main.png")
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -17,7 +22,8 @@ namespace DorkNet.ClientMod;
 
 internal static class SteamVrDetails
 {
-    private const string MadeUp = "system.generated.", Wide = "steamvr-wide.png", Tall = "steamvr-tall.png";
+    private const string MadeUp = "system.generated.", Ours = "dorknet.game";
+    private const string Wide = "steamvr_capsule_main.png", Tall = "steamvr_portrait_main.png";
     private const string Name = "DorkNet", About = "Rec Room on a DorkNet server.";
 
     private static string? _folder;
@@ -36,6 +42,7 @@ internal static class SteamVrDetails
             if (b.Missing.Count > 0) throw new MissingMemberException("this game version lacks " + string.Join(", ", b.Missing));
             var applications = b.Applications.Invoke(null, null) ?? throw new InvalidOperationException("SteamVR has no list of games");
             var key = b.KeyOf(applications, Environment.ProcessId);
+            if (key == Ours) return;
             if (!key.StartsWith(MadeUp, StringComparison.Ordinal))
             {
                 Mod.Log.Msg($"[logo] SteamVR knows this game as {key}; its name and pictures stay");
@@ -45,8 +52,9 @@ internal static class SteamVrDetails
             Directory.CreateDirectory(folder);
             foreach (var picture in new[] { Wide, Tall }) File.WriteAllBytes(Path.Combine(folder, picture), TitleLogo.File(picture));
             var manifest = Path.Combine(folder, "dorknet.vrmanifest");
-            File.WriteAllText(manifest, Manifest(key, Environment.ProcessPath!, folder));
+            File.WriteAllText(manifest, Manifest(Environment.ProcessPath!, folder));
             var problem = Convert.ToInt32(b.Add.Invoke(applications, new object[] { manifest, true }));
+            if (problem == 0) problem = Convert.ToInt32(b.Identify.Invoke(applications, new object[] { (uint)Environment.ProcessId, Ours }));
             Mod.Log.Msg(problem == 0 ? "[logo] SteamVR shows DorkNet's name and pictures for the game" : $"[logo] SteamVR didn't take our name and pictures (error {problem})");
         }
         catch (Exception ex)
@@ -56,15 +64,14 @@ internal static class SteamVrDetails
         }
     }
 
-    internal static string Manifest(string key, string game, string pictures)
+    internal static string Manifest(string game, string pictures)
     {
         var entry = new Dictionary<string, object>
         {
-            ["app_key"] = key,
+            ["app_key"] = Ours,
             ["launch_type"] = "binary",
             ["binary_path_windows"] = game,
             ["image_path"] = Path.Combine(pictures, Wide),
-            ["image_path_capsule"] = Path.Combine(pictures, Tall),
             ["strings"] = new Dictionary<string, object> { ["en_us"] = new Dictionary<string, string> { ["name"] = Name, ["description"] = About } },
         };
         // Without it SteamVR would lose track of the game's controls.
@@ -78,7 +85,7 @@ internal static class SteamVrDetails
     {
         private const int Longest = 128; // k_unMaxApplicationKeyLength
 
-        public readonly MethodInfo Applications, Add;
+        public readonly MethodInfo Applications, Add, Identify;
         private readonly MethodInfo _keyOf, _read;
         private readonly Type _text;
 
@@ -87,6 +94,7 @@ internal static class SteamVrDetails
             Applications = M(T("Valve.VR.OpenVR"), "get_Applications");
             var applications = T("Valve.VR.CVRApplications");
             Add = M(applications, "AddApplicationManifest", "String", "Boolean");
+            Identify = M(applications, "IdentifyApplication", "UInt32", "String");
             var keyOf = M(applications, "GetApplicationKeyByProcessId", "UInt32", "StringBuilder", "UInt32");
             _text = keyOf?.GetParameters()[1].ParameterType!; // the game's own StringBuilder
             _read = M(_text, "ToString"); // C#'s own would give the type's name
