@@ -73,4 +73,8 @@
     </Reference>
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="dorknet-logo.png" LogicalName="dorknet-logo.png" />
+  </ItemGroup>
+
 </Project>

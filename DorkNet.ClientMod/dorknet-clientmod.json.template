@@ -5,6 +5,8 @@
   "WatchVideoPage": true,
   "MpvPlayer": true,
   "YouTube": true,
+  "DarkMode": true,
+  "DorkNetLogo": true,
   "EnableDebugConsole": false,
   "DebugConsoleToggleKey": "BackQuote",
   "DevCommands": [],

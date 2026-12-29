@@ -40,7 +40,7 @@ internal class WatchUi : Plex.Bindings
     private object? _workbench;
 
     private readonly MethodInfo _translateFrom; // the game's own addition to TextMeshPro
-    private readonly MethodInfo _getName, _dontDestroy, _destroyNow, _instantiate, _load;
+    private readonly MethodInfo _getName, _dontDestroy, _setHideFlags, _destroyNow, _instantiate, _load;
     private readonly MethodInfo _componentsIn, _addComponent, _activeSelf, _il2CppType, _typeName;
     private readonly MethodInfo _parent, _setParent, _child, _childCount, _setIndex, _index;
     private readonly MethodInfo _anchorMin, _anchorMax, _pivot, _anchored, _getAnchored, _sizeDelta, _rect, _rectWidth, _rectHeight;
@@ -78,6 +78,7 @@ internal class WatchUi : Plex.Bindings
         var unityObject = T("UnityEngine.Object");
         _getName = M(unityObject, "get_name");
         _dontDestroy = M(unityObject, "DontDestroyOnLoad", "Object");
+        _setHideFlags = M(unityObject, "set_hideFlags", "HideFlags");
         _destroyNow = M(unityObject, "DestroyImmediate", "Object");
         _instantiate = M(unityObject, "Instantiate", "Object", "Transform", "Boolean");
         _load = M(T("UnityEngine.AddressableAssets.Addressables"), "InstantiateAsync", "Object", "Transform", "Boolean", "Boolean");
@@ -684,10 +685,19 @@ internal class WatchUi : Plex.Bindings
     /// <summary>A square texture to show in the game's images, for good.</summary>
     protected object NewSprite(object texture, int size)
     {
-        _dontDestroy.Invoke(null, new[] { texture });
+        Keep(texture);
         var sprite = _newSprite.Invoke(null, new[] { texture, _newRect.Invoke(new object[] { 0f, 0f, (float)size, (float)size }), V2(new(0.5f)) })!;
-        _dontDestroy.Invoke(null, new[] { sprite });
+        Keep(sprite);
         return sprite;
+    }
+
+    /// <summary>Keeps a picture or palette made here in memory. The game
+    /// unloads those no object of its own uses, for example when the player
+    /// switches accounts; DontDestroyOnLoad doesn't stop that.</summary>
+    protected void Keep(object asset)
+    {
+        const int dontUnloadUnusedAsset = 32;
+        _setHideFlags.Invoke(asset, new[] { Value(_setHideFlags, dontUnloadUnusedAsset) });
     }
 
     /// <summary>Shows a JPEG or PNG in one of the game's picture frames;
