@@ -90,13 +90,15 @@ public sealed partial class PlexAccounts(
         if (row is null || row.AccountId != account.Id)
         {
             if (row is not null) db.PlexAccount.Remove(row);
-            await db.SaveChangesAsync(ct);
+            try { await db.SaveChangesAsync(ct); }
+            catch (DbUpdateConcurrencyException) { return "waiting"; }
             db.PlexAccount.Add(row = new PlexAccountEntity { AccountId = account.Id });
         }
         (row.AccountName, row.AccountToken) = (Short(account.Name), connections.Protect(token));
         var server = row.ServerId is null ? servers.Count == 1 ? servers[0] : null : servers.FirstOrDefault(s => s.Id == row.ServerId);
         if (server is not null && await FindAsync(server, ct) is { } address) Use(row, server, address);
-        await SaveAsync(row, adminId, "plex_sign_in", row.AccountName, ct);
+        try { await SaveAsync(row, adminId, "plex_sign_in", row.AccountName, ct); }
+        catch (DbUpdateConcurrencyException) { return "waiting"; } // the page asks again, and gets it from what is stored then
         return "done";
     }
 
@@ -131,7 +133,9 @@ public sealed partial class PlexAccounts(
     {
         var server = connections.Current ?? throw NoServer();
         var shared = server.Shared;
-        return (server.Library, shared is null, (await plex.GetAllSectionsAsync(ct)).Select(s => (s, shared?.Invoke(s) ?? true)).ToList());
+        var sections = await plex.GetAllSectionsAsync(ct);
+        if (connections.Current?.Library != server.Library) throw ServerChanged(); // these may be of either
+        return (server.Library, shared is null, sections.Select(s => (s, shared?.Invoke(s) ?? true)).ToList());
     }
 
     /// <param name="ids">Null for all, also ones added later.</param>
@@ -140,7 +144,7 @@ public sealed partial class PlexAccounts(
     {
         var (row, _) = await SignedInAsync(ct);
         if (serverId is not null && row.ServerId is not null && serverId != row.ServerId)
-            throw new PlexProblemException("server-changed", "The Plex server was changed meanwhile. Pick the libraries again.");
+            throw ServerChanged();
         if (row.ServerId is null || connections.Current?.Library != row.ServerId) throw NoServer();
         IReadOnlyList<PlexSection>? picked = null;
         if (ids is not null)
@@ -149,9 +153,10 @@ public sealed partial class PlexAccounts(
             if (picked.Count == 0) throw new PlexProblemException("none-selected", "Pick at least one library.");
         }
         row.Libraries = picked is null ? null : string.Join(',', picked.Select(s => s.Id.ToString(CultureInfo.InvariantCulture)));
-        await SaveAsync(row, adminId, "plex_libraries", picked is null ? "all" : string.Join(", ", picked.Select(s => s.Title)), ct);
+        await SaveAsync(row, adminId, "plex_libraries", picked is null ? "" : string.Join(", ", picked.Select(s => s.Title)), ct);
     }
 
+    private static PlexProblemException ServerChanged() => new("server-changed", "The Plex server was changed meanwhile. Pick the libraries again.");
     private static PlexProblemException NoServer() => new("not-signed-in", "Sign in to Plex and pick a server first.");
 
     /// <summary>Another server has other libraries, and its own tokens.</summary>
@@ -251,7 +256,7 @@ public sealed partial class PlexAccounts(
         }
         (row.WatcherId, row.WatcherName, row.WatcherError) = (id, name, null);
         row.WatcherToken = access is null ? null : connections.Protect(access);
-        await SaveAsync(row, adminId, "plex_watcher", name ?? "nobody", ct);
+        await SaveAsync(row, adminId, "plex_watcher", name ?? "", ct);
     }
 
     /// <summary>A Home user's own token only works on plex.tv; their list of
@@ -279,6 +284,10 @@ public sealed partial class PlexAccounts(
         await RowAsync(ct) is { } row && connections.Unprotect(row.AccountToken) is { } token
             ? (row, token) : throw new PlexProblemException("not-signed-in", "Sign in to Plex first.");
 
+    /// <summary>Throws <see cref="DbUpdateConcurrencyException"/> when the
+    /// row was changed since it was read: asking Plex takes a while, and what
+    /// it said may be about a server that isn't in use any more.</summary>
+    /// <param name="reason">Empty for all libraries, or for no watcher.</param>
     private async Task SaveAsync(PlexAccountEntity? row, long adminId, string action, string reason, CancellationToken ct)
     {
         if (row is not null) row.UpdatedAt = DateTime.UtcNow;

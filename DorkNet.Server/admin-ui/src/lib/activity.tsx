@@ -153,8 +153,8 @@ export function activitySentence(e: Entry, names: { players?: Names; rooms?: Nam
     case 'update_charades_list': return <>changed the Charades list “{why}”</>;
     case 'plex_sign_in': return why ? <>connected the Plex account {why}</> : 'connected Plex';
     case 'plex_server': return <>chose the Plex server {why}</>;
-    case 'plex_libraries': return why === 'all' ? 'let players browse every Plex library' : <>let players browse these Plex libraries: {why}</>;
-    case 'plex_watcher': return why === 'nobody' ? 'stopped recording Plex watching' : <>recorded Plex watching as {why}</>;
+    case 'plex_libraries': return why ? <>let players browse these Plex libraries: {why}</> : 'let players browse every Plex library';
+    case 'plex_watcher': return why ? <>recorded Plex watching as {why}</> : 'stopped recording Plex watching';
     case 'import_charades_list': return <>imported words into the Charades list “{why}”</>;
     default: return `${e.action.replaceAll('_', ' ')}${e.targetName ? `: ${e.targetName}` : ''}`;
   }

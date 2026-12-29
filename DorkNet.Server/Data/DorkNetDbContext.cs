@@ -131,7 +131,11 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
             e.HasIndex(x => new { x.PlayerId, x.Library, x.Title }).IsUnique();
             e.HasIndex(x => new { x.PlayerId, x.UpdatedAt });
         });
-        modelBuilder.Entity<PlexAccountEntity>().Property(x => x.Id).ValueGeneratedNever();
+        modelBuilder.Entity<PlexAccountEntity>(e =>
+        {
+            e.Property(x => x.Id).ValueGeneratedNever();
+            e.Property(x => x.UpdatedAt).IsConcurrencyToken(); // every change sets it
+        });
 
         // SQLite-specific NOCASE collation works via UseCollation; Postgres
         // doesn't have NOCASE. Provider-conditional helper applied to the
