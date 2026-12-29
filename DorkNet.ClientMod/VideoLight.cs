@@ -94,7 +94,11 @@ internal sealed unsafe class VideoLight
     /// <param name="screen">The gadget's screen, a GameObject.</param>
     public void Update(object gadget, object screen, float now)
     {
-        if (_off) return;
+        if (_off)
+        {
+            if (_objects[0] is not null) Close(); // an error with another video turned them all off
+            return;
+        }
         try
         {
             if (Ready() is not { } b) return;
@@ -176,7 +180,12 @@ internal sealed unsafe class VideoLight
         Vector3 At(float x, float z) => b.Read(b.TransformPoint.Invoke(plane, new[] { b.Vector(new(x, 0, z)) })!);
         var (left, top, middle) = (At(PlaneHalf, 0), At(0, -PlaneHalf), At(0, 0));
         var (width, height) = (2 * Vector3.Distance(left, middle), 2 * Vector3.Distance(top, middle));
-        _area = width * height;
+        var area = width * height;
+        if (Math.Abs(area - _area) > _area * 0.01f)
+        {
+            _area = area; // another size gives another brightness, also in the same colours
+            Array.Fill(_put, new Vector3(-1));
+        }
 
         var facing = b.Rotation(b.ComponentTransform.Invoke(gadget, null)!);
         var forward = Vector3.Transform(Vector3.UnitZ, facing) * InFront;
@@ -208,8 +217,9 @@ internal sealed unsafe class VideoLight
     {
         for (var i = 0; i < _objects.Length; i++)
         {
-            if (_objects[i] is { } made && !b.IsNull(made)) b.Destroy.Invoke(null, new[] { made });
+            var made = _objects[i];
             (_objects[i], _places[i], _lights[i]) = (null, null, null);
+            if (made is not null && !b.IsNull(made)) b.Destroy.Invoke(null, new[] { made });
         }
     }
 

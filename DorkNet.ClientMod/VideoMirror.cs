@@ -220,6 +220,7 @@ internal sealed unsafe class VideoMirror
     /// <param name="eye">Where the player looks from.</param>
     public void Update(object screen, Vector3 eye, float now)
     {
+        if (_off && _surfaces.Count > 0) Close(); // an error with another video turned them all off
         if (_off || !_seen) return;
         try
         {
@@ -394,7 +395,7 @@ internal sealed unsafe class VideoMirror
             if (pieces.Sum(p => (p.To.X - p.From.X) * (p.To.Y - p.From.Y)) >= MinArea)
                 found.Add(new(middle, hit.Normal, across, gloss, pieces));
         }
-        var layout = string.Join("; ", found.Select(f => $"{f.Point:0.00} {f.Normal:0.00} {f.Gloss.Straight} {string.Join(" ", f.Pieces.Select(p => $"{p.From:0.0}{p.To:0.0}"))}"));
+        var layout = string.Join("; ", found.Select(f => $"{f.Point:0.00} {f.Normal:0.00} {f.Gloss.Clear} {f.Gloss.Straight} {f.Gloss.Soft} {string.Join(" ", f.Pieces.Select(p => $"{p.From:0.0}{p.To:0.0}"))}"));
         if (layout == _layout || !b.IsNull(screenObject) && layout.Length == 0 && _surfaces.Count == 0)
         {
             _layout = layout.Length == 0 ? "none" : layout;
@@ -512,10 +513,11 @@ internal sealed unsafe class VideoMirror
 
     private void Remove(Bindings b)
     {
-        foreach (var made in _surfaces.SelectMany(s => s.Everything))
-            if (!b.IsNull(made)) b.Destroy.Invoke(null, new[] { made });
+        var all = _surfaces.SelectMany(s => s.Everything).ToList();
         _surfaces.Clear();
         (_layout, _search, _nextSearch) = ("", null, 0);
+        foreach (var made in all)
+            if (!b.IsNull(made)) b.Destroy.Invoke(null, new[] { made });
     }
 
     private static Bindings? Ready()
