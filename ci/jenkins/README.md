@@ -19,7 +19,7 @@ read, and the same files are kept as Jenkins artifacts
 
 | Download | What it is | Built from |
 |---|---|---|
-| `DorkNet-2023.03-PC-Full.zip` | the stock Steam build with the patcher applied, your config, and its `global-metadata.dat` pointed at your server (`tools/patch_metadata.py`); ready to run | `tools/build_pc.py client` → `dorknet-client-march_2023_03_21.zip` |
+| `DorkNet-2023.03-PC-Full.zip` | the stock Steam build with the patcher applied, your config, and its `global-metadata.dat` pointed at your server (`tools/patch_metadata.py`), with DorkNet's icon on the exe; ready to run | `tools/build_pc.py client` → `dorknet-client-march_2023_03_21.zip` |
 | `DorkNet-2023.03-PC-Patch.zip` | MelonLoader, mpv, yt-dlp, mod, config template, Steam stub, `manifest.json`; no game files | `tools/build_pc.py patcher` → `dorknet-clientpatch-march_2023_03_21.zip` |
 | `DorkNet-2023.03-Quest.xapk` | patched APK + OBB, for the browser installer or SideQuest | `DorkNet.Quest/scripts/build.py build` → `DorkNet-Quest-<ver>/DorkNet-<ver>.xapk` |
 | `DorkNet-2023.03-Quest-Installer.zip` | `install.cmd` / `install.ps1` / `install.sh` + README, unzipped next to the `.xapk` | the same package folder |
@@ -78,9 +78,9 @@ Resolve a table for another build locally with `build.py build --dump-cs`.
 
 - **Push** to the branch (GitHub webhook) builds only for client-facing
   changes, and only the platform they touch:
-  - `DorkNet.ClientMod/`, `tools/build_pc.py` and `tools/patch_metadata.py`
-    (plus its tests, `tools/test_patch_metadata.py`, which every PC build runs
-    first) rebuild PC;
+  - `DorkNet.ClientMod/`, `tools/build_pc.py`, `tools/patch_metadata.py`,
+    `tools/patch_icon.py` (plus their tests, `tools/test_patch_*.py`, which
+    every PC build runs first) and `tools/dorknet.ico` rebuild PC;
   - `DorkNet.Quest/` rebuilds Quest and the Steam Frame version, and so do the `DorkNet.ClientMod/`
     files compiled into it (`MpvPlayer.cs`, `MpvScreens.cs`, `Plex.cs`,
     `Spinner.cs`, `VideoLight.cs`, `VideoMirror.cs`, `VideoRoom.cs`,
@@ -92,7 +92,9 @@ Resolve a table for another build locally with `build.py build --dump-cs`.
   under the job's **Git** source, add **Additional Behaviours → Polling
   ignores commits in certain paths** with included regions
   `DorkNet[.]ClientMod/.*`, `DorkNet[.]Quest/.*`, `tools/build_pc[.]py`,
-  `tools/patch_metadata[.]py`, `tools/test_patch_metadata[.]py` (one per line) and excluded region `.*[.](md|markdown)`. The filter compares against the
+  `tools/patch_metadata[.]py`, `tools/test_patch_metadata[.]py`,
+  `tools/patch_icon[.]py`, `tools/test_patch_icon[.]py`,
+  `tools/dorknet[.]ico` (one per line) and excluded region `.*[.](md|markdown)`. The filter compares against the
   last build's checkout, so the pipeline keeps it and deletes only `out/`
   and its scratch folders after each run; without a checkout, Jenkins treats
   every push as a change.

@@ -8,8 +8,8 @@
             saying where each piece goes. No game files.
 
   client    a ready-to-run client: a stock Rec Room build with a patcher zip
-            applied the way the launcher applies it, plus your config. It
-            contains the game's own files, so keep it private.
+            applied the way the launcher applies it, plus your config and
+            DorkNet's icon on the exe (patch_icon.py). It contains the game's own files, so keep it private.
 
 Runs on Windows, Linux and macOS. `patcher` needs the .NET SDK (the mod
 builds against MelonLoader's own DLLs, so no Rec Room install is needed) and
@@ -36,6 +36,7 @@ import zipfile
 from pathlib import Path
 from typing import NoReturn
 
+import patch_icon
 import patch_metadata
 
 REPO = Path(__file__).resolve().parent.parent
@@ -341,7 +342,17 @@ def cmd_client(a: argparse.Namespace) -> None:
             for line in report:
                 print(f"    {line}")
 
-        # 4. zip
+        # 4. DorkNet's icon on the game.
+        for game in games:
+            try:
+                patched, _ = patch_icon.patch_bytes((install / game).read_bytes(), patch_icon.ICON.read_bytes())
+            except patch_icon.PatchError as ex:
+                print(f"    {game} keeps its icon: {ex}")
+            else:
+                (install / game).write_bytes(patched)
+                print(f"    DorkNet's icon -> {game}")
+
+        # 5. zip
         key = patcher_zip.stem.removeprefix("dorknet-clientpatch-")
         out = Path(a.output_zip) if a.output_zip else REPO / "dist" / f"dorknet-client-{key}.zip"
         step(f"zipping -> {out}")
