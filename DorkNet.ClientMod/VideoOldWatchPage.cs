@@ -14,8 +14,8 @@
 //   • Buttons, text field, slider and labels are copies from the events page.
 //
 // Old pages don't scroll and have no drop-downs. Lists turn over like there,
-// with buttons at the bottom, and a choice gets a page of its own, with Back
-// leading to where it was opened.
+// with arrows at the top right, and a choice gets a page of its own, with
+// Back leading to where it was opened.
 //
 // The page is drawn anew a few times a second: each part says where it goes
 // and what it shows (see Board), and only what changed reaches the game.
@@ -28,200 +28,15 @@ using System.Text.Json.Nodes;
 
 namespace DorkNet.ClientMod;
 
-/// <summary>Building blocks of the old watch.</summary>
-internal sealed class OldWatchUi : WatchUi
-{
-    /// <summary>TextMeshPro's numbers for where a text goes.</summary>
-    public enum Align { Left = 513, Middle = 514, Right = 516, TopLeft = 257 }
-
-    private readonly MethodInfo _top, _onStack, _push, _pop, _pages, _pageName, _pagePrefab;
-    private readonly MethodInfo _prepare, _setHeader, _background, _setBackground, _scanline, _setScanline, _setTitle, _back;
-    private readonly MethodInfo _setKeyClick, _setBaseColor, _state, _repaint, _pressed, _pointedAt;
-    private readonly MethodInfo _oldWholeSteps, _slid, _slideMoved, _slideLeft;
-    private readonly MethodInfo _fontSize, _autoSize, _smallest, _largest, _align;
-    private readonly ConstructorInfo _newKeyClick, _newSlid, _newSlide;
-    private readonly Type _pageType, _homeType, _headerType, _keyType, _keyBase, _slider3dType, _handleType;
-
-    public OldWatchUi(Func<string, Type?> resolve) : base(resolve)
-    {
-        var watch = T("RecRoom.Core.WatchUI");
-        _top = M(watch, "PeekFlow");
-        _onStack = M(watch, "IsFlowOnStack", "StackedUIFlowBase");
-        _push = M(watch, "PushFlow", "StackedUIFlowBase", "String");
-        _pop = M(watch, "PopFlow");
-        _pages = M(watch, "get_flowResources");
-        var page = T("AGUI.StackedUI.StackedUIBase+FlowPrefabResourceReference");
-        _pageName = M(page, "get_TypeName");
-        _pagePrefab = M(page, "NJPKDACAEMF");
-
-        _pageType = T("WatchUIFlow");
-        _homeType = T("AGUI.StackedUI.HomeScreenFlow");
-        _prepare = M(_pageType, "Initialize", "StackedUIBase");
-        _setHeader = M(_pageType, "set_screenHeader", "ScreenHeader");
-        (_background, _setBackground) = (M(_pageType, "get_backgroundColor"), M(_pageType, "set_backgroundColor", "Color"));
-        (_scanline, _setScanline) = (M(_pageType, "get_largeScanlineColor"), M(_pageType, "set_largeScanlineColor", "Color"));
-        _headerType = T("ScreenHeader");
-        _setTitle = M(_headerType, "set_Title", "String");
-        _back = M(_headerType, "Button_Back");
-
-        _keyType = T("AGUI.StackedUI.Button3D");
-        _setKeyClick = M(_keyType, "set_OnClick", "OnButton3DClick");
-        _newKeyClick = C(ParameterType(_setKeyClick));
-        _keyBase = T("AGUI.StackedUI.Button3DBase");
-        _setBaseColor = M(_keyBase, "set_BaseColor", "Color");
-        _state = M(_keyBase, "get_currentSelectionState");
-        _repaint = M(_keyBase, "DoStateTransition", "SelectionState", "Boolean");
-        _pressed = M(_keyBase, "get_ButtonPressed");
-        _pointedAt = M(_keyBase, "get_PointerPressed");
-
-        _slider3dType = T("AGUI.StackedUI.Slider3D");
-        _handleType = T("SliderHandleButton");
-        _oldWholeSteps = M(_slider3dType, "set_UseWholeNumbers", "Boolean");
-        _slid = M(_slider3dType, "set_onValueChanged", "SliderEvent");
-        _slideMoved = M(_slider3dType, "set_OnSlider3DValueChanged", "OnSlider3DValueUpdateEvent");
-        _slideLeft = M(_slider3dType, "set_OnSlider3DReleased", "OnSlider3DValueUpdateEvent");
-        (_newSlid, _newSlide) = (C(ParameterType(_slid)), C(ParameterType(_slideMoved)));
-
-        _fontSize = M(_textType, "set_fontSize", "Single");
-        _autoSize = M(_textType, "set_enableAutoSizing", "Boolean");
-        _smallest = M(_textType, "set_fontSizeMin", "Single");
-        _largest = M(_textType, "set_fontSizeMax", "Single");
-        _align = M(_textType, "set_alignment", "TextAlignmentOptions");
-        _pictureType = T("UnityEngine.UI.RawImage"); // the old pages show theirs in plain ones
-    }
-
-    // ── The watch ─────────────────────────────────────────────────────────
-
-    /// <summary>The page on show, as a node.</summary>
-    public object? Top(object watch) =>
-        _top.Invoke(watch, null) is { } page && !IsNull(page) ? ComponentTransform.Invoke(page, null) : null;
-
-    public bool IsHome(object page) => Part(page, _homeType) is not null;
-
-    /// <summary>Shows a page made here on top of the others. One that is
-    /// already open further down is returned to.</summary>
-    public void Push(object watch, object page)
-    {
-        var flow = Part(page, _pageType);
-        if (_onStack.Invoke(watch, new[] { flow }) is not true) _push.Invoke(watch, new[] { flow, null });
-        else
-            for (var i = 0; i < 20 && Top(watch) is { } top && !Same(top, page); i++) _pop.Invoke(watch, null);
-    }
-
-    /// <summary>One of the watch's own pages to copy from, which stays as it is.</summary>
-    public object PagePrefab(object watch, string name)
-    {
-        var pages = _pages.Invoke(watch, null);
-        for (var i = 0; i < Count(pages); i++)
-            if (Item(pages, i) is { } page && _pageName.Invoke(page, null) as string == name && _pagePrefab.Invoke(page, null) is { } prefab && !IsNull(prefab))
-                return ComponentTransform.Invoke(prefab, null)!;
-        throw new MissingMemberException($"the old watch has no {name}");
-    }
-
-    /// <summary>An empty page with a header, not open yet. Back does what
-    /// <paramref name="back"/> says; it gets what the button did before.</summary>
-    public object NewPage(object watch, string name, Action<Action> back)
-    {
-        const string like = "PhotoImageScreen";
-        var prefab = PagePrefab(watch, like);
-        var page = Copy(prefab, ComponentTransform.Invoke(watch, null)!, name, null, like);
-        Show(Find(page, "Body"), false);
-        var (flow, from) = (AddPart(page, _pageType), Part(prefab, _pageType)!);
-        var header = PartBelow(page, _headerType);
-        _setHeader.Invoke(flow, new[] { header });
-        _setBackground.Invoke(flow, new[] { _background.Invoke(from, null) });
-        _setScanline.Invoke(flow, new[] { _scanline.Invoke(from, null) });
-        _prepare.Invoke(flow, new[] { watch });
-        Click(Find(page, "BackButton"), () => back(() => _back.Invoke(header, null)));
-        return page;
-    }
-
-    public void Title(object page, string title)
-    {
-        var label = Find(page, "TitleText");
-        Text(label, title); // also sets the direction and adds the letters
-        // The header writes its title again whenever it refreshes.
-        _setTitle.Invoke(PartBelow(page, _headerType), new object[] { InDrawingOrder(title).Text });
-    }
-
-    // ── Parts ─────────────────────────────────────────────────────────────
-
-    public override void Click(object node, Action done)
-    {
-        var click = _newKeyClick.Invoke(null);
-        _addClick.Invoke(click, new[] { _toAction.Invoke(null, new object[] { done }) });
-        _setKeyClick.Invoke(PartBelow(node, _keyType), new[] { click });
-    }
-
-    public override void Usable(object node, bool usable) => _interactable.Invoke(PartBelow(node, _keyBase), new object[] { usable });
-
-    /// <summary>The color of a button, as 0xRRGGBB.</summary>
-    public void Paint(object node, int color)
-    {
-        var key = PartBelow(node, _keyBase);
-        _setBaseColor.Invoke(key, new[] { ColorOf(color) });
-        // It takes that color on when it shows, or when its state changes.
-        if (ActiveInScene.Invoke(Go(node), null) is true) _repaint.Invoke(key, new[] { _state.Invoke(key, null), true });
-    }
-
-    private object ColorOf(int color) =>
-        NewColor.Invoke(new object[] { (color >> 16 & 255) / 255f, (color >> 8 & 255) / 255f, (color & 255) / 255f, 1f });
-
-    /// <summary>How a label writes. With <paramref name="shrink"/> a text that
-    /// is too long gets smaller first, down to that size.</summary>
-    public void Style(object node, float size, Align align, float shrink = 0)
-    {
-        var label = PartBelow(node, _textType);
-        _autoSize.Invoke(label, new object[] { shrink > 0 });
-        _fontSize.Invoke(label, new object[] { size });
-        if (shrink > 0)
-        {
-            _smallest.Invoke(label, new object[] { shrink });
-            _largest.Invoke(label, new object[] { size });
-        }
-        _align.Invoke(label, new[] { Value(_align, (int)align) });
-    }
-
-    public override object Picture(object node, byte[] image)
-    {
-        var (texture, frame) = (Decode(image), PartBelow(node, _pictureType));
-        _setTexture.Invoke(frame, new[] { texture });
-        _setGraphicColor.Invoke(frame, new[] { ColorOf(0xFFFFFF) });
-        return texture;
-    }
-
-    /// <summary>The old slider moves in steps with a mark for each, and tells
-    /// the page it is from.</summary>
-    public override object Slider(object node)
-    {
-        var slider = PartBelow(node, _slider3dType);
-        _oldWholeSteps.Invoke(slider, new object[] { false });
-        _wholeSteps.Invoke(slider, new object[] { false });
-        _slid.Invoke(slider, new[] { _newSlid.Invoke(null) });
-        foreach (var tell in new[] { _slideMoved, _slideLeft }) tell.Invoke(slider, new[] { _newSlide.Invoke(null) });
-        _slideFrom.Invoke(slider, new object[] { 0f });
-        _slideUpTo.Invoke(slider, new object[] { 1f });
-        foreach (var mark in Children(Find(node, "Background")).ToList()) Show(mark, false);
-        return slider;
-    }
-
-    /// <summary>By the pointer, or by a hand on its handle.</summary>
-    public override bool Held(object slider)
-    {
-        if (base.Held(slider)) return true;
-        var handle = PartBelow(ComponentTransform.Invoke(slider, null)!, _handleType);
-        return _pressed.Invoke(handle, null) is true || _pointedAt.Invoke(handle, null) is true;
-    }
-}
-
 internal static partial class VideoWatchPage
 {
     private const float OldLookSeconds = 0.25f, OldDrawSeconds = 0.1f;
-    private const string OldLibraries = "libraries", OldQueue = "queue", OldPeople = "people";
+    private const string OldLibraries = "libraries", OldQueue = "queue", OldPeople = "people", OldSwitches = "switches";
     private const string PickSubtitles = "pick:subtitles", PickSound = "pick:sound", PickQuality = "pick:quality", PickLanguage = "pick:language", PickFound = "pick:found";
 
     private static OldWatchUi? _old;
     private static bool _oldOff, _oldShown;
+    private static int _oldFailures;
     private static float _lookAtOld;
     private static object? _oldHome; // while it is on show
     private static OldHomeButton? _oldButton;
@@ -300,13 +115,19 @@ internal static partial class VideoWatchPage
         }
     }
 
-    /// <summary>Leaves the new watch's page as it is.</summary>
+    /// <summary>One mistake costs the player the view it is in, not the whole
+    /// page; it's gone only when they keep coming. The new watch's page stays
+    /// as it is either way.</summary>
     private static void OldFailed(string doing, Exception ex)
     {
-        (_oldOff, _oldShown) = (true, false);
+        const int tooMany = 5;
+        _oldOff = ++_oldFailures >= tooMany;
         var cause = ex is TargetInvocationException { InnerException: not null } tie ? tie.InnerException! : ex;
-        Mod.Log.Warning($"[watch] no video page on the old watch after an error {doing}: {cause.GetType().Name}: {cause.Message}");
+        Mod.Log.Warning($"[watch] {(_oldOff ? "no video page on the old watch anymore" : "the old watch's video page starts over")} after an error {doing}: {cause.GetType().Name}: {cause.Message}");
         Mod.Log.Warning($"[watch] {ex.StackTrace?.Split('\n').FirstOrDefault(l => l.Contains(nameof(VideoWatchPage)))?.Trim()}");
+        _oldPage?.StartOver();
+        if (!_oldOff) return;
+        _oldShown = false;
         try { _oldButton?.Hide(); }
         catch { /* gone with its page */ }
     }
@@ -370,62 +191,90 @@ internal static partial class VideoWatchPage
         public float Right => X + W;
         public float Bottom => Y + H;
 
-        /// <summary>One of several next to each other, with these shares of the width.</summary>
-        public Box Part(int i, float[] shares, float gap)
+        /// <summary>One of several next to each other.</summary>
+        public Box Part(int i, int of, float gap)
         {
-            var all = W - gap * (shares.Length - 1);
-            var before = shares.Take(i).Sum() / shares.Sum() * all + gap * i;
-            return new(X + before, Y, all * shares[i] / shares.Sum(), H);
+            var width = (W - gap * (of - 1)) / of;
+            return this with { X = X + i * (width + gap), W = width };
         }
     }
 
-    /// <summary>The colors the old pages use for the same things.</summary>
+    /// <summary>The colors the old pages use, one for each kind of button.</summary>
     private static class Paint
     {
-        public const int Tab = 0x0086FF, Picked = 0xFF6400, Tool = 0x6900C1, Card = 0x1D3F8A;
+        public const int Go = 0x0086FF, Main = 0xFF6400, Tool = 0x6900C1; // leads somewhere; picked, or what one came for; does something
     }
 
-    /// <summary>An area to draw on. Between Begin and End everything on it
-    /// says what it is and where; what wasn't mentioned is hidden. Parts are
-    /// kept by name, and only changes reach the game.</summary>
+    /// <summary>An area to draw on, always 1280 wide: the watch's own page is,
+    /// except for the bigger one on a computer screen, where everything grows
+    /// with it. Between Begin and End everything on it says what it is and
+    /// where; what wasn't mentioned is hidden. Parts are kept by name, and
+    /// only changes reach the game.</summary>
     private sealed class Board
     {
-        private const float Edge = 16, SmallerBy = 0.76f;
+        public const float Width = 1280;
+        private const float Edge = 16, SmallerBy = 0.74f;
 
         private sealed class Part
         {
             public object Node = null!, Text = null!;
-            public object? Detail, Picture; // on a button
+            public object? Detail, Picture, Icon; // on a button
             public Frame? Frame;
             public Action? Press;
-            public Box At, PictureAt;
-            public (float Size, OldWatchUi.Align Align, bool Wrap, bool Detailed, float Left, float Height)? Style;
+            public Box At;
+            public (float Size, float Shrink, OldWatchUi.Align Align, bool Wrap)? Style;
+            public (float Size, bool Over, bool Detailed, bool Icon, bool Text, float Width, float Height)? Look;
             public string? Says, Adds;
+            public object? Draws;
             public int Color = -1;
             public bool Usable = true, Used, Shown;
         }
 
         private readonly OldWatchUi _ui;
-        private readonly object _node, _key, _word, _slider, _picture;
+        private readonly object _around, _node, _key, _word, _slider, _picture;
         private readonly Dictionary<string, Part> _parts = new();
+        private (float, float) _fits;
 
-        public Board(OldWatchUi ui, object events, object node)
+        public Board(OldWatchUi ui, object events, object around)
         {
-            (_ui, _node) = (ui, node);
-            _word = ui.Copy(ui.Find(events, "NoCreatedEvents/Text"), node, "Text to copy");
-            _slider = ui.Copy(ui.Find(events, "EventAccessibilitySlider"), node, "Slider to copy");
+            (_ui, _around, _node) = (ui, around, ui.NewNode(around, "Board"));
+            _word = ui.Copy(ui.Find(events, "NoCreatedEvents/Text"), _node, "Text to copy");
+            _slider = ui.Copy(ui.Find(events, "EventAccessibilitySlider"), _node, "Slider to copy");
+            _picture = ui.Copy(ui.Find(events, "[PlayerEventButton]/RoomImage/Image"), _node, "Picture to copy");
+            ui.WholePicture(_picture);
 
-            _key = ui.Copy(ui.Find(events, "NoCreatedEvents/CreateEventButton"), node, "Button to copy", null, "Tooltip");
+            // A button with all it can have: a picture that covers it, an icon,
+            // its name and a second line.
+            _key = ui.Copy(ui.Find(events, "NoCreatedEvents/CreateEventButton"), _node, "Button to copy", null, "Tooltip");
             var text = ui.Find(_key, "BG/Text");
-            _picture = ui.Copy(ui.Find(events, "[PlayerEventButton]/RoomImage/Image"), node, "Picture to copy");
-            var picture = ui.Duplicate(_picture, ui.Parent(text));
-            ui.Rename(picture, "Picture");
-            ui.PlaceBefore(picture, text);
-            ui.Rename(ui.Duplicate(text, ui.Parent(text)), "Detail");
-            ui.Show(ui.Find(_key, "Detail"), false);
+            void Add(object like, string name)
+            {
+                var made = ui.Duplicate(like, ui.Parent(text));
+                ui.Rename(made, name);
+                ui.PlaceBefore(made, text);
+                ui.Show(made, false);
+            }
+            Add(_picture, "Picture");
+            Add(ui.Find(ui.Find(events, "PagingControls/NextButton"), "ImageContainer/Image"), "Icon");
+            Add(text, "Detail");
         }
 
-        public (float Width, float Height) Size => _ui.SizeOf(_node);
+        /// <summary>For parts that aren't drawn anew.</summary>
+        public object Node => _node;
+
+        /// <summary>Takes on the size of the page; its own height, or 0 as long
+        /// as the page isn't laid out.</summary>
+        public float Fit()
+        {
+            var (width, height) = _ui.SizeOf(_around);
+            if (width < 100) return 0;
+            var scale = width / Width;
+            if (_fits == (width, height)) return height / scale;
+            _fits = (width, height);
+            Put(_node, new(0, 0, Width, height / scale));
+            _ui.Scale(_node, scale);
+            return height / scale;
+        }
 
         public void Begin()
         {
@@ -463,16 +312,18 @@ internal static partial class VideoWatchPage
             return part;
         }
 
-        private void Put(object node, Box at) => _ui.Place(node, new(0, 1), new(0, 1), new(0, 1), new(at.X, -at.Y), new(at.W, at.H));
+        public void Put(object node, Box at) => _ui.Place(node, new(0, 1), new(0, 1), new(0, 1), new(at.X, -at.Y), new(at.W, at.H));
 
-        public void Word(string id, Box at, string text, float size = 32, OldWatchUi.Align align = OldWatchUi.Align.Left, bool wrap = false)
+        /// <summary>A text. One that's too long gets smaller first, down to
+        /// <paramref name="shrink"/>.</summary>
+        public void Word(string id, Box at, string text, float size = 32, OldWatchUi.Align align = OldWatchUi.Align.Left, bool wrap = false, float shrink = 0)
         {
             var part = Use(id, _word, at);
-            var style = (size, align, wrap, false, 0f, 0f);
+            var style = (size, shrink, align, wrap);
             if (part.Style != style)
             {
                 part.Style = style;
-                _ui.Style(part.Node, size, align);
+                _ui.Style(part.Node, size, align, shrink);
                 _ui.TextFit(part.Node, wrap);
             }
             if (part.Says != text) _ui.Text(part.Node, part.Says = text);
@@ -484,46 +335,75 @@ internal static partial class VideoWatchPage
             (part.Frame ??= new Frame(part.Node)).Want(_ui, path);
         }
 
-        /// <summary>A button, with its text in the middle; or with a picture on
-        /// the left and up to two texts next to it.</summary>
-        public void Key(string id, Box at, string text, Action press, int color = Paint.Tool, bool usable = true, float size = 34,
-            bool left = false, string detail = "", float pictureWidth = 0, string? picture = null)
+        /// <summary>A button. <paramref name="detail"/> is a second, smaller
+        /// line below the name, or above it if <paramref name="over"/>.</summary>
+        public void Key(string id, Box at, string text, Action press, int color = Paint.Tool, float size = 34,
+            string detail = "", bool over = false, object? icon = null, bool usable = true)
         {
-            var part = Use(id, _key, at);
-            if (part.Text is null)
+            var part = KeyPart(id, at, press, color, usable);
+            var look = (size, over, detail.Length > 0, icon is not null, text.Length > 0, at.W, at.H);
+            if (part.Look != look)
             {
-                (part.Text, part.Detail, part.Picture) = (_ui.Find(part.Node, "BG/Text"), _ui.Find(part.Node, "Detail"), _ui.Find(part.Node, "Picture"));
-                _ui.Click(part.Node, OldSafe(() => part.Press?.Invoke()));
-            }
-            part.Press = press;
-            var from = pictureWidth > 0 ? pictureWidth + Edge : Edge;
-            var style = (size, left ? OldWatchUi.Align.Left : OldWatchUi.Align.Middle, left && pictureWidth > 0, detail.Length > 0, from, at.H);
-            if (part.Style != style)
-            {
-                part.Style = style;
-                var small = size * SmallerBy;
-                // Below its name if there's more to say, which takes one line.
-                _ui.Fill(part.Text, from, Edge, detail.Length > 0 ? 8 : 0, detail.Length > 0 ? small * 1.3f + 10 : 0);
-                _ui.Fill(part.Detail!, from, Edge, at.H - small * 1.3f - 10, 10);
-                _ui.Style(part.Text, size, style.Item2, shrink: left ? 0 : 20);
-                _ui.Style(part.Detail!, small, style.Item2);
-                _ui.TextFit(part.Text, wrap: left && pictureWidth > 0);
-                _ui.TextFit(part.Detail!, wrap: false);
+                part.Look = look;
+                // An icon alone in the middle, or before the name.
+                var left = icon is not null && text.Length > 0 ? at.H * 0.86f : Edge;
+                var side = at.H * (text.Length > 0 ? 0.46f : 0.52f);
+                if (icon is not null) Put(part.Icon!, new(text.Length > 0 ? at.H * 0.34f : (at.W - side) / 2, (at.H - side) / 2, side, side));
+                _ui.Show(part.Icon!, icon is not null);
+
+                var (small, first, second) = (size * SmallerBy, size * 1.25f, size * SmallerBy * 1.3f);
+                var free = (at.H - first - second) / 2; // above and below both lines
+                if (detail.Length == 0) _ui.Fill(part.Text, left, Edge);
+                else if (over) _ui.Fill(part.Text, left, Edge, free + second, free);
+                else _ui.Fill(part.Text, left, Edge, free, free + second);
+                _ui.Style(part.Text, size, OldWatchUi.Align.Middle, shrink: Math.Min(size, 20));
+                _ui.TextFit(part.Text, wrap: false);
+                if (detail.Length > 0)
+                {
+                    if (over) _ui.Fill(part.Detail!, left, Edge, free, free + first);
+                    else _ui.Fill(part.Detail!, left, Edge, free + first, free);
+                    _ui.Style(part.Detail!, small, OldWatchUi.Align.Middle, shrink: Math.Min(small, 18));
+                    _ui.TextFit(part.Detail!, wrap: false);
+                }
                 _ui.Show(part.Detail!, detail.Length > 0);
             }
             if (part.Says != text) _ui.Text(part.Text, part.Says = text);
             if (part.Adds != detail) _ui.Text(part.Detail!, part.Adds = detail);
+            if (icon is not null && !ReferenceEquals(part.Draws, icon)) _ui.Icon(part.Icon!, part.Draws = icon);
+        }
+
+        /// <summary>A button that is a picture; with <paramref name="name"/>
+        /// on it if there is none.</summary>
+        public void Tile(string id, Box at, string? picture, string name, Action press)
+        {
+            var part = KeyPart(id, at, press, Paint.Go, true);
+            if (part.Frame is null)
+            {
+                part.Frame = new Frame(part.Picture!);
+                _ui.Fill(part.Picture!);
+                _ui.Show(part.Picture!, true);
+                _ui.Fill(part.Text, Edge, Edge, Edge, Edge);
+                _ui.Style(part.Text, 28, OldWatchUi.Align.Middle, shrink: 18);
+                _ui.TextFit(part.Text, wrap: true);
+            }
+            part.Frame.Want(_ui, picture);
+            var says = picture is null ? name : "";
+            if (part.Says != says) _ui.Text(part.Text, part.Says = says);
+        }
+
+        private Part KeyPart(string id, Box at, Action press, int color, bool usable)
+        {
+            var part = Use(id, _key, at);
+            if (part.Text is null)
+            {
+                (part.Text, part.Detail) = (_ui.Find(part.Node, "BG/Text"), _ui.Find(part.Node, "BG/Detail"));
+                (part.Picture, part.Icon) = (_ui.Find(part.Node, "BG/Picture"), _ui.Find(part.Node, "BG/Icon"));
+                _ui.Click(part.Node, OldSafe(() => part.Press?.Invoke()));
+            }
+            part.Press = press;
             if (part.Color != color) _ui.Paint(part.Node, part.Color = color);
             if (part.Usable != usable) _ui.Usable(part.Node, part.Usable = usable);
-            if (pictureWidth <= 0 && part.Frame is null) return;
-            var place = new Box(0, 0, pictureWidth, at.H);
-            if (part.PictureAt != place)
-            {
-                Put(part.Picture!, part.PictureAt = place);
-                _ui.Show(part.Picture!, pictureWidth > 0);
-            }
-            part.Frame ??= new Frame(part.Picture!);
-            part.Frame.Want(_ui, pictureWidth > 0 ? picture : null);
+            return part;
         }
 
         /// <summary>A slider there, and its node.</summary>
@@ -534,7 +414,7 @@ internal static partial class VideoWatchPage
         {
             var part = Use(id, _word, at);
             if (part.Style is not null) return part.Node;
-            part.Style = (size, align, false, false, 0, 0);
+            part.Style = (size, 0, align, false);
             _ui.Style(part.Node, size, align);
             _ui.TextFit(part.Node, wrap: false);
             return part.Node;
@@ -553,13 +433,15 @@ internal static partial class VideoWatchPage
         public string PeopleFacts = "";
         public List<UpNextEntry>? Queue; // null: this server has none
         public bool Autoplay;
+        public bool Asked, Known; // the server was asked, and it knows
 
         public OldRoom(string url) => Url = url;
     }
 
     private sealed class OldPage
     {
-        private const float Side = 40, Gap = 16, TabHeight = 78, FieldHeight = 76, PagingHeight = 76, RowHeight = 80;
+        // Buttons are solid: their sides stick out, so they need room between them.
+        private const float Side = 40, Top = 12, Gap = 28, TabHeight = 66, ToolHeight = 62, ArrowWidth = 76, PagerWidth = 300, RowHeight = 76, TallRow = 96;
         private const float AskSeconds = 2, AskAgainSeconds = 10, KeepPickSeconds = 5;
 
         public readonly object Node;
@@ -574,7 +456,7 @@ internal static partial class VideoWatchPage
         }
 
         private readonly OldWatchUi _ui;
-        private readonly object _area, _fieldNode, _field;
+        private readonly object _fieldNode, _field;
         private readonly Board _board;
         private readonly Stack<string> _trail = new(); // where Back leads
         private readonly Dictionary<string, int> _turned = new(); // how far each list was turned
@@ -606,12 +488,13 @@ internal static partial class VideoWatchPage
                 if (_trail.Count > 0) Turn(_trail.Pop());
                 else back();
             })());
-            _area = ui.NewNode(Node, "Videos");
-            ui.Wants(_area, stretchX: 1, stretchY: 1);
+            var area = ui.NewNode(Node, "Videos");
+            ui.Wants(area, stretchX: 1, stretchY: 1);
             var events = ui.PagePrefab(watch, "EventsScreen");
-            _board = new Board(ui, events, _area);
-            _fieldNode = ui.Copy(ui.Find(events, "SearchField/SearchInputField"), _area, "Search", null,
+            _board = new Board(ui, events, area);
+            _fieldNode = ui.Copy(ui.Find(events, "SearchField/SearchInputField"), _board.Node, "Search", null,
                 "ValidatedButtonInputField", "DisabledAltRenderedObject", "AccountRestrictedVisibilityObject");
+            ui.Fill(ui.Find(_fieldNode, "2DPlane/BG")); // sticks out of its button there
             _field = ui.Field(_fieldNode);
             var last = ui.ReadTextSetting.Invoke(null, new object[] { LastLanguage, "" }) as string;
             _language = Array.FindIndex(Languages, l => l.Code == last);
@@ -658,14 +541,23 @@ internal static partial class VideoWatchPage
         }
 
         private static bool Inside(string view) => view.StartsWith(Entry, StringComparison.Ordinal) || view.StartsWith(Clip, StringComparison.Ordinal);
-        private static bool Room(string view) => view is Controls or OldQueue or OldPeople || view.StartsWith("pick:", StringComparison.Ordinal);
+        private static bool Room(string view) => view is Controls or OldQueue or OldPeople or OldSwitches || view.StartsWith("pick:", StringComparison.Ordinal);
+
+        /// <summary>After an error: away from the view that had it.</summary>
+        public void StartOver()
+        {
+            _trail.Clear();
+            (_listing, _room, _film) = (null, new OldRoom(""), null);
+            _view = Room(_view) && Plex.Enabled ? Recent : Controls; // or what is there instead
+            _next = Plex.Now(_ui) + 1;
+        }
 
         public void Update(float now)
         {
             if (now < _next) return;
             _next = now + OldDrawSeconds;
-            var size = _board.Size;
-            if (size.Width < 100) return; // not laid out yet
+            var height = _board.Fit();
+            if (height <= 0) return; // not laid out yet
 
             var watching = Players.Count > 0 && (_owns || _playing);
             var library = Players.Count > 0 && Plex.Enabled;
@@ -686,7 +578,7 @@ internal static partial class VideoWatchPage
             Follow(now, watching);
 
             _board.Begin();
-            var all = new Box(Side, Gap, size.Width - 2 * Side, size.Height - 2 * Gap);
+            var all = new Box(Side, Top, Board.Width - 2 * Side, height - 2 * Top);
             var field = false;
             if (Players.Count == 0 || !watching && !library && !tube)
             {
@@ -698,34 +590,31 @@ internal static partial class VideoWatchPage
             {
                 var listing = Look(_view, now);
                 if (clip && FilmOf(_view[Clip.Length..]) is { } known) listing.Film = known; // more about it comes in
-                Title(listing.Heading ?? listing.Film?.Title ?? "Videos");
+                Title(listing.Heading ?? "Videos");
                 if (listing.Film is { } film) Details(all, film, now);
                 else Cards(all, listing, now);
             }
             else
             {
                 Tabs(all with { H = TabHeight }, watching, library, tube);
-                var rest = new Box(all.X, all.Y + TabHeight + Gap, all.W, all.H - TabHeight - Gap);
-                if (_view == Controls)
-                {
-                    Title(WithSuggestions(NowPlaying));
-                    WhatIsOn(rest, now);
-                }
+                var rest = Below(all, TabHeight);
+                Title("Videos");
+                if (_view == Controls) WhatIsOn(rest, now);
                 else
                 {
                     field = true;
-                    Title("Videos");
-                    Field(rest with { H = FieldHeight }, now);
-                    rest = new Box(rest.X, rest.Y + FieldHeight + Gap, rest.W, rest.H - FieldHeight - Gap);
+                    Field(rest with { H = ToolHeight, W = rest.W - PagerWidth - Gap }, now);
                     var address = _words.Length == 0 ? _view : _view == Tube ? TubeSearch + _words
                         : "search:" + (_words.Length > MaxWords ? _words[..MaxWords] : _words);
                     if (address == OldLibraries) Libraries(rest);
-                    else Cards(rest, Look(address, now), now);
+                    else Cards(rest, Look(address, now), now, tools: true);
                 }
             }
             _ui.Show(_fieldNode, field);
             _board.End();
         }
+
+        private static Box Below(Box all, float height) => new(all.X, all.Y + height + Gap, all.W, all.H - height - Gap);
 
         private void Title(string title)
         {
@@ -754,22 +643,17 @@ internal static partial class VideoWatchPage
             if (library && _anyToContinue == true) tabs.Add(("Continue", Continue));
             if (library) tabs.AddRange(new[] { ("Recent", Recent), ("Library", OldLibraries) });
             if (tube) tabs.Add(("YouTube", Tube));
-            var shares = tabs.Select(t => t.View == Controls ? 1.3f : 1f).ToArray();
             for (var i = 0; i < tabs.Count; i++)
             {
                 var view = tabs[i].View;
                 var on = view == _view || view == OldLibraries && (_view == History || _view.StartsWith(Section, StringComparison.Ordinal));
-                _board.Key("tab " + i, row.Part(i, shares, Gap), tabs[i].Name, () => Tab(view), on ? Paint.Picked : Paint.Tab);
+                _board.Key("tab " + i, row.Part(i, tabs.Count, Gap), tabs[i].Name, () => Tab(view), on ? Paint.Main : Paint.Go, size: 32);
             }
         }
 
         private void Field(Box at, float now)
         {
-            if (at != _fieldAt)
-            {
-                _fieldAt = at;
-                _ui.Place(_fieldNode, new(0, 1), new(0, 1), new(0, 1), new(at.X, -at.Y), new(at.W, at.H));
-            }
+            if (at != _fieldAt) _board.Put(_fieldNode, _fieldAt = at);
             var hint = _view == Tube ? "Search YouTube or paste a link" : "Search films and shows";
             if (hint != _hint) _ui.FieldHint(_field, _hint = hint);
             var typed = _ui.FieldText(_field).Trim();
@@ -785,95 +669,141 @@ internal static partial class VideoWatchPage
                 return;
             }
             const int columns = 3;
-            const float height = 110;
+            const float height = 104;
             var all = _libraries.Select(l => (l.Title, View: Section + l.Id)).Prepend((Title: "History", View: History)).ToList();
-            var (from, to, _) = Turned(area, OldLibraries, all.Count, columns, height, out var width);
+            var grid = Below(area, ToolHeight);
+            var rows = Fits(grid, height);
+            var (from, to, _) = Turned(area, OldLibraries, all.Count, columns * rows);
             for (var i = from; i < to; i++)
             {
                 var (title, view) = all[i];
-                _board.Key("library " + (i - from), Cell(area, i - from, columns, width, height), title, () => Enter(view), i == 0 ? Paint.Tool : Paint.Card);
+                _board.Key("library " + (i - from), Cell(grid, i - from, columns, height), title, () => Enter(view), Paint.Go, size: 38);
             }
         }
 
-        private static Box Cell(Box area, int i, int columns, float width, float height) =>
-            new(area.X + i % columns * (width + Gap), area.Y + i / columns * (height + Gap), width, height);
+        /// <summary>How many rows of that height have room.</summary>
+        private static int Fits(Box area, float height, float gap = Gap) => Math.Max(1, (int)((area.H + gap + 0.5f) / (height + gap)));
 
-        /// <summary>Titles with their picture next to the name: posters three
-        /// in a row, wide pictures two.</summary>
-        private void Cards(Box area, Listing l, float now)
+        /// <summary>The place of one of a list, with <paramref name="gap"/>
+        /// between the rows.</summary>
+        private static Box Cell(Box area, int i, int columns, float height, float gap = Gap)
+        {
+            var row = new Box(area.X, area.Y + i / columns * (height + gap), area.W, height);
+            return row.Part(i % columns, columns, Gap);
+        }
+
+        /// <summary>Titles as on a shelf: two rows of posters, or of wide
+        /// pictures, each with its name below. With <paramref name="tools"/>
+        /// the search field is in the row above.</summary>
+        private void Cards(Box area, Listing l, float now, bool tools = false)
         {
             l.Used = now;
+            var under = Below(area, ToolHeight);
             if (l.Items.Count == 0)
             {
-                Middle(area, WhyEmpty(l));
+                Middle(tools ? under : area, WhyEmpty(l));
                 return;
             }
-            var rows = l.Wide ? 4 : 3;
-            var columns = Math.Max(1, (int)MathF.Round(area.W / (l.Wide ? 590 : 390)));
-            var height = (area.H - PagingHeight - Gap - (rows - 1) * Gap) / rows;
-            var (from, to, more) = Turned(area, l.Address, l.Items.Count, columns, height, out var width, l.Total);
+            const float rowGap = 20, pictureGap = 10, detailHeight = 32;
+            var columns = l.Wide ? 4 : 5;
+            var nameHeight = l.Wide ? 64f : 36f;
+            var words = pictureGap + nameHeight + detailHeight;
+            var width = area.Part(0, columns, Gap).W;
+            var known = Math.Max(l.Items.Count, l.Total);
+
+            var shelf = tools ? under : area;
+            var rows = l.Wide ? Fits(shelf, width * 9 / 16 + words, rowGap) : 2;
+            if (!tools && known > rows * columns)
+            {
+                shelf = under; // the arrows need a row
+                rows = l.Wide ? Fits(shelf, width * 9 / 16 + words, rowGap) : 2;
+                _board.Word("many", area with { H = ToolHeight, W = area.W - PagerWidth - Gap }, $"{known} {(l.Wide ? "videos" : "titles")}", 32);
+            }
+            // As big as fits, in both directions.
+            var height = (shelf.H - (rows - 1) * rowGap) / rows;
+            var picture = l.Wide ? new Box(0, 0, width, width * 9 / 16) : new Box(0, 0, 0, Math.Min(height - words, width * 3 / 2));
+            if (!l.Wide) picture = picture with { W = picture.H * 2 / 3 };
+            height = Math.Min(height, picture.H + words + 24);
+
+            var (from, to, more) = Turned(area, l.Address, l.Items.Count, rows * columns, l.Total);
             if (more && !l.Complete) LoadMore(_ui, l, now);
             for (var i = from; i < to; i++)
             {
-                var item = l.Items[i];
-                _board.Key("card " + (i - from), Cell(area, i - from, columns, width, height), item.Title, () => Enter(item.View), Paint.Card,
-                    size: 30, left: true, detail: item.Detail, pictureWidth: height * (l.Wide ? 16 / 9f : 2 / 3f), picture: item.Picture);
+                var (item, id, at) = (l.Items[i], "title " + (i - from), Cell(shelf, i - from, columns, height, rowGap));
+                _board.Tile(id, picture with { X = at.X + (at.W - picture.W) / 2, Y = at.Y }, item.Picture, item.Title, () => Enter(item.View));
+                var name = new Box(at.X, at.Y + picture.H + pictureGap, at.W, nameHeight);
+                _board.Word(id + " name", name, item.Title, 28, l.Wide ? OldWatchUi.Align.Top : OldWatchUi.Align.Middle, wrap: l.Wide, shrink: 20);
+                _board.Word(id + " detail", new(at.X, name.Bottom, at.W, detailHeight), item.Detail, 23, OldWatchUi.Align.Middle, shrink: 18);
             }
         }
 
-        /// <summary>Which of a list to show, with the buttons to turn it below
-        /// when it doesn't fit; and whether its end is near.</summary>
-        private (int From, int To, bool More) Turned(Box area, string list, int count, int columns, float height, out float width, int total = -1)
+        /// <summary>Which of a list to show with that many on a page, and the
+        /// arrows to turn it at the top right; and whether its end is near.</summary>
+        private (int From, int To, bool More) Turned(Box area, string list, int count, int each, int total = -1)
         {
-            width = (area.W - (columns - 1) * Gap) / columns;
-            var known = Math.Max(count, total);
-            var rows = Math.Max(1, (int)((area.H + Gap + 1) / (height + Gap)));
-            if (known > rows * columns) rows = Math.Max(1, (int)((area.H - PagingHeight + 1) / (height + Gap)));
-            var each = rows * columns;
-            var pages = Math.Max(1, (known + each - 1) / each);
+            var pages = Math.Max(1, (Math.Max(count, total) + each - 1) / each);
             var at = Math.Clamp(_turned.GetValueOrDefault(list), 0, pages - 1);
             if (pages > 1)
             {
-                var row = new Box(area.X, area.Bottom - PagingHeight, area.W, PagingHeight);
-                var shares = new[] { 1f, 1.4f, 1f };
-                _board.Key("previous", row.Part(0, shares, Gap), "Previous", () => TurnTo(list, at - 1), Paint.Tab, at > 0);
-                _board.Word("pages", row.Part(1, shares, Gap), $"{at + 1} / {pages}", 36, OldWatchUi.Align.Middle);
-                _board.Key("next", row.Part(2, shares, Gap), "Next", () => TurnTo(list, at + 1), Paint.Tab, at < pages - 1);
+                var row = new Box(area.Right - PagerWidth, area.Y, PagerWidth, ToolHeight);
+                // An arrow that leads nowhere isn't there; the other one stays where it is.
+                if (at > 0) _board.Key("previous", row with { W = ArrowWidth }, "", () => TurnTo(list, at - 1), icon: Shape("back"));
+                _board.Word("pages", new(row.X + ArrowWidth + 8, row.Y, row.W - 2 * ArrowWidth - 16, row.H), $"{at + 1} of {pages}", 30, OldWatchUi.Align.Middle, shrink: 22);
+                if (at < pages - 1) _board.Key("next", row with { X = row.Right - ArrowWidth, W = ArrowWidth }, "", () => TurnTo(list, at + 1), icon: Shape("on"));
             }
             return (Math.Min(count, at * each), Math.Min(count, (at + 1) * each), (at + 2) * each > count);
         }
 
         private void TurnTo(string list, int page) => (_turned[list], _next) = (page, 0);
 
+        /// <summary>The icons for turning pages and for playing.</summary>
+        private object Shape(string name) => Draw(_ui, name, name switch
+        {
+            "back" => (x, y) => x > 0.24 && x < 0.72 && Math.Abs(y - 0.5) < (x - 0.24) * 0.85,
+            "on" => (x, y) => x > 0.28 && x < 0.76 && Math.Abs(y - 0.5) < (0.76 - x) * 0.85,
+            "play" => (x, y) => x > 0.2 && x < 0.9 && Math.Abs(y - 0.5) < (0.9 - x) * 0.6,
+            "pause" => (x, y) => y > 0.1 && y < 0.9 && (x > 0.18 && x < 0.42 || x > 0.58 && x < 0.82),
+            "stop" => (x, y) => x > 0.15 && x < 0.85 && y > 0.15 && y < 0.85,
+            "start" => (x, y) => y > 0.14 && y < 0.86 && x > 0.12 && x < 0.26 || x > 0.3 && x < 0.88 && Math.Abs(y - 0.5) < (x - 0.3) * 0.62,
+            _ => throw new ArgumentException(name),
+        });
+
+        /// <summary>Whether a text likely takes more than one line.</summary>
+        private static bool Long(string text, float size, float width) => text.Length * size * 0.56f > width;
+
         private void Details(Box all, Film film, float now)
         {
-            var (width, height) = film.Wide ? (540f, 304f) : (340f, 510f);
-            if (film.Picture is null) width = 0;
-            else _board.Picture("poster", new(all.X, all.Y + 10, width, height), film.Picture);
-            var x = all.X + (width > 0 ? width + 40 : 0);
-            var right = new Box(x, all.Y, all.Right - x, 0);
-            _board.Word("title", right with { H = 116 }, film.Title, 46, wrap: true);
-            _board.Word("facts", right with { Y = right.Y + 122, H = 42 }, film.Facts, 28);
-            var y = right.Y + 182;
-            var play = film.CanPlay && (_owns || film.Video is null);
-            _board.Key("play", right with { Y = y, H = 96 }, PlayText(film, _owns), () =>
+            var picture = film.Picture is null ? default : film.Wide ? new Box(all.X, all.Y + 8, 560, 315) : new Box(all.X, all.Y + 8, 380, 570);
+            if (film.Picture is not null) _board.Picture("poster", picture, film.Picture);
+            var x = film.Picture is null ? all.X : picture.Right + 44;
+            var right = new Box(x, all.Y, all.Right - x, all.H);
+
+            const float size = 52;
+            var title = Long(film.Title, size, right.W) ? 130f : 68f;
+            _board.Word("title", right with { H = title }, film.Title, size, OldWatchUi.Align.TopLeft, wrap: true, shrink: 34);
+            var y = right.Y + title;
+            _board.Word("facts", right with { Y = y, H = 42 }, film.Facts, 30, shrink: 22);
+            y += 42 + 24;
+            _board.Key("play", new(right.X, y, Math.Min(right.W, 460), 96), PlayText(film, _owns), () =>
             {
                 if (_owns) Play(film, film.Position);
                 else Queue(_ui, film);
-            }, Paint.Picked, play, 38);
+            }, Paint.Main, 36, icon: film.CanPlay && _owns ? Shape("play") : null, usable: film.CanPlay && (_owns || film.Video is null));
             y += 96 + Gap;
             if (_owns && film.CanPlay)
             {
-                var more = new List<(string, Action)>();
+                var more = new List<(string, Action)> { ("Add to queue", () => Queue(_ui, film)) };
                 if (film.Position > 0) more.Add(("Start over", () => Play(film, 0)));
-                more.Add(("Add to queue", () => Queue(_ui, film)));
-                Keys("film", right with { Y = y, H = 78 }, more.Select(m => (m.Item1, m.Item2, Paint.Tool, true)));
-                y += 78 + Gap;
+                for (var i = 0; i < more.Count; i++)
+                    _board.Key("film " + i, new(right.X + i * (240 + Gap), y, 240, RowHeight), more[i].Item1, more[i].Item2, size: 30);
+                y += RowHeight + Gap;
             }
             if (film.CanPlay)
             {
-                _board.Word("hint", right with { Y = y, H = 72 }, PlayHint(film, _owns, now), 26, OldWatchUi.Align.TopLeft, wrap: true);
-                y += 84;
+                var hint = PlayHint(film, _owns, now);
+                var height = Long(hint, 26, right.W) ? 74f : 40f;
+                _board.Word("hint", right with { Y = y, H = height }, hint, 26, OldWatchUi.Align.TopLeft, wrap: true);
+                y += height + 16;
             }
             if (film.Summary.Length > 0 && all.Bottom - y > 40)
                 _board.Word("summary", right with { Y = y, H = all.Bottom - y }, film.Summary, 28, OldWatchUi.Align.TopLeft, wrap: true);
@@ -883,15 +813,6 @@ internal static partial class VideoWatchPage
         {
             Start(_ui, film, from);
             Enter(Controls); // says how it goes; Back returns to the film
-        }
-
-        /// <summary>Buttons that share a row.</summary>
-        private void Keys(string id, Box row, IEnumerable<(string Text, Action Press, int Color, bool Usable)> keys, float[]? shares = null)
-        {
-            var all = keys.ToList();
-            shares ??= all.Select(_ => 1f).ToArray();
-            for (var i = 0; i < all.Count; i++)
-                _board.Key($"{id} {i}", row.Part(i, shares, Gap), all[i].Text, all[i].Press, all[i].Color, all[i].Usable);
         }
 
         // ── What's on ──
@@ -934,7 +855,9 @@ internal static partial class VideoWatchPage
                 _asking = false;
                 // Not our room after all, or a server without this.
                 _askAt = Plex.Now(_ui) + (answer is null ? AskAgainSeconds : AskSeconds);
-                if (url != _room.Url || answer is not { } json) return;
+                if (url != _room.Url) return;
+                _room.Asked = true;
+                if (answer is not { } json) return;
                 if (changes != _changes)
                 {
                     _askAt = 0; // from before our last change, which it would undo on screen
@@ -951,6 +874,7 @@ internal static partial class VideoWatchPage
                 from.EnumerateArray().Select(t => (Words(t, "Title"), t.TryGetProperty("Detail", out var d) ? d.GetString() ?? "" : "", (long?)t.GetProperty(id).GetInt64())).ToList();
             var room = new OldRoom(url)
             {
+                Asked = true, Known = true,
                 Subtitles = Choices(json.GetProperty("Subtitles"), "Id"), Sounds = Choices(json.GetProperty("Sounds"), "Id"),
                 Qualities = Choices(json.GetProperty("Qualities"), "Kbps"),
                 Subtitle = Picked(json.GetProperty("Subtitle")), Sound = Picked(json.GetProperty("Sound")), Quality = Picked(json.GetProperty("Quality")),
@@ -990,80 +914,102 @@ internal static partial class VideoWatchPage
         private void WhatIsOn(Box all, float now)
         {
             if (_player is not { } player || _ui.IsNull(player)) return;
-            const float pictureHeight = 210;
             var (url, state) = (_room.Url, Plex.Playback(_ui, player));
             var waiting = VideoRoom.Waiting(player);
             var progress = waiting || state == 0 ? null : Plex.Progress(_ui, player);
 
-            var width = _film is not { Picture: not null } film ? 0 : film.Wide ? pictureHeight * 16 / 9 : pictureHeight * 2 / 3;
-            if (width > 0) _board.Picture("on", new(all.X, all.Y, width, pictureHeight), _film!.Picture!);
-            var x = all.X + (width > 0 ? width + 32 : 0);
+            // The picture, and next to it what it is and how far.
+            const float top = 336;
+            var picture = _film is not { Picture: not null } film ? default : film.Wide ? new Box(all.X, all.Y, 496, 279) : new Box(all.X, all.Y, top * 2 / 3, top);
+            if (_film?.Picture is { } path) _board.Picture("on", picture, path);
+            var x = picture.W > 0 ? picture.Right + 40 : all.X;
             var right = new Box(x, all.Y, all.Right - x, 0);
             var (title, facts) = WhatsOn(_ui, now, player, url, _film);
-            _board.Word("title", right with { H = 58 }, title, 44);
-            _board.Word("facts", right with { Y = right.Y + 60, H = 42 }, May && _room.Problem.Length > 0 && now >= _noticeUntil ? _room.Problem : facts, 28);
+            _board.Word("title", right with { H = 64 }, title, 50, shrink: 32);
+            _board.Word("facts", right with { Y = right.Y + 66, H = 40 }, May && _room.Problem.Length > 0 && now >= _noticeUntil ? _room.Problem : facts, 28, shrink: 22);
             if (url.Length > 0)
             {
-                var slider = _board.Slider("seek", right with { Y = right.Y + 108, H = 58 });
-                var at = _board.Label("at", right with { Y = right.Y + 170, H = 40, W = right.W / 2 }, 28, OldWatchUi.Align.Left);
-                var length = _board.Label("length", new(right.X + right.W / 2, right.Y + 170, right.W / 2, 40), 28, OldWatchUi.Align.Right);
+                var slider = _board.Slider("seek", right with { Y = right.Y + 124, H = 54 });
+                var at = _board.Label("at", right with { Y = right.Y + 184, H = 38, W = right.W / 2 }, 28, OldWatchUi.Align.Left);
+                var length = _board.Label("length", new(right.X + right.W / 2, right.Y + 184, right.W / 2, 38), 28, OldWatchUi.Align.Right);
                 _seek ??= new SeekBar(_ui, _ui.Slider(slider), at, length);
                 _seek.Update(now, player, progress);
+                Transport(right with { Y = right.Y + 244, H = 92 }, player, state, waiting, progress is not null);
             }
 
-            var y = all.Y + pictureHeight + 24;
-            Box Row(float height)
+            var rest = url.Length > 0 ? Below(all, top) : Below(all, 110);
+            var choices = new List<(string Caption, string Chosen, string View)>();
+            if (url.Length > 0 && May && _room.Known)
             {
-                var row = new Box(all.X, y, all.W, height);
-                y += height + Gap;
-                return row;
+                // The picked one may be gone from the list, and the list may be empty.
+                static string Chosen(List<(string Name, string Detail, long? Id)> from, long? id) =>
+                    from.FirstOrDefault(c => c.Id == id).Name ?? from.FirstOrDefault().Name ?? "";
+                if (_room.Subtitles.Count > 1 || CanSearch)
+                    choices.Add(("Subtitles", _room.Adding is { } language ? $"Getting {language}…" : Chosen(_room.Subtitles, _room.Subtitle), PickSubtitles));
+                if (_room.Sounds.Count > 2) choices.Add(("Sound", Chosen(_room.Sounds, _room.Sound), PickSound));
+                if (_room.Qualities.Count > 1) choices.Add(("Quality", Chosen(_room.Qualities, _room.Quality), PickQuality));
             }
-            if (url.Length > 0 && May)
+            for (var i = 0; i < choices.Count; i++)
             {
-                var keys = new List<(string, Action, int, bool)>
-                {
-                    ("Start over", () => Do(p => Plex.SeekTo(_ui, p, 0)), Paint.Tab, progress is not null),
-                    ("-30 s", () => Do(p => Plex.Seek(_ui, p, -30)), Paint.Tab, progress is not null),
-                    (waiting ? "Start now" : state == 2 ? "Pause" : "Play", () => Do(p => PlayOrPause(_ui, p)), Paint.Picked, true),
-                    ("+30 s", () => Do(p => Plex.Seek(_ui, p, 30)), Paint.Tab, progress is not null),
-                };
-                if (_owns) keys.Add(("Stop", () => Do(p => Plex.SetPlayback(_ui, p, 0)), Paint.Tab, state != 0));
-                Keys("transport", Row(90), keys, new[] { 1f, 0.8f, 1.3f, 0.8f, 0.8f }.Take(keys.Count).ToArray());
+                var (caption, chosen, view) = choices[i];
+                _board.Key("choice " + i, (rest with { H = TallRow }).Part(i, 3, Gap), chosen, () => Enter(view), detail: caption, over: true, size: 32);
             }
-            else if (url.Length > 0) _board.Word("whose", Row(50), "Only this room's owners control the video.", 30);
+            if (choices.Count > 0 || url.Length > 0 && May && !_room.Asked) rest = Below(rest, TallRow); // so nothing jumps when they come
 
-            var choices = new List<(string, Action, int, bool)>();
-            static string Chosen(List<(string Name, string Detail, long? Id)> from, long? id) => from.FirstOrDefault(c => c.Id == id).Name ?? from[0].Name;
-            var search = CanSearch;
-            if (May && (_room.Subtitles.Count > 1 || search))
-                choices.Add((_room.Adding is { } language ? $"Getting {language} subtitles…" : "Subtitles: " + Chosen(_room.Subtitles, _room.Subtitle), () => Enter(PickSubtitles), Paint.Tool, true));
-            if (May && _room.Sounds.Count > 2) choices.Add(("Sound: " + Chosen(_room.Sounds, _room.Sound), () => Enter(PickSound), Paint.Tool, true));
-            if (May && _room.Qualities.Count > 1) choices.Add(("Quality: " + Chosen(_room.Qualities, _room.Quality), () => Enter(PickQuality), Paint.Tool, true));
-            if (choices.Count > 0) Keys("choice", Row(RowHeight), choices);
-
-            var pages = new List<(string, Action, int, bool)>();
+            var pages = new List<(string Text, Action Press)>();
             if (_room.Queue is { } queue && (Plex.Enabled || MayTube || queue.Count > 0))
-                pages.Add((queue.Count == 0 ? "Up next" : $"Up next ({queue.Count})", () => Enter(OldQueue), Paint.Tool, true));
-            if (_room.People.Count > 0) pages.Add((_room.PeopleFacts.Split('.')[0], () => Enter(OldPeople), Paint.Tool, true));
-            if (Players.Count > 1) pages.Add(($"Screen {PlayerNumber} of {Players.Count}", () => { NextPlayer(); _next = 0; }, Paint.Tool, true));
-            if (pages.Count > 0) Keys("page", Row(RowHeight), pages);
+                pages.Add((queue.Count == 0 ? "Up next" : $"Up next ({queue.Count})", () => Enter(OldQueue)));
+            if (_room.People.Count > 0) pages.Add((_room.PeopleFacts.Split('.')[0], () => Enter(OldPeople)));
+            if (Switches(player).Count > 0) pages.Add(("Options", () => Enter(OldSwitches)));
+            if (Players.Count > 1) pages.Add(($"Screen {PlayerNumber} of {Players.Count}", () => { NextPlayer(); _next = 0; }));
+            for (var i = 0; i < pages.Count; i++)
+                _board.Key("page " + i, (rest with { H = RowHeight }).Part(i, Math.Max(3, pages.Count), Gap), pages[i].Text, pages[i].Press, size: 32);
+            rest = Below(rest, RowHeight);
 
-            var switches = new List<(string, Action, int, bool)>();
-            static int On(bool on) => on ? Paint.Picked : Paint.Tab;
-            if (_owns && _everyone is not null) switches.Add(("Everyone can control", () => { LetEveryone(_ui, _everyone != true); _next = 0; }, On(_everyone == true), true));
-            if (MpvScreens.StateOf(player) is not null)
-            {
-                switches.Add(("Stats for nerds", () => { MpvScreens.ShowStats = !MpvScreens.ShowStats; _next = 0; }, On(MpvScreens.ShowStats), true));
-                if (VideoLight.Available) switches.Add(("Light up the room", () => { VideoLight.Set(_ui, !VideoLight.On); _next = 0; }, On(VideoLight.On), true));
-            }
-            if (switches.Count > 0) Keys("switch", Row(RowHeight), switches);
-
-            var volume = Row(58);
-            _board.Word("volume", volume with { W = 250 }, "Your volume", 32);
-            var loud = _board.Slider("loudness", volume with { X = volume.X + 260, W = volume.W - 400 });
+            var volume = rest with { H = 54 };
+            _board.Word("volume", volume with { W = 230 }, "Your volume", 32);
+            var loud = _board.Slider("loudness", volume with { X = volume.X + 250, W = volume.W - 380 });
             _loudness ??= new Loudness(_ui, loud);
             _loudness.Update();
-            _board.Word("percent", volume with { X = volume.Right - 120, W = 120 }, $"{VideoVolume.Own * 100:0} %", 32, OldWatchUi.Align.Right);
+            _board.Word("percent", volume with { X = volume.Right - 110, W = 110 }, $"{VideoVolume.Own * 100:0} %", 32, OldWatchUi.Align.Right);
+        }
+
+        private void Transport(Box row, object player, int state, bool waiting, bool moves)
+        {
+            if (!May)
+            {
+                _board.Word("whose", row, "Only this room's owners control the video.", 30, wrap: true);
+                return;
+            }
+            var keys = new List<(string Text, string? Icon, float Width, Action Press, bool Usable)>
+            {
+                ("", "start", 1, () => Do(p => Plex.SeekTo(_ui, p, 0)), moves),
+                ("-30 s", null, 1.15f, () => Do(p => Plex.Seek(_ui, p, -30)), moves),
+                (waiting ? "Start now" : "", waiting ? null : state == 2 ? "pause" : "play", 1.9f, () => Do(p => PlayOrPause(_ui, p)), true),
+                ("+30 s", null, 1.15f, () => Do(p => Plex.Seek(_ui, p, 30)), moves),
+            };
+            if (_owns) keys.Add(("", "stop", 1, () => Do(p => Plex.SetPlayback(_ui, p, 0)), state != 0));
+            var one = Math.Min(130, (row.W - (keys.Count - 1) * Gap) / keys.Sum(k => k.Width));
+            var x = row.X;
+            for (var i = 0; i < keys.Count; i++)
+            {
+                var (text, icon, width, press, usable) = keys[i];
+                _board.Key("transport " + i, row with { X = x, W = width * one }, text, press, i == 2 ? Paint.Main : Paint.Tool, 32, icon: icon is null ? null : Shape(icon), usable: usable);
+                x += width * one + Gap;
+            }
+        }
+
+        /// <summary>What can be turned on and off here.</summary>
+        private List<(string Name, string Says, bool On, Action Turn)> Switches(object player)
+        {
+            var all = new List<(string, string, bool, Action)>();
+            if (_owns && _everyone is not null)
+                all.Add(("Everyone can control", "Anyone in the room can pause, skip and pick subtitles.", _everyone == true, () => LetEveryone(_ui, _everyone != true)));
+            if (MpvScreens.StateOf(player) is null) return all;
+            all.Add(("Stats for nerds", "Numbers about the video, on the screen. Only you see them.", MpvScreens.ShowStats, () => MpvScreens.ShowStats = !MpvScreens.ShowStats));
+            if (VideoLight.Available)
+                all.Add(("Light up the room", "The video shines on what is around the screen. Only you see it.", VideoLight.On, () => VideoLight.Set(_ui, !VideoLight.On)));
+            return all;
         }
 
         // ── Pages of their own for the room's choices ──
@@ -1073,23 +1019,23 @@ internal static partial class VideoWatchPage
 
         private void Pick(Box all, float now)
         {
+            // What a page has above its list, left of the arrows.
+            var tools = all with { H = ToolHeight, W = all.W - PagerWidth - Gap };
             switch (_view)
             {
                 case PickSubtitles:
                     Title("Subtitles");
                     if (CanSearch)
                     {
-                        var keys = new List<(string, Action, int, bool)> { (_language < 0 ? "Find online" : $"Find {Languages[_language].Name} online",
-                            () => { if (_language < 0) Enter(PickLanguage); else Search(_language); }, Paint.Tool, true) };
-                        if (_language >= 0) keys.Add(("Other languages", () => Enter(PickLanguage), Paint.Tool, true));
-                        Keys("find", all with { H = RowHeight }, keys);
-                        all = new(all.X, all.Y + RowHeight + Gap, all.W, all.H - RowHeight - Gap);
+                        _board.Key("find", tools.Part(0, 2, Gap), _language < 0 ? "Find more online" : $"Find {Languages[_language].Name} online",
+                            () => { if (_language < 0) Enter(PickLanguage); else Search(_language); }, size: 30);
+                        if (_language >= 0) _board.Key("languages", tools.Part(1, 2, Gap), "Other languages", () => Enter(PickLanguage), size: 30);
                     }
                     Options(all, _room.Subtitles, _room.Subtitle, id =>
                     {
                         (_room.Subtitle, _room.Adding, _room.Problem) = (id, null, "");
                         Choose(_ui, _room.Url, "subtitles", id, Answered);
-                    });
+                    }, tools: CanSearch);
                     break;
                 case PickSound:
                     Title("Sound");
@@ -1112,29 +1058,40 @@ internal static partial class VideoWatchPage
                     break;
                 case PickFound:
                     Title("Subtitles");
-                    _board.Word("said", all with { H = 50 }, _said, 32);
-                    all = new(all.X, all.Y + 50 + Gap, all.W, all.H - 50 - Gap);
-                    Rows(all, PickFound, _found.Count, (i, at, id) =>
+                    _board.Word("said", tools, _said, 32, shrink: 24);
+                    Rows(all, PickFound, _found.Count, 2, TallRow, (i, at, id) =>
                     {
                         var (name, detail, track) = _found[i];
-                        _board.Key(id, at, name, () => Add(track), Paint.Card, left: true, size: 30, detail: detail);
-                    }, 96);
+                        _board.Key(id, at, name, () => Add(track), size: 28, detail: detail);
+                    });
                     break;
                 case OldQueue:
                     UpNext(all, now);
                     break;
                 case OldPeople:
                     Title("In this room");
-                    var top = all with { H = RowHeight };
-                    _board.Word("facts", top with { W = all.W - 340 }, _room.PeopleFacts, 30);
-                    if (May && _player is { } player && !_ui.IsNull(player))
-                        _board.Key("sync", top with { X = all.Right - 320, W = 320 }, "Sync everyone", () => Do(p => VideoRoom.SyncAll(_ui, p)), Paint.Tool,
-                            Plex.Playback(_ui, player) == 2 && !VideoRoom.Waiting(player) && Plex.Progress(_ui, player) is not null);
-                    Rows(new(all.X, all.Y + RowHeight + Gap, all.W, all.H - RowHeight - Gap), OldPeople, _room.People.Count, (i, at, id) =>
+                    _board.Word("facts", tools with { W = tools.W - 300 }, _room.PeopleFacts, 32, shrink: 24);
+                    if (May && _player is { } player && !_ui.IsNull(player) && Plex.Playback(_ui, player) == 2
+                        && !VideoRoom.Waiting(player) && Plex.Progress(_ui, player) is not null)
+                        _board.Key("sync", tools with { X = tools.Right - 280, W = 280 }, "Sync everyone", () => Do(p => VideoRoom.SyncAll(_ui, p)), size: 30);
+                    Rows(all, OldPeople, _room.People.Count, 1, 56, (i, at, id) =>
                     {
                         _board.Word(id + " name", at with { W = at.W * 0.55f }, _room.People[i].Name, 34);
                         _board.Word(id + " state", at with { X = at.X + at.W * 0.57f, W = at.W * 0.43f }, _room.People[i].State, 30, OldWatchUi.Align.Right);
-                    }, 60);
+                    }, gap: 14);
+                    break;
+                case OldSwitches:
+                    Title("Options");
+                    if (_player is not { } on || _ui.IsNull(on)) break;
+                    var switches = Switches(on);
+                    for (var i = 0; i < switches.Count; i++)
+                    {
+                        var (name, says, isOn, turn) = switches[i];
+                        var row = Cell(all with { Y = all.Y + 12 }, i, 1, 92);
+                        _board.Word("switch " + i, row with { H = 48, W = row.W - 220 }, name, 38);
+                        _board.Word("switched " + i, row with { Y = row.Y + 50, H = 38, W = row.W - 220 }, says, 27, shrink: 22);
+                        _board.Key("turn " + i, new(row.Right - 180, row.Y + 8, 180, RowHeight), isOn ? "On" : "Off", () => { turn(); _next = 0; }, isOn ? Paint.Main : Paint.Go);
+                    }
                     break;
             }
         }
@@ -1142,15 +1099,24 @@ internal static partial class VideoWatchPage
         /// <summary>What the server says now is after our pick.</summary>
         private void Answered() => (_askAt, _keepPicks) = (0, 0);
 
-        private void Rows(Box area, string list, int count, Action<int, Box, string> draw, float height = RowHeight)
+        /// <summary>A list, below a row for <paramref name="tools"/> or for
+        /// arrows if it needs one.</summary>
+        private void Rows(Box area, string list, int count, int columns, float height, Action<int, Box, string> draw, float gap = Gap, bool tools = true)
         {
-            var (from, to, _) = Turned(area, list, count, 1, height, out var width);
-            for (var i = from; i < to; i++) draw(i, Cell(area, i - from, 1, width, height), $"{list} {i - from}");
+            var grid = tools || count > columns * Fits(area, height, gap) ? Below(area, ToolHeight) : area;
+            var (from, to, _) = Turned(area, list, count, columns * Fits(grid, height, gap));
+            for (var i = from; i < to; i++) draw(i, Cell(grid, i - from, columns, height, gap), $"{list} {i - from}");
         }
 
         /// <summary>One of these for the room; a pick leads back.</summary>
-        private void Options(Box area, List<(string Name, string Detail, long? Id)> options, long? picked, Action<long?> pick) =>
-            Rows(area, _view, options.Count, (i, at, row) =>
+        private void Options(Box area, List<(string Name, string Detail, long? Id)> options, long? picked, Action<long?> pick, bool tools = false)
+        {
+            if (!_room.Known)
+            {
+                Middle(area, _room.Asked ? "The server doesn't know this video." : "Loading…");
+                return;
+            }
+            Rows(area, _view, options.Count, 2, options.Any(o => o.Detail.Length > 0) ? TallRow : RowHeight, (i, at, row) =>
             {
                 var (name, detail, id) = options[i];
                 _board.Key(row, at, name, () =>
@@ -1159,22 +1125,20 @@ internal static partial class VideoWatchPage
                     if (id == picked) return;
                     _keepPicks = Plex.Now(_ui) + KeepPickSeconds;
                     pick(id);
-                }, id == picked ? Paint.Picked : Paint.Card, left: true, size: 30, detail: detail);
-            }, options.Any(o => o.Detail.Length > 0) ? 96 : RowHeight);
+                }, id == picked ? Paint.Main : Paint.Go, size: 30, detail: detail);
+            }, tools: tools);
+        }
 
         private void PickALanguage(Box all)
         {
             Title("Subtitles in which language?");
             // The last one first: most look for the same language each time.
             var order = Enumerable.Range(0, Languages.Length).OrderBy(i => i != _language).ToList();
-            const int columns = 4;
-            var (from, to, _) = Turned(all, PickLanguage, order.Count, columns, RowHeight, out var width);
-            for (var i = from; i < to; i++)
+            Rows(all, PickLanguage, order.Count, 4, RowHeight, (i, at, id) =>
             {
                 var language = order[i];
-                _board.Key("language " + (i - from), Cell(all, i - from, columns, width, RowHeight), Languages[language].Name,
-                    () => Search(language), language == _language ? Paint.Tool : Paint.Card);
-            }
+                _board.Key(id, at, Languages[language].Name, () => Search(language), language == _language ? Paint.Main : Paint.Go, size: 32);
+            }, tools: false);
         }
 
         private void Search(int language)
@@ -1222,19 +1186,21 @@ internal static partial class VideoWatchPage
         {
             Title("Up next");
             var queue = _room.Queue ?? new();
-            var top = all with { H = RowHeight };
+            var tools = all with { H = ToolHeight, W = all.W - PagerWidth - Gap };
             var auto = _owns && LinkOf(_room.Url).Length > 0 && _room.Queue is not null;
-            _board.Word("facts", top with { W = all.W - (auto ? 420 : 0) }, now < _noticeUntil ? _notice
-                : queue.Count == 0 ? $"Nothing yet. Open a video and {(_owns ? "add it to the queue" : "suggest it")}." : "", 30);
             if (auto)
-                _board.Key("auto", top with { X = all.Right - 400, W = 400 }, "Play automatically", () =>
+                _board.Key("auto", tools with { W = 380 }, "Play automatically", () =>
                 {
                     _room.Autoplay = !_room.Autoplay;
                     Change("room/autoplay", new JsonObject { ["VideoUrl"] = LinkOf(_room.Url), ["On"] = _room.Autoplay });
-                }, _room.Autoplay ? Paint.Picked : Paint.Tab);
-            Rows(new(all.X, all.Y + RowHeight + Gap, all.W, all.H - RowHeight - Gap), OldQueue, queue.Count, (i, at, id) =>
+                }, _room.Autoplay ? Paint.Main : Paint.Go, size: 30);
+            if (now < _noticeUntil)
+                _board.Word("facts", auto ? tools with { X = tools.X + 380 + Gap, W = tools.W - 380 - Gap } : tools, _notice, 28, wrap: true, shrink: 20);
+            if (queue.Count == 0)
+                Middle(Below(all, ToolHeight), $"Nothing yet. Open a video and {(_owns ? "add it to the queue" : "suggest it")}.");
+            Rows(all, OldQueue, queue.Count, 1, 84, (i, at, id) =>
             {
-                const float key = 210;
+                const float key = 200;
                 var entry = queue[i];
                 var right = at.Right;
                 void Button(string name, string? text, Action? press, int color)
@@ -1244,10 +1210,10 @@ internal static partial class VideoWatchPage
                     right -= key + Gap;
                 }
                 Button(" no", entry.No, entry.OnNo, Paint.Tool);
-                Button(" yes", entry.Yes, entry.OnYes, Paint.Tab);
-                _board.Word(id + " title", new(at.X, at.Y + 4, right - at.X, 46), entry.Title, 32);
-                _board.Word(id + " facts", new(at.X, at.Y + 50, right - at.X, 38), entry.Facts, 26);
-            }, 96);
+                Button(" yes", entry.Yes, entry.OnYes, i == 0 ? Paint.Main : Paint.Tool);
+                _board.Word(id + " title", new(at.X, at.Y, right - at.X, 46), entry.Title, 34, shrink: 26);
+                _board.Word(id + " facts", new(at.X, at.Y + 46, right - at.X, 36), entry.Facts, 26);
+            }, gap: 22, tools: auto || now < _noticeUntil);
         }
     }
 }

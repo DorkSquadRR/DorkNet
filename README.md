@@ -321,8 +321,10 @@ players are ready. This needs mpv too.
 
 **With the old watch.** A game that runs with the watch from before 2022 gets the
 same page in that watch's style, with a **Videos** button on its home page. Lists
-turn over with Previous and Next, and subtitles, sound, quality, what's up next
-and the people in the room each have a page of their own.
+turn over with the arrows at the top right. Subtitles, sound, quality, what's up
+next and the people in the room each have a page of their own, and **Options** has
+the switches: **Everyone can control**, **Stats for nerds** and **Light up the
+room**.
 
 The mod side is on by default, and the library shows only once the server says
 the player may use it. `"WatchVideoPage": false` in `dorknet-clientmod.json`

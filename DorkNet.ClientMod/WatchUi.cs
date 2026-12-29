@@ -60,12 +60,14 @@ internal class WatchUi : Plex.Bindings
     private readonly MethodInfo _scrollContent, _scrollView, _scrollX, _scrollY, _scrollMode, _scrollSpeed;
     private readonly MethodInfo _showPicture, _newSprite, _setSprite, _toObject, _loadPixels, _upload;
     protected readonly MethodInfo _setTexture, _setGraphicColor;
-    private readonly ConstructorInfo _newObject, _newVector2, _newVector4, _newRect, _newPadding, _newClick;
+    private readonly ConstructorInfo _newObject, _newVector2, _newVector4, _newPadding, _newClick;
+    protected readonly ConstructorInfo _newRect;
     private readonly FieldInfo _x2, _y2;
     protected readonly Type _textType;
     protected Type _pictureType;
+    protected readonly Type _imageType;
     private readonly Type _rectType, _screenTextType, _labelType, _buttonType, _toggleType, _fieldType, _behaviourType, _sliderType, _gameSliderType;
-    private readonly Type _elementType, _rowType, _columnType, _groupType, _fitterType, _scrollType, _imageType, _gameObjectType;
+    private readonly Type _elementType, _rowType, _columnType, _groupType, _fitterType, _scrollType, _gameObjectType;
 
     // The watch's pages. A page's address (Uri) is a chain of Routes plus
     // data; a Route is a GUID that RoutesConfig turns into a prefab.
