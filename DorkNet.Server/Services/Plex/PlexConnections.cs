@@ -38,6 +38,7 @@ public sealed class PlexConnections : BackgroundService
     private readonly IServiceScopeFactory? _scopes;
     private readonly IDataProtector? _protector;
     private readonly ILogger<PlexConnections> _log;
+    private readonly SemaphoreSlim _loading = new(1);
     private volatile PlexConnection? _current;
     private DateTime? _loaded;
 
@@ -63,15 +64,23 @@ public sealed class PlexConnections : BackgroundService
         catch (CryptographicException) { return null; }
     }
 
-    /// <summary>Uses what is stored now.</summary>
+    /// <summary>Uses what is stored now. One at a time, or an older answer
+    /// could replace a newer one.</summary>
     public async Task ReloadAsync(CancellationToken ct)
+    {
+        await _loading.WaitAsync(ct);
+        try { await LoadAsync(ct); }
+        finally { _loading.Release(); }
+    }
+
+    private async Task LoadAsync(CancellationToken ct)
     {
         await using var scope = _scopes!.CreateAsyncScope();
         var row = await scope.ServiceProvider.GetRequiredService<DorkNetDbContext>()
             .PlexAccount.AsNoTracking().FirstOrDefaultAsync(a => a.Id == PlexAccountEntity.OnlyId, ct);
         if (_loaded == row?.UpdatedAt) return;
-        _loaded = row?.UpdatedAt;
         _current = Stored(row) ?? Environment;
+        _loaded = row?.UpdatedAt;
         if (row is { ServerId: not null } && _current == Environment)
             _log.LogWarning("[plex] the stored sign-in can't be read (was the server secret changed?); an admin has to sign in to Plex again");
         else _log.LogInformation("[plex] using {Server}", _current is null ? "no server" : _current.BaseUri.Authority);

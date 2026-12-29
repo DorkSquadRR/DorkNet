@@ -202,12 +202,13 @@ internal static class Plex
         return rate <= 0 || frames <= 0 ? null : (Convert.ToInt64(b.Frame.Invoke(video, null)) / rate, frames / rate, rate);
     }
 
-    /// <summary>The same place in the same title, from another address.</summary>
+    /// <summary>The same place in the same title, from another address, and
+    /// paused again if it was.</summary>
     public static void Replace(Bindings b, object player, string url) => Take(b, player, () =>
     {
         if (b.Controls.Invoke(player, null) is not { } controls) return;
         var frame = (int)b.GetFrame.Invoke(controls, null)!;
-        Begin(b, player, url, frame, Progress(b, player) is var (_, _, rate) ? frame / rate : 0);
+        Begin(b, player, url, frame, Progress(b, player) is var (_, _, rate) ? frame / rate : 0, VideoRoom.PausedByHand(b, player));
     });
 
     public static void Seek(Bindings b, object player, int seconds) => Take(b, player, () =>
@@ -228,7 +229,7 @@ internal static class Plex
     public static void Play(Bindings b, object player, string url, double from = 0) =>
         Take(b, player, () => Begin(b, player, url, 0, from));
 
-    private static void Begin(Bindings b, object player, string url, int frame, double from)
+    private static void Begin(Bindings b, object player, string url, int frame, double from, bool paused = false)
     {
         if (b.Controls.Invoke(player, null) is not { } controls) return;
         // From there, also when another video was part-way through.
@@ -236,7 +237,7 @@ internal static class Plex
         b.SetFrame.Invoke(controls, new object[] { frame });
         b.SetVideoUrl.Invoke(player, new object[] { url });
         PutPlayback(b, player, 2);
-        VideoRoom.StartTogether(b, player, url, frame, from);
+        VideoRoom.StartTogether(b, player, url, frame, from, paused);
     }
 
     public static string VideoUrl(Bindings b, object player) => b.GetVideoUrl.Invoke(player, null) as string ?? "";

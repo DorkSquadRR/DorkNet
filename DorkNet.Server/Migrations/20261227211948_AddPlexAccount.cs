@@ -65,6 +65,16 @@ namespace DorkNet.Server.Migrations
                 name: "IX_PlexProgress_PlayerId_Library_Title",
                 table: "PlexProgress");
 
+            // Titles of two servers can have the same number: the last watched
+            // one stays.
+            migrationBuilder.Sql("""
+                DELETE FROM "PlexProgress" WHERE EXISTS (
+                    SELECT 1 FROM "PlexProgress" AS other
+                    WHERE other."PlayerId" = "PlexProgress"."PlayerId" AND other."Title" = "PlexProgress"."Title"
+                      AND (other."UpdatedAt" > "PlexProgress"."UpdatedAt"
+                           OR other."UpdatedAt" = "PlexProgress"."UpdatedAt" AND other."Id" > "PlexProgress"."Id"));
+                """);
+
             migrationBuilder.DropColumn(
                 name: "Library",
                 table: "PlexProgress");

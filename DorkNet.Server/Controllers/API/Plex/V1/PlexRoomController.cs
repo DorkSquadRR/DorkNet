@@ -102,8 +102,7 @@ public sealed class PlexRoomController(
                     await FinishAddingAsync(instance, link, ct);
                     if (link.Video is null)
                     {
-                        if (rooms.Moved(me, link.Title, screen.Position) && await plex.GetItemAsync(link.Title, ct) is { } item)
-                            await history.SaveAsync(me, item, viewing.Position, ct);
+                        await SavePlaceAsync(me, link.Title, viewing.Position, screen.Length, ct);
                         await watching.HeardAsync(instance, link.Title, viewing, ct);
                     }
                     if (screen.Length > 0 && screen.Length - screen.Position <= AnnounceSeconds)
@@ -114,6 +113,16 @@ public sealed class PlexRoomController(
             answers.Add(new { screen.VideoUrl, choice.Subtitles, choice.Sound, Next = next?.Title, NextVideo = next?.Queued?.Video });
         }
         return Ok(new { Screens = answers });
+    }
+
+    private async Task SavePlaceAsync(long playerId, long title, double position, double length, CancellationToken ct)
+    {
+        var library = plex.Library;
+        var atEnd = length is > 0 and <= MaxSeconds && PlexHistory.IsWatched(TimeSpan.FromSeconds(length), position);
+        // Not when an admin just picked another server: this may be of either.
+        await rooms.SavePlaceAsync(playerId, library, title, position, atEnd, async () =>
+            await plex.GetItemAsync(title, ct) is { } item && plex.Library == library
+                ? await history.SaveAsync(playerId, library, item, position, ct) : null, ct);
     }
 
     /// <summary>POST api/plex/v1/room/ready: how many players are in the
@@ -337,10 +346,9 @@ public sealed class PlexRoomController(
                 return NotFound();
             track = new PlexTrack(found.Id, found.Index);
         }
-        if (body.Kind == "subtitles") rooms.EndAdding(instance, link); // or those would replace this pick
-        var choice = rooms.Choice(instance, link);
-        rooms.Choose(instance, link, body.Kind == "subtitles" ? choice with { Subtitles = track } : choice with { Sound = track });
-        return Ok(new { Track = track?.Id });
+        // Subtitles on their way would replace this pick.
+        return rooms.Choose(instance, link, choice => body.Kind == "subtitles" ? choice with { Subtitles = track, Adding = null } : choice with { Sound = track })
+            ? Ok(new { Track = track?.Id }) : StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
 
     /// <summary>POST api/plex/v1/room/subtitles/search: what Plex finds online
@@ -372,10 +380,11 @@ public sealed class PlexRoomController(
             || await plex.GetItemAsync(link.Title, ct) is not { } item) return NotFound();
         if (!rooms.Allow("add-subtitles", this.RequireCurrentPlayerId(), MaxAdded, TimeSpan.FromHours(1)))
             return StatusCode(StatusCodes.Status429TooManyRequests);
-        var before = await plex.SubtitleFilesAsync(link.Title, converted: link.Kbps > 0, ct);
+        // Of all versions: the room may change the quality before it's there.
+        var before = await plex.SubtitleFilesAsync(link.Title, converted: true, ct);
         await plex.DownloadSubtitlesAsync(item, found, ct);
-        rooms.SetAdding(instance, link, search.Language, before.Select(t => t.Id));
-        return Ok(new { Track = (long?)null });
+        return rooms.SetAdding(instance, link, search.Language, before.Select(t => t.Id))
+            ? Ok(new { Track = (long?)null }) : StatusCode(StatusCodes.Status503ServiceUnavailable);
     }
 
     /// <summary>Turns subtitles on once Plex has downloaded them. Viewers'
@@ -387,9 +396,7 @@ public sealed class PlexRoomController(
         // Another room can be adding to the same title.
         var added = (await plex.SubtitleFilesAsync(link.Title, converted: link.Kbps > 0, ct)).Where(t => !adding.Before.Contains(t.Id))
             .OrderByDescending(t => t.Language == adding.Language).ThenByDescending(t => t.Id).FirstOrDefault();
-        if (added is null || rooms.Adding(instance, link) is null) return;
-        rooms.Choose(instance, link, rooms.Choice(instance, link) with { Subtitles = new PlexTrack(added.Id, added.Index) });
-        rooms.EndAdding(instance, link);
+        if (added is not null) rooms.Added(instance, link, adding, new PlexTrack(added.Id, added.Index));
     }
 
     /// <summary>POST api/plex/v1/room/quality: the same title in another
@@ -403,10 +410,16 @@ public sealed class PlexRoomController(
         if (await plex.GetItemAsync(link.Title, ct) is not { } item
             || body.Kbps != 0 && plex.Qualities(item).All(q => q.Kbps != body.Kbps)) return NotFound();
         var next = link with { Kbps = body.Kbps };
-        // The picked subtitles stay on where the other version has them too.
-        if (next != link && rooms.Choice(instance, link).Subtitles is { } subtitles
-            && plex.Tracks(item, converted: next.Kbps > 0).Any(t => t.IsSubtitles && t.Id == subtitles.Id))
-            rooms.Choose(instance, next, rooms.Choice(instance, next) with { Subtitles = subtitles });
+        if (next != link)
+        {
+            // The picked subtitles stay on where the other version has them
+            // too. Those on their way are files of their own: it will.
+            var (subtitles, _, adding) = rooms.Choice(instance, link);
+            var has = subtitles is not null && plex.Tracks(item, converted: next.Kbps > 0).Any(t => t.IsSubtitles && t.Id == subtitles.Id);
+            if (has || adding is not null)
+                rooms.Choose(instance, next, choice => choice with { Subtitles = has ? subtitles : choice.Subtitles, Adding = adding });
+            rooms.SetAutoplay(instance, next, rooms.Autoplay(instance, link));
+        }
         return Ok(new { Url = links.Create(next) });
     }
 

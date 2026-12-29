@@ -11,7 +11,9 @@ public sealed record PlexTrack(long Id, int? Index);
 
 /// <summary>What a room's owner picked for a title. No subtitles means off,
 /// no sound means the file's usual one.</summary>
-public sealed record PlexChoice(PlexTrack? Subtitles, PlexTrack? Sound);
+/// <param name="Adding">Subtitles that will be picked once Plex has them.
+/// Part of this, so a pick of others ends that in the same step.</param>
+public sealed record PlexChoice(PlexTrack? Subtitles, PlexTrack? Sound, PlexAdding? Adding = null);
 
 /// <summary>One video player as one viewer sees it.</summary>
 /// <param name="Drift">Seconds ahead of the room; negative is behind.</param>
@@ -34,7 +36,8 @@ public sealed record PlexFound(string Language, IReadOnlyList<PlexFoundSubtitles
 public sealed record PlexAdding(string Language, IReadOnlyList<long> Before, DateTimeOffset Until, DateTimeOffset LookedAt);
 
 /// <summary>What follows a video, once someone was told to start it.</summary>
-public sealed record PlexTurn(PlexPlay Play, DateTimeOffset At);
+/// <param name="Entry">The one of the queue it came from, if any.</param>
+public sealed record PlexTurn(PlexPlay Play, DateTimeOffset At, string? Entry = null);
 
 /// <summary>
 /// What a room watching a Plex title shares beyond the video player's own
@@ -55,6 +58,10 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
 
     /// <summary>How long whoever got the next link has to start it.</summary>
     public static readonly TimeSpan TurnTime = TimeSpan.FromSeconds(15);
+
+    /// <summary>The same with nothing on, until everyone sees that something
+    /// is. Short: whoever stops it again can start the next at once.</summary>
+    public static readonly TimeSpan IdleTurnTime = TimeSpan.FromSeconds(5);
 
     /// <summary>Playing on changes a viewer's saved place this often; pausing
     /// or leaving loses no more than this.</summary>
@@ -81,8 +88,16 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
     public PlexChoice Choice(string instance, PlexLink link) =>
         Get<PlexChoice>(ChoiceKey(instance, link)) ?? new PlexChoice(null, null);
 
-    public void Choose(string instance, PlexLink link, PlexChoice choice) =>
-        Put(ChoiceKey(instance, link), choice, PlexLinks.Lifetime);
+    /// <summary>Changes that as one step, whoever else is changing it.
+    /// <paramref name="change"/> may run more than once. False when it wasn't
+    /// stored.</summary>
+    public bool Choose(string instance, PlexLink link, Func<PlexChoice, PlexChoice> change) =>
+        Edit<PlexChoice>(ChoiceKey(instance, link), known =>
+        {
+            var old = known ?? new PlexChoice(null, null);
+            var next = change(old);
+            return ReferenceEquals(next, old) ? known : next;
+        }, PlexLinks.Lifetime);
 
     public void Heard(long playerId, string instance, IReadOnlyList<PlexViewing> screens) =>
         Put(ReportKey(playerId), new Report(instance, screens), ReportLifetime);
@@ -124,12 +139,19 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
     /// <summary>Subtitles on their way to be the room's, and whether that
     /// failed; null when there are none.</summary>
     public (string Language, bool Failed)? Adding(string instance, PlexLink link) =>
-        Get<PlexAdding>(AddingKey(instance, link)) is { } adding ? (adding.Language, time.GetUtcNow() > adding.Until) : null;
+        Choice(instance, link).Adding is { } adding && time.GetUtcNow() <= adding.Until + AddingFailed
+            ? (adding.Language, time.GetUtcNow() > adding.Until) : null;
 
-    public void SetAdding(string instance, PlexLink link, string language, IEnumerable<long> before) =>
-        Put(AddingKey(instance, link), new PlexAdding(language, before.ToList(), time.GetUtcNow() + AddingTime, default), AddingTime + AddingFailed);
+    public bool SetAdding(string instance, PlexLink link, string language, IEnumerable<long> before)
+    {
+        var adding = new PlexAdding(language, before.ToList(), time.GetUtcNow() + AddingTime, default);
+        return Choose(instance, link, choice => choice with { Adding = adding });
+    }
 
-    public void EndAdding(string instance, PlexLink link) => Edit<PlexAdding>(AddingKey(instance, link), _ => null, AddingTime);
+    /// <summary>Picks subtitles that have arrived, unless someone picked
+    /// others or asked for more meanwhile.</summary>
+    public void Added(string instance, PlexLink link, PlexAdding adding, PlexTrack track) =>
+        Choose(instance, link, choice => choice.Adding?.Until == adding.Until ? choice with { Subtitles = track, Adding = null } : choice);
 
     /// <summary>The same for one caller every few seconds, whose turn it is to
     /// look whether Plex is done.</summary>
@@ -138,12 +160,12 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
         if (Adding(instance, link) is not { Failed: false }) return null;
         PlexAdding? mine = null;
         var now = time.GetUtcNow();
-        return Edit<PlexAdding>(AddingKey(instance, link), adding =>
+        return Choose(instance, link, choice =>
         {
             mine = null;
-            if (adding is null || now > adding.Until || now - adding.LookedAt < AddingLook) return adding;
-            return mine = adding with { LookedAt = now };
-        }, AddingTime + AddingFailed) ? mine : null;
+            if (choice.Adding is not { } adding || now > adding.Until || now - adding.LookedAt < AddingLook) return choice;
+            return choice with { Adding = mine = adding with { LookedAt = now } };
+        }) ? mine : null;
     }
 
     private sealed record Uses(int Count, DateTimeOffset Since);
@@ -178,15 +200,33 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
     /// <summary>What was given out to follow a video, if anything.</summary>
     public PlexTurn? Turn(string instance, string after) => Get<PlexTurn>(TurnKey(instance, after));
 
-    /// <summary>True for one caller at a time: theirs is to start it.</summary>
-    public bool TakeTurn(string instance, string after, PlexPlay play)
+    /// <summary>For one caller at a time what they are to start, for the
+    /// others null. That's what was given out before, if anything: whoever got
+    /// it may have left before using it.</summary>
+    public PlexTurn? TakeTurn(string instance, string after, PlexPlay play, string? entry = null)
     {
-        var (won, now) = (false, time.GetUtcNow());
+        PlexTurn? mine = null;
+        var now = time.GetUtcNow();
         return Edit<PlexTurn>(TurnKey(instance, after), known =>
         {
-            won = known is null || now - known.At >= TurnTime;
-            return won ? new PlexTurn(known?.Play ?? play, now) : known;
-        }, PlexLinks.Lifetime) && won;
+            mine = null;
+            if (known is not null && now - known.At < TurnTime) return known;
+            return mine = known is null ? new PlexTurn(play, now, entry) : known with { At = now };
+        }, PlexLinks.Lifetime) ? mine : null;
+    }
+
+    private sealed record Started(DateTimeOffset At);
+
+    /// <summary>True for one caller at a time: theirs is to start something
+    /// in a room where nothing is on.</summary>
+    public bool TakeIdleTurn(string instance)
+    {
+        var (won, now) = (false, time.GetUtcNow());
+        return Edit<Started>(TurnKey(instance, "idle"), known =>
+        {
+            won = known is null || now - known.At >= IdleTurnTime;
+            return won ? new Started(now) : known;
+        }, IdleTurnTime) && won;
     }
 
     /// <summary>Whether something may follow this video by itself.</summary>
@@ -194,16 +234,38 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
 
     public void SetAutoplay(string instance, PlexLink link, bool on) => Edit<string>(StayKey(instance, link), _ => on ? null : "stay", PlexLinks.Lifetime);
 
-    /// <summary>Whether a viewer got far enough since the last time this said
-    /// so. Per replica, which at worst saves the same place twice.</summary>
-    public bool Moved(long playerId, long title, double position)
+    /// <summary>Whether a viewer got far enough since <see cref="Saved"/>, or
+    /// to the end. Per replica, which at worst saves the same place twice.</summary>
+    /// <param name="library">The Plex server the title is on.</param>
+    public bool Moved(long playerId, string library, long title, double position, bool watched) =>
+        position >= PlexHistory.LeastSeconds
+        && !(_local.TryGetValue(SavedKey(playerId, library, title), out (double Position, bool Watched) saved)
+             && Math.Abs(position - saved.Position) < SaveSeconds && (saved.Watched || !watched));
+
+    /// <summary>A viewer's place is stored.</summary>
+    public void Saved(long playerId, string library, long title, double position, bool watched) =>
+        _local.Set(SavedKey(playerId, library, title), (position, watched), new MemoryCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(10) });
+
+    private readonly SemaphoreSlim[] _saving = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1)).ToArray();
+
+    /// <summary>Stores a viewer's place if it <see cref="Moved"/>. One at a
+    /// time for each viewer, so that what's remembered as saved is what was
+    /// stored last.</summary>
+    /// <param name="save">Whether that counts as watched; null when it
+    /// couldn't be stored.</param>
+    public async Task SavePlaceAsync(long playerId, string library, long title, double position, bool watched, Func<Task<bool?>> save, CancellationToken ct)
     {
-        if (position < PlexHistory.LeastSeconds) return false;
-        var key = $"plex-saved:{playerId}:{title}";
-        if (_local.TryGetValue(key, out double saved) && Math.Abs(position - saved) < SaveSeconds) return false;
-        _local.Set(key, position, new MemoryCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(10) });
-        return true;
+        if (!Moved(playerId, library, title, position, watched)) return;
+        var turn = _saving[(int)((ulong)playerId % (ulong)_saving.Length)];
+        await turn.WaitAsync(ct);
+        try
+        {
+            if (Moved(playerId, library, title, position, watched) && await save() is { } seen) Saved(playerId, library, title, position, seen);
+        }
+        finally { turn.Release(); }
     }
+
+    private static string SavedKey(long playerId, string library, long title) => $"plex-saved:{playerId}:{library}:{title}";
 
     private sealed record Recording(string State, DateTimeOffset At);
 
@@ -232,7 +294,6 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
     private static string StayKey(string instance, PlexLink link) => $"plex-stay:{link.Title}:{link.Kbps}:{link.Expires}:{instance}";
     private static string RecordingKey(string instance, long title) => $"plex-recording:{title}:{instance}";
     private static string OpenKey(string instance) => $"plex-open:{instance}";
-    private static string AddingKey(string instance, PlexLink link) => $"plex-adding:{link.Title}:{link.Kbps}:{instance}";
     private static string NameKey(string instance, long title) => $"plex-name:{title}:{instance}";
     private static string FoundKey(string instance, long title) => $"plex-found:{title}:{instance}";
     private static string ReportKey(long playerId) => $"plex-viewer:{playerId}";

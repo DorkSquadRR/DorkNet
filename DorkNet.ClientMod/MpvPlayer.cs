@@ -73,6 +73,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
     // What was last asked for, so repeating it costs nothing.
     private bool _paused = true, _looping;
     private readonly object _pauseLock = new();
+    private readonly object _life = new(); // held to use _mpv from outside its own threads
     private long _here = Environment.TickCount64;
     private bool _gone;
     private string? _overlay, _drawn;
@@ -355,10 +356,13 @@ internal sealed unsafe class MpvPlayer : IDisposable
     /// in the background.</summary>
     public void Dispose()
     {
-        if (_stopping) return;
-        _stopping = true;
-        _wake.Set();
-        Native.mpv_wakeup(_mpv);
+        lock (_life)
+        {
+            if (_stopping) return;
+            _stopping = true;
+            _wake.Set();
+            Native.mpv_wakeup(_mpv);
+        }
     }
 
     /// <summary>For tests: waits until everything is gone.</summary>
@@ -460,8 +464,10 @@ internal sealed unsafe class MpvPlayer : IDisposable
         }
         catch (Exception ex) { _error ??= "events: " + ex.Message; }
 
-        // The one place that takes mpv apart, in the order it asks for.
+        // The one place that takes mpv apart, in the order it asks for. After
+        // the lock nobody else is still in it, and nobody goes in again.
         while (!_stopping) Thread.Sleep(50);
+        lock (_life) { }
         _wake.Set();
         _drawing.Join();
         Native.mpv_render_context_free(_render);
@@ -566,9 +572,11 @@ internal sealed unsafe class MpvPlayer : IDisposable
         try
         {
             for (var i = 0; i < words.Length; i++) pointers[i] = Marshal.StringToCoTaskMemUTF8(words[i]);
-            fixed (IntPtr* list = pointers)
-                if (Native.mpv_command_async(_mpv, reply, list) is < 0 and var code) // copies its input
-                    _log($"{words[0]}: {Native.Error(code)}");
+            var code = 0;
+            lock (_life)
+                fixed (IntPtr* list = pointers)
+                    if (!_stopping) code = Native.mpv_command_async(_mpv, reply, list); // copies its input
+            if (code < 0) _log($"{words[0]}: {Native.Error(code)}");
         }
         finally
         {

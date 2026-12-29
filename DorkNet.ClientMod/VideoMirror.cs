@@ -3,9 +3,11 @@
 //
 // The mirror image is a second screen, put where a mirror shows it: as far
 // behind the surface as the real one is in front. That way it's right for
-// both eyes. Two of the game's UI materials keep it inside the surface: the
-// first marks the part of the surface that can be seen in the stencil
-// buffer, the second draws there only, whatever is in front of it otherwise.
+// both eyes. The game's UI materials keep it inside the surface: the first
+// marks the part of the surface that can be seen in the stencil buffer, the
+// second draws there only, whatever is in front of it otherwise, and the last
+// wipes the marks before the next surface has its turn. Marks that stay would
+// show in the game's menus, which cut their corners with the same buffer.
 //
 // Only a perfect mirror is equally sharp all over. On anything else the image
 // is sharp where the screen meets the surface and blurs the further a part of
@@ -36,7 +38,10 @@ internal sealed unsafe class VideoMirror
     private const float MinArea = 0.5f;                    // square metres
     private const float Boost = 2, Most = 0.8f;            // of what the material would reflect
     private const int FirstQueue = 2501;                   // after everything solid, before the rest that's see-through
-    private const int StencilBits = 0xE0, StencilStep = 0x20; // the game's menus use the low ones
+    // The game has a use for every other one (2023-03-21: EOLNNPFKCLL, by
+    // number: 2 and 3 for menus in the world, 4 for fading, 5 and 6 for the
+    // watch's buttons and cutouts, 7 for outlines; its grids take 0).
+    private const int StencilBit = 1 << 1;
     // Not players, triggers, menus and what only stops players.
     private const int Layers = ~(1 << 1 | 1 << 2 | 1 << 5 | 1 << 8 | 1 << 9 | 1 << 12 | 1 << 14 | 1 << 15 | 1 << 19 | 1 << 20
         | 1 << 22 | 1 << 25 | 1 << 26 | 1 << 29 | 1 << 31);
@@ -61,6 +66,7 @@ internal sealed unsafe class VideoMirror
 
     private static Bindings? _b;
     private static bool _off;
+    private static readonly HashSet<int> Turns = new(); // taken; two at once would show in each other's surface
 
     private readonly Vector4[] _picture = new Vector4[Wide * High]; // light, not as it's written
     private Task? _softening;
@@ -101,6 +107,7 @@ internal sealed unsafe class VideoMirror
         public readonly byte[] Pixels = new byte[Width * Height * 4];
         public readonly List<object> Everything = new(); // to destroy
         public bool Shown, Ready; // its image, and new pixels for it
+        public int Turn;          // when it's drawn, among those of all videos
         public float Alpha = -1;
     }
 
@@ -462,7 +469,7 @@ internal sealed unsafe class VideoMirror
         fixed (byte* p = s.Pixels) b.LoadPixels.Invoke(s.Texture, new object[] { (IntPtr)p, s.Pixels.Length });
         b.Apply.Invoke(s.Texture, new object[] { false, false });
         _fresh = true;
-        var number = _surfaces.Count;
+        while (!Turns.Add(s.Turn)) s.Turn++;
         var mesh = b.Mesh(screenObject);
 
         object Material(string shader, int queue, int comparison, int operation)
@@ -470,8 +477,8 @@ internal sealed unsafe class VideoMirror
             var found = b.FindShader.Invoke(null, new object[] { shader }) ?? throw new MissingMemberException("no material " + shader);
             var material = b.NewMaterial.Invoke(new[] { found });
             s.Everything.Add(material);
-            foreach (var (name, value) in new[] { ("_Stencil", number * StencilStep), ("_StencilComp", comparison), ("_StencilOp", operation),
-                ("_StencilReadMask", StencilBits), ("_StencilWriteMask", StencilBits) })
+            foreach (var (name, value) in new[] { ("_Stencil", StencilBit), ("_StencilComp", comparison), ("_StencilOp", operation),
+                ("_StencilReadMask", StencilBit), ("_StencilWriteMask", StencilBit) })
                 b.SetFloat.Invoke(material, new object[] { name, (float)value });
             b.SetQueue.Invoke(material, new object[] { queue });
             return material;
@@ -487,24 +494,30 @@ internal sealed unsafe class VideoMirror
             return made;
         }
 
-        const int always = 8, equal = 3, nearer = 4, keep = 0, replace = 2;
-        var mark = Material("UI/Default", FirstQueue + 2 * number, always, replace);
-        b.SetFloat.Invoke(mark, new object[] { "_ColorMask", 0f });
-        b.SetFloat.Invoke(mark, new object[] { "unity_GUIZTestMode", (float)nearer });
+        const int always = 8, equal = 3, nearer = 4, keep = 0, zero = 1, replace = 2;
+        object Unseen(int queue, int operation)
+        {
+            var material = Material("UI/Default", queue, always, operation);
+            b.SetFloat.Invoke(material, new object[] { "_ColorMask", 0f });
+            b.SetFloat.Invoke(material, new object[] { "unity_GUIZTestMode", (float)nearer });
+            return material;
+        }
+        var first = FirstQueue + 3 * s.Turn;
+        var (mark, wipe) = (Unseen(first, replace), Unseen(first + 2, zero));
         // Unity's plane is 10 by 10 and faces up.
         var along = Vector3.Cross(f.Normal, f.Across);
         var turn = Quaternion.CreateFromRotationMatrix(new(f.Across.X, f.Across.Y, f.Across.Z, 0, f.Normal.X, f.Normal.Y, f.Normal.Z, 0,
             -along.X, -along.Y, -along.Z, 0, 0, 0, 0, 1));
-        foreach (var (from, to) in f.Pieces)
+        foreach (var ((from, to), material) in f.Pieces.SelectMany(piece => new[] { (piece, mark), (piece, wipe) }))
         {
-            var place = b.GameObjectTransform.Invoke(Panel("DorkNet video mirror", mark), null)!;
+            var place = b.GameObjectTransform.Invoke(Panel("DorkNet video mirror", material), null)!;
             var middle = (from + to) / 2;
             b.SetPosition.Invoke(place, new[] { b.Vector(f.Point + f.Across * middle.X + along * middle.Y + f.Normal * Above) });
             b.SetRotation.Invoke(place, new[] { b.Turn(turn) });
             b.SetScale.Invoke(place, new[] { b.Vector(new((to.X - from.X) / 10, 1, (to.Y - from.Y) / 10)) });
         }
 
-        s.Material = Material("UI/Default-ZTestAlways", FirstQueue + 2 * number + 1, equal, keep);
+        s.Material = Material("UI/Default-ZTestAlways", first + 1, equal, keep);
         b.SetTexture.Invoke(s.Material, new[] { "_MainTex", Game.As(s.Texture, b.TextureType) });
         s.Image = Panel("DorkNet mirrored video", s.Material);
         s.Place = b.GameObjectTransform.Invoke(s.Image, null)!;
@@ -514,6 +527,7 @@ internal sealed unsafe class VideoMirror
     private void Remove(Bindings b)
     {
         var all = _surfaces.SelectMany(s => s.Everything).ToList();
+        foreach (var s in _surfaces) Turns.Remove(s.Turn);
         _surfaces.Clear();
         (_layout, _search, _nextSearch) = ("", null, 0);
         foreach (var made in all)

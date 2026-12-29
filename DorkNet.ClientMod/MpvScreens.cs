@@ -133,6 +133,15 @@ internal static class MpvScreens
                 Ended.Remove(Game.Pointer(gadget)); // the game's player loads this one itself
                 return true;
             }
+            if (Full(gadget))
+            {
+                // Better the game's own picture than none. For this video it
+                // stays with that, or both would play.
+                GivenUp.Add((Game.Pointer(gadget), LinkOf(gadget)!));
+                Ended.Remove(Game.Pointer(gadget));
+                Mod.Log.Msg($"[mpv] already playing {MaxPlaying} videos; the game's own player takes this one");
+                return true;
+            }
             Loaders.Add(gadget);
             Ended[Game.Pointer(gadget)] = gadget;
             _nextScan = 0; // take it up now
@@ -148,6 +157,17 @@ internal static class MpvScreens
 
     private static bool Wants(object gadget) =>
         LinkOf(gadget) is { } link && (YouTube.Here || YouTube.IdOf(link) is null) && Ready() && !GivenUp.Contains((Game.Pointer(gadget), link));
+
+    /// <summary>Whether others play already, or are about to, in all the
+    /// places there are. Never for a YouTube video: that waits for a place, as
+    /// the game can't play it.</summary>
+    private static bool Full(object gadget)
+    {
+        if (_b is not { } b || YouTube.IdOf(LinkOf(gadget) ?? "") is not null) return false;
+        var own = Game.Pointer(gadget);
+        return Screens.Keys.Concat(Ended.Where(e => !b.IsNull(e.Value) && Playback(b, e.Value) != 0 && Wants(e.Value)).Select(e => e.Key))
+            .Where(key => key != own).Distinct().Count() >= MaxPlaying;
+    }
 
     private static string? LinkOf(object gadget)
     {

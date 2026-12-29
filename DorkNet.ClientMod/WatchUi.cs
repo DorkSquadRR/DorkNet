@@ -544,6 +544,7 @@ internal class WatchUi : Plex.Bindings
         var rightToLeft = IsRightToLeft(text.FirstOrDefault(char.IsLetter));
         bool Against(char c) => rightToLeft ? char.IsLetterOrDigit(c) && !IsRightToLeft(c) : IsRightToLeft(c);
         bool Along(char c) => char.IsLetterOrDigit(c) && !Against(c);
+        static bool EndsLine(char c) => c is '\n' or '\r' or '\v' or '\u2028' or '\u2029'; // the lines keep their order
         // Whole signs: a letter keeps its accents and an emoji its halves.
         var signs = new List<string>();
         for (var all = StringInfo.GetTextElementEnumerator(text); all.MoveNext();) signs.Add(all.GetTextElement());
@@ -558,7 +559,7 @@ internal class WatchUi : Plex.Bindings
                 continue;
             }
             var end = i; // of the last such letter before one of the text's own direction
-            for (var at = i; at < signs.Count && !Along(signs[at][0]); at++)
+            for (var at = i; at < signs.Count && !Along(signs[at][0]) && !EndsLine(signs[at][0]); at++)
                 if (Against(signs[at][0])) end = at;
             for (var at = end; at >= i; at--) drawn.Append(rightToLeft ? signs[at] : Mirror(signs[at]));
             i = end + 1;

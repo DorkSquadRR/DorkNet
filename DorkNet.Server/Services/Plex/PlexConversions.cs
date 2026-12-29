@@ -6,7 +6,7 @@ public sealed class PlexBusyException() : Exception("Too many titles are being c
 /// <summary>
 /// The conversions in progress, one per title and quality however many rooms
 /// and players watch it. One that nobody reads for a while (stopped, or paused for long)
-/// is closed; reading again starts a new one with the same layout, so a
+/// is closed; reading on starts a new one with the same layout, so a
 /// paused video carries on.
 /// </summary>
 public sealed class PlexConversions(PlexService plex, ILogger<PlexConversions> log) : BackgroundService
@@ -50,8 +50,26 @@ public sealed class PlexConversions(PlexService plex, ILogger<PlexConversions> l
                 _open[wanted] = task;
             }
         }
-        if (evicted is not null) await evicted.SuspendAsync();
+        if (evicted is not null) await evicted.CloseAsync();
         return await task.WaitAsync(ct);
+    }
+
+    /// <summary>Writes bytes [<paramref name="from"/>, <paramref name="to"/>)
+    /// of a title, also when its conversion is closed on the way: a viewer can
+    /// pause for longer than one is kept.</summary>
+    public async Task CopyToAsync(PlexConversion conversion, long ratingKey, int kbps, Stream output, long from, long to, CancellationToken ct)
+    {
+        for (var stuck = 0; ;)
+        {
+            var at = await conversion.CopyToAsync(output, from, to, ct);
+            if (at >= to) return;
+            stuck = at > from ? 0 : stuck + 1;
+            from = at;
+            if (stuck > 2) throw new PlexUnavailableException("The conversion keeps being closed.");
+            var next = await GetAsync(ratingKey, kbps, ct);
+            if (!next.IsLike(conversion)) throw new PlexUnavailableException("The title changed on the Plex server.");
+            conversion = next;
+        }
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -74,6 +92,6 @@ public sealed class PlexConversions(PlexService plex, ILogger<PlexConversions> l
             foreach (var (key, _) in found) _open.Remove(key);
             closing = found.Select(p => p.Value.Result).ToList();
         }
-        await Task.WhenAll(closing.Select(c => c.SuspendAsync()));
+        await Task.WhenAll(closing.Select(c => c.CloseAsync()));
     }
 }

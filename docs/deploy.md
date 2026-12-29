@@ -551,7 +551,8 @@ DorkNet__Plex__MaxHeight=1080
 DorkNet__Plex__MaxBitrate=12000
 # Optional: bitrate of converted titles in kbps (default 4000, 720p).
 DorkNet__Plex__ConvertBitrate=4000
-# Optional: how many titles may be converting at once (default 3, 0 = never).
+# Optional: how many titles may be converting at once (default 3, 0 = never;
+# titles that not every player could open are then not offered).
 DorkNet__Plex__MaxConversions=3
 # Optional: highest bitrate in kbps of an original file sent to PC players
 # with mpv (default 40000, 0 = always send them what the others get).

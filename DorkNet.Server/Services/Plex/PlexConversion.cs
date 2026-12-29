@@ -50,7 +50,8 @@ public sealed class PlexConversion
     private readonly List<(int First, int Count)> _segments = [];
     private readonly List<TimeSpan> _starts = [];
     private readonly List<TimeSpan> _durations = [];
-    private int _segmentCount;
+    private IReadOnlyList<TimeSpan> _segmentLengths = [];
+    private bool _closed;
     private long _clockStart;
     private int _capacity;
     private Mp4Format? _format;
@@ -60,6 +61,10 @@ public sealed class PlexConversion
     private PlexConversion(PlexService plex, long ratingKey, int kbps, ILogger log) => (_plex, _ratingKey, _kbps, _log) = (plex, ratingKey, kbps, log);
 
     public long Length { get; private set; }
+
+    /// <summary>Whether the same byte means the same place in both.</summary>
+    public bool IsLike(PlexConversion other) => Length == other.Length && _segmentLengths.SequenceEqual(other._segmentLengths);
+
     public TimeSpan IdleFor => TimeSpan.FromMilliseconds(Environment.TickCount64 - Volatile.Read(ref _lastUsed));
     private int FragmentSize => _capacity + Filler;
     private long PartsEnd => _header.Length + (long)FragmentSize * _segments.Count;
@@ -74,7 +79,7 @@ public sealed class PlexConversion
         }
         catch
         {
-            await conversion.SuspendAsync();
+            await conversion.CloseAsync();
             throw;
         }
     }
@@ -83,7 +88,7 @@ public sealed class PlexConversion
     {
         _session = await PlexHlsSession.StartAsync(_plex, _ratingKey, _kbps, ct);
         var durations = _session.Durations;
-        _segmentCount = durations.Count;
+        _segmentLengths = durations;
         var start = TimeSpan.Zero;
         for (var i = 0; i < durations.Count;)
         {
@@ -126,7 +131,8 @@ public sealed class PlexConversion
     }
 
     /// <summary>Writes bytes [<paramref name="from"/>, <paramref name="to"/>).</summary>
-    public async Task CopyToAsync(Stream output, long from, long to, CancellationToken ct)
+    /// <returns>How far it got: not to the end when this was closed.</returns>
+    public async Task<long> CopyToAsync(Stream output, long from, long to, CancellationToken ct)
     {
         var zeros = new byte[64 * 1024];
         while (from < to)
@@ -141,7 +147,9 @@ public sealed class PlexConversion
                 var offset = (int)((from - _header.Length) % FragmentSize);
                 if (offset < _capacity)
                 {
-                    var data = await GetPartAsync(part, ct);
+                    byte[] data;
+                    try { data = await GetPart(part).WaitAsync(ct); }
+                    catch (PlexConversionClosedException) { return from; }
                     if (offset < data.Length)
                     {
                         // Have the next one ready by the time this one is read.
@@ -157,11 +165,13 @@ public sealed class PlexConversion
             await output.WriteAsync(piece, ct);
             from += piece.Length;
         }
+        return from;
     }
 
-    /// <summary>Stops the encoder and drops what can be fetched again. Reading
-    /// afterwards simply starts a new session.</summary>
-    public async Task SuspendAsync()
+    /// <summary>Stops the encoder, for good: a viewer who is still reading
+    /// goes on with a new one (<see cref="PlexConversions"/>), so that it
+    /// counts.</summary>
+    public async Task CloseAsync()
     {
         lock (_lock)
         {
@@ -170,21 +180,10 @@ public sealed class PlexConversion
         }
         await _encoder.WaitAsync();
         var session = _session;
-        _session = null;
+        (_session, _closed) = (null, true);
         _encoder.Release();
-        if (session is null) return;
-        try
-        {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await session.StopAsync(timeout.Token);
-        }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or PlexUnavailableException)
-        {
-            _log.LogDebug(ex, "[plex] couldn't stop a conversion; Plex ends it by itself");
-        }
+        if (session is not null) await session.StopAsync();
     }
-
-    private async Task<byte[]> GetPartAsync(int part, CancellationToken ct) => await GetPart(part).WaitAsync(ct);
 
     /// <summary>The part's bytes, loaded once however many viewers ask.</summary>
     private Task<byte[]> GetPart(int part)
@@ -195,18 +194,36 @@ public sealed class PlexConversion
             {
                 _recent.Remove(part);
                 _recent.AddLast(part);
-                while (_recent.Count > RecentParts)
-                {
-                    _parts.Remove(_recent.First!.Value);
-                    _recent.RemoveFirst();
-                }
+                DropOld();
             }
             if (_parts.TryGetValue(part, out var loading) && !loading.IsFaulted && !loading.IsCanceled) return loading;
             // Not tied to the caller: another viewer may be waiting for it too.
             var task = Task.Run(async () => Build(part, await DemuxAsync(part, CancellationToken.None)));
-            _ = task.ContinueWith(t => _log.LogWarning(t.Exception!.GetBaseException(), "[plex] converting title {Title} part {Part} failed", _ratingKey, part),
+            _ = task.ContinueWith(_ => { lock (_lock) DropOld(); }, TaskScheduler.Default); // it couldn't be until now
+            _ = task.ContinueWith(t =>
+                {
+                    if (t.Exception!.GetBaseException() is not PlexConversionClosedException and var problem)
+                        _log.LogWarning(problem, "[plex] converting title {Title} part {Part} failed", _ratingKey, part);
+                },
                 CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             return _parts[part] = task;
+        }
+    }
+
+    /// <summary>Forgets the parts nobody asked for lately. Not one that's on
+    /// its way: the next to ask would have it converted a second time. Nor
+    /// the last one asked for. Under the lock.</summary>
+    private void DropOld()
+    {
+        for (var node = _recent.First; node != _recent.Last && _recent.Count > RecentParts;)
+        {
+            var (old, next) = (node!, node!.Next);
+            if (!_parts.TryGetValue(old.Value, out var known) || known.IsCompleted)
+            {
+                _parts.Remove(old.Value);
+                _recent.Remove(old);
+            }
+            node = next;
         }
     }
 
@@ -215,6 +232,7 @@ public sealed class PlexConversion
         await _encoder.WaitAsync(ct);
         try
         {
+            if (_closed) throw new PlexConversionClosedException();
             for (var attempt = 0; ; attempt++)
             {
                 try
@@ -239,9 +257,10 @@ public sealed class PlexConversion
     private async Task<PlexHlsSession> RestartAsync(CancellationToken ct)
     {
         var session = await PlexHlsSession.StartAsync(_plex, _ratingKey, _kbps, ct);
-        if (session.Durations.Count != _segmentCount)
-            throw new PlexUnavailableException("The title changed on the Plex server.");
-        return session;
+        // The file's layout is worked out from these.
+        if (session.Durations.SequenceEqual(_segmentLengths)) return session;
+        await session.StopAsync();
+        throw new PlexUnavailableException("The title changed on the Plex server.");
     }
 
     /// <summary>One padded fragment, without its trailing zeros.</summary>
@@ -277,3 +296,6 @@ public sealed class PlexConversion
         return [.. body, .. FragmentedMp4.FreeHeader(FragmentSize - body.Length)];
     }
 }
+
+/// <summary>The conversion was closed while someone read from it.</summary>
+public sealed class PlexConversionClosedException() : Exception("The conversion was closed.");

@@ -31,6 +31,7 @@ public sealed partial class PlexAccounts(
     IDataProtectionProvider protection)
 {
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(5);
+    private const int MaxReason = 512; // as the audit log keeps
 
     private readonly ITimeLimitedDataProtector _signIns = protection.CreateProtector("DorkNet.Plex.SignIn.v1").ToTimeLimitedDataProtector();
 
@@ -86,14 +87,15 @@ public sealed partial class PlexAccounts(
         try { (account, servers) = (await tv.GetAccountAsync(token, ct), await tv.GetServersAsync(token, ct)); }
         catch (PlexSignedOutException) { return "expired"; }
 
-        // The same account again keeps what was picked.
-        if (row is null || row.AccountId != account.Id)
+        // The same account again keeps what was picked. Another one takes
+        // the row over in one step, once its server has been looked for.
+        if (row is null) db.PlexAccount.Add(row = new PlexAccountEntity());
+        else if (row.AccountId != account.Id)
         {
-            if (row is not null) db.PlexAccount.Remove(row);
-            try { await db.SaveChangesAsync(ct); }
-            catch (DbUpdateConcurrencyException) { return "waiting"; }
-            db.PlexAccount.Add(row = new PlexAccountEntity { AccountId = account.Id });
+            (row.ServerId, row.ServerName, row.ServerUrl, row.ServerRelay, row.ServerToken) = (null, null, null, false, null);
+            Forget(row);
         }
+        row.AccountId = account.Id;
         (row.AccountName, row.AccountToken) = (Short(account.Name), connections.Protect(token));
         var server = row.ServerId is null ? servers.Count == 1 ? servers[0] : null : servers.FirstOrDefault(s => s.Id == row.ServerId);
         if (server is not null && await FindAsync(server, ct) is { } address) Use(row, server, address);
@@ -162,11 +164,14 @@ public sealed partial class PlexAccounts(
     /// <summary>Another server has other libraries, and its own tokens.</summary>
     private void Use(PlexAccountEntity row, PlexTv.Server server, PlexTv.Address address)
     {
-        if (row.ServerId != server.Id)
-            (row.Libraries, row.WatcherId, row.WatcherName, row.WatcherToken, row.WatcherError) = (null, null, null, null, null);
+        if (row.ServerId != server.Id) Forget(row);
         (row.ServerId, row.ServerName, row.ServerToken) = (server.Id, Short(server.Name), connections.Protect(server.Token));
         (row.ServerUrl, row.ServerRelay) = (address.Url.AbsoluteUri, address.Relay);
     }
+
+    /// <summary>What was picked on one server.</summary>
+    private static void Forget(PlexAccountEntity row) =>
+        (row.Libraries, row.WatcherId, row.WatcherName, row.WatcherToken, row.WatcherError) = (null, null, null, null, null);
 
     /// <summary>Looks the server up again when it stopped answering, or when
     /// only the relay worked last time.</summary>
@@ -287,11 +292,20 @@ public sealed partial class PlexAccounts(
     /// <summary>Throws <see cref="DbUpdateConcurrencyException"/> when the
     /// row was changed since it was read: asking Plex takes a while, and what
     /// it said may be about a server that isn't in use any more.</summary>
+    /// <summary>At most what the audit log keeps, without half a character.</summary>
+    public static string Shortened(string reason)
+    {
+        if (reason.Length <= MaxReason) return reason;
+        var end = MaxReason - 1;
+        if (char.IsHighSurrogate(reason[end - 1])) end--;
+        return reason[..end] + "…";
+    }
+
     /// <param name="reason">Empty for all libraries, or for no watcher.</param>
     private async Task SaveAsync(PlexAccountEntity? row, long adminId, string action, string reason, CancellationToken ct)
     {
         if (row is not null) row.UpdatedAt = DateTime.UtcNow;
-        db.AdminActions.Add(new AdminActionEntity { AdminPlayerId = adminId, Action = action, TargetType = "system", TargetId = 0, Reason = reason });
+        db.AdminActions.Add(new AdminActionEntity { AdminPlayerId = adminId, Action = action, TargetType = "system", TargetId = 0, Reason = Shortened(reason) });
         await db.SaveChangesAsync(ct);
         await connections.ReloadAsync(ct);
     }

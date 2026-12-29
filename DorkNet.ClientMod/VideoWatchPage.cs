@@ -331,12 +331,18 @@ internal static class VideoWatchPage
     {
         if (_starting || _player is not { } player) return;
         _starting = true;
+        var before = Plex.VideoUrl(ui, player);
         var (path, body) = film.Video is null ? ($"items/{film.Id}/play", "{}")
             : ("room/youtube", new JsonObject { ["Video"] = film.Video, ["Name"] = film.Title }.ToJsonString());
         Ask(ui, path, body, answer =>
         {
             _starting = false;
             if (ui.IsNull(player)) return;
+            if (Plex.VideoUrl(ui, player) != before)
+            {
+                Say(ui, "Someone else just started a video here.");
+                return;
+            }
             if (answer is not { } json || json.GetProperty("Url").GetString() is not { Length: > 0 } url)
             {
                 Say(ui, film.Video is null ? "Plex couldn't start this video." : "The server didn't start this video. Try again.");
@@ -385,7 +391,7 @@ internal static class VideoWatchPage
 
     private static void PlayOrPause(WatchUi ui, object player)
     {
-        if (VideoRoom.Waiting(player)) VideoRoom.StopWaiting(ui);
+        if (VideoRoom.Waiting(player)) VideoRoom.StopWaiting(ui, player);
         else Plex.SetPlayback(ui, player, Plex.Playback(ui, player) == 2 ? 1 : 2);
     }
 
