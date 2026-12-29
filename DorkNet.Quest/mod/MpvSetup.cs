@@ -48,6 +48,7 @@ internal static partial class MpvSetup
         };
         MpvPlayer.Tallest = 720;
         MpvPlayer.StopsWithGame = true;
+        VideoLight.Simple = true;
         MpvPlayer.Use = Il2Cpp.Use;
         MpvScreens.MaxPlaying = 1;
         MpvScreens.Prepare("libmpv.so");

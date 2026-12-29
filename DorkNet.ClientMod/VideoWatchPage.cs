@@ -1357,7 +1357,7 @@ internal static class VideoWatchPage
         private readonly object _buttons, _whose; // one or the other
         private readonly object[] _transport, _jumps;
         private readonly Frame _frame;
-        private readonly object _menuArea, _stats, _share, _volumeName, _volume, _people, _peopleFacts, _sync, _rows;
+        private readonly object _menuArea, _stats, _light, _share, _volumeName, _volume, _people, _peopleFacts, _sync, _rows;
         private readonly Loudness _loudness;
         private readonly SubtitleMenu _subtitles;
         private readonly Menu _sounds, _quality;
@@ -1424,6 +1424,7 @@ internal static class VideoWatchPage
             _menuArea = ui.NewNode(Node, "Choices");
             ui.Place(_menuArea, new(0, 1), new(0, 1), new(0, 1), new(Side, -Below), new(TracksWidth, 0));
             _stats = Quiet(_menuArea, "Stats for nerds", () => { MpvScreens.ShowStats = !MpvScreens.ShowStats; _next = 0; });
+            _light = Quiet(_menuArea, "Light up the room", () => { VideoLight.Set(ui, !VideoLight.On); _next = 0; });
             _share = Quiet(_menuArea, "Everyone can control", () => { LetEveryone(ui, _everyone != true); _next = 0; });
             _volumeName = Word(_menuArea, "Volume", WatchUi.Size.S);
             ui.Text(_volumeName, "Your volume");
@@ -1516,10 +1517,13 @@ internal static class VideoWatchPage
             var stats = MpvScreens.StateOf(player) is not null;
             _ui.Show(_stats, stats);
             if (stats) _ui.Selected(_stats, MpvScreens.ShowStats);
+            var light = stats && VideoLight.Available;
+            _ui.Show(_light, light);
+            if (light) _ui.Selected(_light, VideoLight.On);
             var share = _owns && _everyone is not null;
             _ui.Show(_share, share);
             if (share) _ui.Selected(_share, _everyone == true);
-            Arrange(stats, share);
+            Arrange(stats, light, share);
             if (now >= _askAt && !_asking) AskRoom(url);
         }
 
@@ -1708,7 +1712,7 @@ internal static class VideoWatchPage
 
         /// <summary>The fields below each other, and an open list over what
         /// comes after its field.</summary>
-        private void Arrange(bool stats, bool share)
+        private void Arrange(bool stats, bool light, bool share)
         {
             _ui.Place(_volumeName, new(0, 1), new(0, 1), new(0, 1), new(0, -18), new(NameWidth - Gap, 50));
             _ui.Place(_volume, new(0, 1), new(0, 1), new(0, 1), new(NameWidth, -12), new(TracksWidth - NameWidth, 60));
@@ -1731,9 +1735,18 @@ internal static class VideoWatchPage
             }
             _ui.Show(_problem, _subtitles.Shown && _subtitles.Problem.Length > 0);
             y = _upNext.Place(y + 16);
-            if (share) _ui.Place(_share, new(0, 1), new(0, 1), new(0, 1), new(0, -y - 30), new(ShareWidth, ChipHeight));
-            if (stats) _ui.Place(_stats, new(0, 1), new(0, 1), new(0, 1), new(share ? ShareWidth + Gap : 0, -y - 30), new(330, ChipHeight));
-            if (share || stats) y += 30 + ChipHeight;
+            var x = 0f;
+            void Switch(object node, bool shown, float width)
+            {
+                if (!shown) return;
+                if (x > 0 && x + width > TracksWidth) (x, y) = (0, y + ChipHeight + Gap);
+                _ui.Place(node, new(0, 1), new(0, 1), new(0, 1), new(x, -y - 30), new(width, ChipHeight));
+                x += width + Gap;
+            }
+            Switch(_share, share, ShareWidth);
+            Switch(_stats, stats, 330);
+            Switch(_light, light, 390);
+            if (x > 0) y += 30 + ChipHeight;
             _leftHeight = Math.Max(y, end);
         }
 

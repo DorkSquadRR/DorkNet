@@ -299,6 +299,16 @@ plays: formats, bitrates, decoder, dropped frames, how much is loaded and how
 far off the room it is, with the countdown to the next title below. Only you
 see it, and only with mpv.
 
+**The picture lights up the room.** Walls, players and objects near the screen
+take on the colours of the part of the picture they face. Flat, shiny surfaces
+reflect the picture itself, sharp where they touch the screen and more blurred
+further away: only a little in reflective metal and glossy plastic, more in
+vinyl and linoleum, and just a faint glow in painted walls and wood floors.
+Carpet and brick don't. The light casts no shadows, so it also reaches behind
+things.
+**Light up the room** in Now playing turns both off for you alone. This needs
+mpv. On Quest there's only the soft light.
+
 **While a video loads**, an arc turns on the screen: when it opens, after a
 jump, when the connection can't keep up, and while the room waits, with how many
 players are ready. This needs mpv too.
