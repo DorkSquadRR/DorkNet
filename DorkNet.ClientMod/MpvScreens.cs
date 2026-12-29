@@ -262,7 +262,8 @@ internal static class MpvScreens
             s.Draw(b);
             return true;
         }
-        var error = player.Error ?? (!player.Loaded && now - s.Opened > OpenSeconds ? $"not open after {OpenSeconds:0} s" : null);
+        var error = player.Error ?? (!player.Loaded && now - s.Opened > OpenSeconds ? $"not open after {OpenSeconds:0} s"
+            : s.Video is not null && player.CutShort ? "it stopped half-way" : null);
         if (error is not null && s.Video is { } broken)
         {
             // An address can stop working half-way, when it's hours old.
