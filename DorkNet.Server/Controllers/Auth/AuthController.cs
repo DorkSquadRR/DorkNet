@@ -268,7 +268,7 @@ public class AuthController(
         {
             logger.LogInformation(
                 "[auth] /connect/token refused a new account — signups disabled (device={Device})",
-                effectiveDeviceId);
+                ForLog(effectiveDeviceId));
             await signupCodes.RecordPendingDeviceAsync(
                 effectiveDeviceId, platform, effPlatformId, SignupCodeService.ClientIp(HttpContext));
             return BadRequest(new
@@ -500,5 +500,20 @@ public class AuthController(
         LastLoginTime = p.LastSeenAt,
         RequirePassword = false,
     };
+
+    /// <summary>A client-sent value made safe for one log line: control
+    /// characters (line breaks included) become '_', so a caller cannot add
+    /// fake lines to the log, and the length is capped.</summary>
+    public static string ForLog(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        const int max = 128;
+        var span = value.AsSpan(0, Math.Min(value.Length, max));
+        var chars = new char[span.Length];
+        for (var i = 0; i < span.Length; i++)
+            chars[i] = char.IsControl(span[i]) ? '_' : span[i];
+        var clean = new string(chars);
+        return value.Length > max ? clean + "…" : clean;
+    }
 
 }

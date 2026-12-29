@@ -192,6 +192,25 @@ public sealed class RememberedAccounts2023Tests(DorkNetServerFactory factory) : 
         return (scope.ServiceProvider.GetRequiredService<AuthService>().ValidateToken(token)!.Value, token);
     }
 
+    /// <summary>A device id is logged as the client sent it, so it must not be
+    /// able to start a fake log line or flood the log.</summary>
+    [Theory]
+    [InlineData(null, "")]
+    [InlineData("", "")]
+    [InlineData("plain-device-42", "plain-device-42")]
+    [InlineData("dev\r\n[auth] admin signed in", "dev__[auth] admin signed in")]
+    [InlineData("tab\there\u0000", "tab_here_")]
+    public void Logged_device_ids_cannot_forge_log_lines(string? sent, string logged) =>
+        Assert.Equal(logged, DorkNet.Server.Controllers.Auth.AuthController.ForLog(sent));
+
+    [Fact]
+    public void Logged_device_ids_are_capped()
+    {
+        var logged = DorkNet.Server.Controllers.Auth.AuthController.ForLog(new string('a', 5000));
+        Assert.Equal(129, logged.Length);
+        Assert.EndsWith("…", logged);
+    }
+
     private HttpClient Client()
     {
         var client = factory.CreateClient(new() { AllowAutoRedirect = false });
