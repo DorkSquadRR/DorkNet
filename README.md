@@ -396,6 +396,10 @@ loading bar, in front of your own SteamVR backdrop. To use your own logo, replac
 `"DorkNetLogo": false` in `dorknet-clientmod.json` keeps Rec Room's. PC only for
 now.
 
+The full PC client (`tools/build_pc.py client`) also has DorkNet's icon on the
+game's exe. To put it on a client you already have, close the game and run
+`py -3 tools/patch_icon.py path/to/RecRoom.exe`.
+
 ### RRO quest team size (opt-in)
 
 RRO quests ship with a baked 4-player `GameConfigurationAsset` team cap.
