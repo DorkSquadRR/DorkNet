@@ -263,7 +263,17 @@ public class AvatarGiftsController(
         var gift = await db.GiftPackages.FirstOrDefaultAsync(g => g.Id == id);
         if (gift is null) return NotFound();
         if (gift.RecipientPlayerId != pid) return Forbid();
-        if (gift.Consumed) return Ok(ToWire(gift)); // idempotent
+
+        // Opened once, together with what is in it: a second request, also
+        // one at the same moment, gives nothing, and after a failure the box
+        // is still closed.
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var now = DateTime.UtcNow;
+        var opened = await db.GiftPackages.Where(g => g.Id == id && !g.Consumed)
+            .ExecuteUpdateAsync(s => s.SetProperty(g => g.Consumed, true).SetProperty(g => g.ConsumedAt, now));
+        gift.Consumed = true;
+        if (opened == 0) return Ok(ToWire(gift));
+        gift.ConsumedAt = now;
 
         // Quest-reward chest: grant the exact backing store item (handles
         // avatar / equipment / consumable uniformly, idempotently). The
@@ -272,45 +282,14 @@ public class AvatarGiftsController(
         if (gift.SourceStoreItemId > 0)
         {
             await store.GrantItemAsync(pid, gift.SourceStoreItemId);
-            gift.Consumed = true;
-            gift.ConsumedAt = DateTime.UtcNow;
             await db.SaveChangesAsync();
+            await tx.CommitAsync();
             return Ok(ToWire(gift));
         }
 
-        // Append avatar item to player's inventory list (JSON list of
-        // GUID strings). Defensive parse — corrupted JSON resets to
-        // empty list rather than 500.
         if (!string.IsNullOrEmpty(gift.AvatarItemDescOrHairDyeDesc))
         {
-            // Inventory stores the BARE guid ("guid"), but a gift now carries
-            // the 4-part wire desc ("guid,,,") so its post-consume unlock
-            // matches api/avatar/v4/items. Normalise to the inventory form
-            // here or we'd store "guid,,," alongside the bare "guid" a direct
-            // purchase already added → a duplicate wardrobe row.
-            var invDesc = StoreService.InventoryAvatarItemDesc(gift.AvatarItemDescOrHairDyeDesc);
-            var avatar = await db.Avatars.FirstOrDefaultAsync(a => a.PlayerId == pid);
-            if (avatar is null)
-            {
-                avatar = new AvatarEntity { PlayerId = pid };
-                db.Avatars.Add(avatar);
-            }
-            try
-            {
-                var list = System.Text.Json.JsonSerializer
-                    .Deserialize<List<string>>(avatar.InventoryJson) ?? new();
-                if (!list.Contains(invDesc))
-                {
-                    list.Add(invDesc);
-                    avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(list);
-                    avatar.UpdatedAt = DateTime.UtcNow;
-                }
-            }
-            catch
-            {
-                avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(new[] { invDesc });
-                avatar.UpdatedAt = DateTime.UtcNow;
-            }
+            await store.GiveClothesOrDyeAsync(pid, gift.AvatarItemDescOrHairDyeDesc);
         }
 
         if (!string.IsNullOrWhiteSpace(gift.EquipmentPrefabName) ||
@@ -364,9 +343,8 @@ public class AvatarGiftsController(
             if (player is not null) player.Level += gift.Level;
         }
 
-        gift.Consumed = true;
-        gift.ConsumedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
 
         // The wallet readout refreshes off the StorefrontBalanceUpdate that
         // GrantCurrencyAsync (above) already pushes for currency gifts. Do

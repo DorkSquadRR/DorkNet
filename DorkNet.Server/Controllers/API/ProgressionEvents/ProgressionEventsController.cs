@@ -330,6 +330,7 @@ public class ProgressionEventsController(
     /// </summary>
     [HttpGet("api/progressionEvents/{eventId:long}/xpboosts/{boostId:guid}/previewEarnedXp")]
     [Authorize]
+    [RecNetEnvelope(Noun = "event")]
     public async Task<IActionResult> PreviewEarnedXp(long eventId, Guid boostId)
     {
         var me = this.RequireCurrentPlayerId();

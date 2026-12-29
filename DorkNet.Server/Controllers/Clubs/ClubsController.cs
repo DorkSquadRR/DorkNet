@@ -231,32 +231,36 @@ public class ClubsController(
     }
 
     /// <summary>GET <c>/announcements/mine</c> — every announcement across the
-    /// clubs the caller is a member of, newest first. Distinct from the v2
-    /// unread rollup above in BOTH shape and semantics: the issuing method is
-    /// <c>FGLDKEJLAKB&lt;List&lt;JDPPAFLFNBD&gt;&gt; IOCFHCFLIMJ()</c>
-    /// (<c>IKMMOCKDKAF.txt:996</c>), i.e. a FLAT array of Announcement objects
-    /// with no per-club envelope and no unread filter — the request literals
-    /// at :1075 carry the description "get all announcements for clubs I'm
-    /// in".</summary>
+    /// clubs the caller is a member of, newest first, with no unread filter.
+    ///
+    /// The issuing method <c>IOCFHCFLIMJ</c> hands out a flat
+    /// <c>List&lt;JDPPAFLFNBD&gt;</c>, but that is what is left after the client
+    /// flattens the answer itself. What it reads is a wrapped list of club
+    /// boards, <c>GGJLNNPIHEG&lt;FIAKMDGGIHH&gt;</c> (reader
+    /// <c>MOLNFPGNEGP.txt</c>): the same rows as the unread rollup above,
+    /// inside <c>{success, value, error}</c>.</summary>
     [HttpGet("/announcements/mine")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> AnnouncementsMine()
     {
-        var rows = await clubs.AnnouncementsForMemberClubsAsync(Me);
-        return Ok(rows.Select(ToWireAnnouncement).ToList());
+        var pid = Me;
+        var rows = await clubs.AnnouncementsForMemberClubsAsync(pid);
+        return Ok(GroupByClub(rows, await LastReadByClubAsync(pid, rows.Select(a => a.ClubId))));
     }
 
-    /// <summary>GET <c>/announcements/subscription/mine</c> — same flat
-    /// <c>List&lt;JDPPAFLFNBD&gt;</c> shape as
-    /// <see cref="AnnouncementsMine"/> (<c>IIOMOLFOLPD</c> at
+    /// <summary>GET <c>/announcements/subscription/mine</c> — same
+    /// wrapped list of club boards as <see cref="AnnouncementsMine"/> (<c>IIOMOLFOLPD</c> at
     /// <c>IKMMOCKDKAF.txt:1083</c>, route literal at :1162) but scoped to the
     /// clubs the caller SUBSCRIBES to rather than belongs to.</summary>
     [HttpGet("/announcements/subscription/mine")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> AnnouncementsSubscriptionMine()
     {
-        var rows = await clubs.AnnouncementsForSubscribedClubsAsync(Me);
-        return Ok(rows.Select(ToWireAnnouncement).ToList());
+        var pid = Me;
+        var rows = await clubs.AnnouncementsForSubscribedClubsAsync(pid);
+        return Ok(GroupByClub(rows, await LastReadByClubAsync(pid, rows.Select(a => a.ClubId))));
     }
 
     [HttpGet("/announcements/v2/subscription/mine/unread")]
@@ -413,6 +417,7 @@ public class ClubsController(
     [HttpPut("/club/{clubId:long}/clubChatEnabled")]
     [HttpPost("/club/{clubId:long}/clubChatEnabled")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> SetClubChatEnabled(long clubId)
     {
         var value = await ReadBoolFieldAsync("clubChatEnabled", "ClubChatEnabled", "enabled");
@@ -432,6 +437,7 @@ public class ClubsController(
     [HttpPut("/club/{clubId:long}/minlevel")]
     [HttpPost("/club/{clubId:long}/minlevel")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> SetClubMinLevel(long clubId)
     {
         var raw = await ReadFieldAsync("minLevel", "MinLevel", "level");
@@ -504,6 +510,7 @@ public class ClubsController(
     [HttpGet("/club/{clubId:long}/clubhouse")]
     [HttpPut("/club/{clubId:long}/clubhouse")]
     [HttpDelete("/club/{clubId:long}/clubhouse")]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> ClubClubhouse(long clubId, [FromQuery(Name = "roomId")] long? roomId)
     {
         if (HttpMethods.IsPut(Request.Method) || HttpMethods.IsDelete(Request.Method))
@@ -564,6 +571,7 @@ public class ClubsController(
     [HttpPut("/club/{clubId:long}/permissions/{role:int}")]
     [HttpPost("/club/{clubId:long}/permissions/{role:int}")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> SetClubPermissions(long clubId, int role)
     {
         var club = await clubs.GetByIdAsync(clubId);
@@ -638,12 +646,13 @@ public class ClubsController(
     /// separate fetch.</summary>
     [HttpPost("/club/create")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> ClubCreate()
     {
         var req = await ReadCreateClubRequestAsync();
         var club = await clubs.CreateAsync(Me, req.Name ?? string.Empty,
             req.Description, req.MainImageName, req.Category);
-        if (club is null) return Conflict(new { error = "club_name_taken_or_empty" });
+        if (club is null) return Conflict(new { error = "That name is empty or already taken." });
         return await BuildDetailsResponseAsync(club.Id);
     }
 
@@ -680,6 +689,7 @@ public class ClubsController(
     [HttpPost("/club/{clubId:long}/modifydetails")]
     [HttpPut("/club/{clubId:long}/modifydetails")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> ClubModify(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] ModifyClubRequest req)
     {
         try
@@ -711,6 +721,7 @@ public class ClubsController(
     [HttpPost("/club/{clubId:long}/mainimage")]
     [HttpPut("/club/{clubId:long}/mainimage")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> ClubMainImage(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] MainImageRequest req)
     {
         try
@@ -738,6 +749,7 @@ public class ClubsController(
     /// made <c>PUT /announcements/club/{c}/{a}</c> destroy posts.</summary>
     [HttpDelete("/club/{clubId:long}/mainimage")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> ClubMainImageDelete(long clubId)
     {
         try
@@ -760,6 +772,7 @@ public class ClubsController(
     [HttpPost("/club/{clubId:long}/additionalimage/{slot:int}")]
     [HttpPut("/club/{clubId:long}/additionalimage/{slot:int}")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> ClubAdditionalImage(long clubId, int slot, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] MainImageRequest req)
     {
         var club = await clubs.GetByIdAsync(clubId);
@@ -796,6 +809,7 @@ public class ClubsController(
     /// clearing an empty slot is a success.</summary>
     [HttpDelete("/club/{clubId:long}/additionalimage/{slot:int}")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> ClubAdditionalImageDelete(long clubId, int slot)
     {
         var club = await clubs.GetByIdAsync(clubId);
@@ -830,9 +844,9 @@ public class ClubsController(
     /// <summary>GET <c>/club/{id}/members</c> — the club page's member roster.
     /// Issuing method is
     /// <c>FGLDKEJLAKB&lt;List&lt;CADEIMCFIIG&gt;&gt; GFOBOIIGDJF(Int64, GNLOJEONFIG?, MJOOBDNCHBO?, Int32?, Int32?)</c>
-    /// (<c>IKMMOCKDKAF.txt:19444</c>) so the body is a bare JSON ARRAY of the
-    /// same membership row <see cref="ClubMember"/> already serves — no paged
-    /// envelope. Verb ordinal 0 (GET) at :19746, query keys verbatim from
+    /// (<c>IKMMOCKDKAF.txt:19444</c>) so the value is an array of the same
+    /// membership row <see cref="ClubMember"/> already serves, with no paging
+    /// object around it. Verb ordinal 0 (GET) at :19746, query keys verbatim from
     /// :19753/:19777/:19809/:19822: <c>membershipType</c>, <c>sortBy</c>,
     /// <c>skip</c>, <c>take</c>.
     ///
@@ -842,6 +856,7 @@ public class ClubsController(
     /// roster is real members only — ban markers and pending rows have their
     /// own endpoints below and must not leak into the member list.</summary>
     [HttpGet("/club/{clubId:long}/members")]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> ClubMembers(
         [FromRoute] long clubId,
         [FromQuery] int? membershipType,
@@ -864,7 +879,7 @@ public class ClubsController(
 
     /// <summary>GET <c>/club/{id}/members/banned</c> — the banned list.
     /// <c>MBKDPCIOMDD(Int64, GNLOJEONFIG?, Int32?, Int32?)</c> returns
-    /// <c>List&lt;ICPNBOOIDLI&gt;</c> (<c>IKMMOCKDKAF.txt:18692</c>): a bare
+    /// <c>List&lt;ICPNBOOIDLI&gt;</c> (<c>IKMMOCKDKAF.txt:18692</c>): an
     /// array whose rows carry only <c>AccountId</c> (int), <c>ClubId</c>
     /// (long) and <c>CreatedAt</c> — there is no MembershipType field on
     /// ICPNBOOIDLI (recnet-runtime-decomp/ICPNBOOIDLI.cs). GET at :18978,
@@ -875,6 +890,7 @@ public class ClubsController(
     /// information.</summary>
     [HttpGet("/club/{clubId:long}/members/banned")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> ClubMembersBanned(
         [FromRoute] long clubId,
         [FromQuery] int? sortBy,
@@ -898,12 +914,13 @@ public class ClubsController(
     /// requests. Outstanding invites are not here: every row on this screen
     /// offers "accept", and only the invited player can accept an invite.
     /// <c>GBJMBMCGCDL(Int64, Int32?, Int32?)</c> returns
-    /// <c>List&lt;AADIHDCMEDB&gt;</c> (<c>IKMMOCKDKAF.txt:21086</c>) — a bare
+    /// <c>List&lt;AADIHDCMEDB&gt;</c> (<c>IKMMOCKDKAF.txt:21086</c>) — an
     /// array, GET at :21325, only <c>skip</c> + <c>take</c> query keys
     /// (:21338, :21350). Error copy "Failed to get pending club member
     /// requests" at :21394 confirms the screen.</summary>
     [HttpGet("/club/{clubId:long}/members/requests")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> ClubMemberRequests(
         [FromRoute] long clubId,
         [FromQuery] int? skip,
@@ -1445,6 +1462,7 @@ public class ClubsController(
     /// </summary>
     [HttpGet("/members/bulk")]
     [HttpPost("/members/bulk")]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> MembersBulk()
     {
         var form = Request.HasFormContentType ? await Request.ReadFormAsync() : null;
@@ -1496,7 +1514,7 @@ public class ClubsController(
     /// <summary>GET <c>/announcements/club/{clubId}</c> — full announcement
     /// feed for one club, newest first.
     ///
-    /// This returns a SINGLE envelope object, never an array: 2023 reads it as
+    /// The value is a SINGLE board object, never an array: 2023 reads it as
     /// <c>FGLDKEJLAKB&lt;FIAKMDGGIHH&gt;</c>
     /// (<c>IKMMOCKDKAF.txt:1170</c>, route at :1452) and the 2020 watch as
     /// <c>IPromise&lt;HPACLJHLHBG&gt;</c> (<c>JDJGIBLMFKK.txt:1012,1167</c>).
@@ -1505,6 +1523,7 @@ public class ClubsController(
     /// a club with no announcements produced <c>[]</c>, not an object at
     /// all.</summary>
     [HttpGet("/announcements/club/{clubId:long}")]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> AnnouncementsForClub(long clubId)
     {
         var rows = await clubs.AnnouncementsForClubAsync(clubId);
@@ -1557,17 +1576,18 @@ public class ClubsController(
 
     /// <summary>POST <c>/announcements/club/{clubId}</c> — CREATE an
     /// announcement. The client posts the fields to the COLLECTION url and
-    /// reads the response as a bare Int64 (the new announcement id). No POST
+    /// reads the new announcement id (Int64) out of the envelope. No POST
     /// was registered at that template, so posting a club announcement 404'd.</summary>
     [HttpPost("/announcements/club/{clubId:long}")]
     [Authorize]
+    [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> AnnouncementCreate(long clubId)
     {
         var (title, body, imageName) = await ReadAnnouncementFieldsAsync();
         var id = await clubs.CreateAnnouncementAsync(
             clubId, Me, title ?? string.Empty, body ?? string.Empty, imageName ?? string.Empty);
         if (id is null) return Forbid();
-        return Content(id.Value.ToString(), "application/json");
+        return Ok(id.Value);
     }
 
     /// <summary>Announcement fields as the client sends them: form-urlencoded,
@@ -1847,7 +1867,8 @@ public class ClubsController(
     /// <summary>
     /// Group a flat list of announcements into per-club envelopes — the shape
     /// the two unread rollups return as a LIST (2023
-    /// <c>List&lt;NCHLBFPHFJE&gt;</c>, 2020 <c>List&lt;EIKPFIDCKNE&gt;</c>).
+    /// <c>List&lt;NCHLBFPHFJE&gt;</c>, 2020 <c>List&lt;EIKPFIDCKNE&gt;</c>), and
+    /// the two <c>mine</c> lists inside the envelope.
     /// </summary>
     private static List<Dictionary<string, object?>> GroupByClub(
         List<ClubAnnouncementEntity> rows, Dictionary<long, long> lastReadByClub)

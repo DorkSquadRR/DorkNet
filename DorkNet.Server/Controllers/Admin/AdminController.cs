@@ -75,7 +75,7 @@ public class AdminController(
 
         IQueryable<PlayerEntity> q = db.Players.OrderByDescending(p => p.LastSeenAt);
         if (!string.IsNullOrWhiteSpace(query))
-            q = q.Where(p => p.Username.Contains(query) || p.DisplayName.Contains(query));
+            q = q.Where(p => p.Username.ToLower().Contains(query.Trim().ToLower()) || p.DisplayName.ToLower().Contains(query.Trim().ToLower()));
 
         var page = await q.Skip(skip).Take(take).ToListAsync();
         return Ok(page.Select(p => new
@@ -2750,41 +2750,30 @@ public class AdminController(
 
     public sealed record GrantItemRequest(string ItemId, int Quantity);
 
-    /// <summary>Append an item GUID to the player's inventory JSON list.
-    /// The client treats <c>InventoryJson</c> as the truth source for
-    /// what they own; once granted, the next avatar fetch shows the
-    /// item available in the customisation menu.</summary>
+    /// <summary>Gives a player an item: a store item by its slug (skins,
+    /// food, hair dyes, clothes), or a piece of clothing by its avatar item
+    /// GUID.</summary>
     [HttpPost("players/{id:long}/inventory/grant")]
-    public async Task<ActionResult> GrantItem(long id, [FromBody] GrantItemRequest body)
+    public async Task<ActionResult> GrantItem(
+        long id, [FromBody] GrantItemRequest body, [FromServices] StoreService store)
     {
-        if (string.IsNullOrWhiteSpace(body.ItemId)) return BadRequest("missing itemId");
+        var item = body.ItemId?.Trim();
+        if (string.IsNullOrEmpty(item)) return BadRequest("missing itemId");
+        if (!await db.Players.AnyAsync(p => p.Id == id)) return NotFound();
         var qty = Math.Clamp(body.Quantity, 1, 1000);
 
-        var avatar = await db.Avatars.FirstOrDefaultAsync(a => a.PlayerId == id);
-        if (avatar is null)
-        {
-            avatar = new AvatarEntity { PlayerId = id };
-            db.Avatars.Add(avatar);
-        }
-
-        // Inventory wire format: JSON array of { itemId, quantity }. Merge
-        // by itemId so repeat grants don't duplicate rows.
-        var list = ParseInventory(avatar.InventoryJson);
-        var existing = list.FirstOrDefault(e => e.ItemId == body.ItemId);
-        if (existing is null)
-            list.Add(new InventoryEntry { ItemId = body.ItemId, Quantity = qty });
+        if (StoreService.AllHairDyeSlugs.Contains(item) || await store.GetBySlugAsync(item) is not null)
+            await store.GiveAsync(id, item, qty);
         else
-            existing.Quantity += qty;
-        avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(list);
-        avatar.UpdatedAt = DateTime.UtcNow;
+            await store.AddToWardrobeAsync(id, StoreService.InventoryAvatarItemDesc(item));
 
-        await LogAsync("grant_item", "player", id, $"{body.ItemId} x{qty}");
+        await LogAsync("grant_item", "player", id, $"{item} x{qty}");
         await db.SaveChangesAsync();
 
         // No push: the client shows the granted item on its next avatar
         // fetch. The old SubscriptionUpdateProfile blob only spawned a
         // blank account ("Orphan player account (0)").
-        return Ok(new { granted = body.ItemId, quantity = qty });
+        return Ok(new { granted = item, quantity = qty });
     }
 
     /// <summary>POST <c>api/admin/v1/players/{id}/inventory/unlock-all</c>
@@ -3077,27 +3066,6 @@ public class AdminController(
     {
         var normalized = Math.Max(1, level);
         return 100 * (normalized - 1) * (normalized - 1);
-    }
-
-    private sealed class InventoryEntry
-    {
-        [System.Text.Json.Serialization.JsonPropertyName("itemId")]
-        public string ItemId { get; set; } = string.Empty;
-        [System.Text.Json.Serialization.JsonPropertyName("quantity")]
-        public int Quantity { get; set; }
-    }
-
-    private static List<InventoryEntry> ParseInventory(string? json)
-    {
-        if (string.IsNullOrWhiteSpace(json) || json == "[]") return new();
-        try
-        {
-            return System.Text.Json.JsonSerializer.Deserialize<List<InventoryEntry>>(json) ?? new();
-        }
-        catch
-        {
-            return new();
-        }
     }
 
     // ── Avatar catalog (gifting picker source) ───────────────────────────

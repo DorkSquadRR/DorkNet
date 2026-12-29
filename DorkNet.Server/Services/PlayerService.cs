@@ -450,10 +450,22 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
     public async Task<PlayerEntity?> GetByDeviceAsync(string? deviceId)
     {
         if (string.IsNullOrWhiteSpace(deviceId)) return null;
-        return await db.Players
-            .Include(p => p.Avatar)
-            .FirstOrDefaultAsync(p => p.DeviceId == deviceId);
+        return await LastUsedOnDevice(deviceId);
     }
+
+    /// <summary>One device can have several accounts; the one that was used
+    /// last is the one it gets back.</summary>
+    private Task<PlayerEntity?> LastUsedOnDevice(string deviceId) =>
+        db.Players
+            .Include(p => p.Avatar)
+            .Where(p => p.DeviceId == deviceId
+                    || db.PlayerDevices.Any(d => d.PlayerId == p.Id && d.DeviceId == deviceId))
+            // Not LastSeenAt: that also moves when they play on another device.
+            .OrderByDescending(p => db.PlayerDevices
+                .Where(d => d.PlayerId == p.Id && d.DeviceId == deviceId)
+                .Max(d => (DateTime?)d.LastSeen) ?? p.CreatedAt)
+            .ThenByDescending(p => p.CreatedAt)
+            .FirstOrDefaultAsync();
 
     /// <summary>
     /// Look up an existing account by deviceId, or create a new one if no
@@ -488,9 +500,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
                 : $"synthetic-{Guid.NewGuid():N}";
         }
 
-        var existing = await db.Players
-            .Include(p => p.Avatar)
-            .FirstOrDefaultAsync(p => p.DeviceId == deviceId);
+        var existing = await LastUsedOnDevice(deviceId);
 
         if (existing is not null)
         {
@@ -498,6 +508,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
             existing.LastPlatform = platform;
             if (!string.IsNullOrEmpty(platformId)) existing.LastPlatformId = platformId;
             await db.SaveChangesAsync();
+            await DeviceUsedAsync(existing.Id, deviceId);
             return existing;
         }
 
@@ -538,6 +549,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
         };
 
         db.Players.Add(player);
+        AddCreationDevice(player);
         await db.SaveChangesAsync();
 
         // Every new player gets their own dorm row. Lazy-creates here
@@ -617,6 +629,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
             SkinColor = StarterSkinColor,
         };
         db.Players.Add(player);
+        AddCreationDevice(player);
         await db.SaveChangesAsync();
 
         await rooms.EnsurePersonalDormAsync(player.Id);
@@ -644,6 +657,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
             .FirstOrDefaultAsync(p => p.Id == accountId);
         if (player is null) return false;
         if (player.Avatar is not null) db.Avatars.Remove(player.Avatar);
+        db.PlayerDevices.RemoveRange(await db.PlayerDevices.Where(d => d.PlayerId == accountId).ToListAsync());
         db.Players.Remove(player);
         await db.SaveChangesAsync();
         return true;
@@ -651,6 +665,95 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
 
     public async Task<PlayerEntity?> GetByIdAsync(long id) =>
         await db.Players.Include(p => p.Avatar).FirstOrDefaultAsync(p => p.Id == id);
+
+    /// <summary>Whether a remembered account may open without its password.
+    /// An account number is public, so the request has to come from a device
+    /// the account was used on before. A platform id is no secret either; it
+    /// only counts for an ordinary account that has no password to ask for,
+    /// which would otherwise be lost with the old device.</summary>
+    public async Task<bool> MayOpenRememberedAsync(PlayerEntity player, string? platformId, string? deviceId)
+    {
+        if (!string.IsNullOrWhiteSpace(deviceId)
+            && (player.DeviceId == deviceId
+                || await db.PlayerDevices.AnyAsync(d => d.PlayerId == player.Id && d.DeviceId == deviceId)))
+            return true;
+        return OpensWithPlatformId(player)
+            && !IsPlaceholderPlatformId(platformId)
+            && player.LastPlatformId == platformId;
+    }
+
+    /// <summary>Whether <see cref="MayOpenRememberedAsync"/> takes the platform
+    /// id as proof. Nobody else may be told the platform id of such an account.</summary>
+    public static bool OpensWithPlatformId(PlayerEntity player) =>
+        player.PasswordHash is null && !player.IsAdmin && !player.IsDeveloper;
+
+    /// <summary>The account was opened on this device by someone who proved
+    /// that it is theirs, so from now on it opens there by itself.</summary>
+    public async Task RememberDeviceAsync(long playerId, string? deviceId, int platform)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 128) return;
+        var known = await db.PlayerDevices.FirstOrDefaultAsync(d => d.PlayerId == playerId && d.DeviceId == deviceId);
+        if (known is null)
+        {
+            known = new PlayerDeviceEntity { PlayerId = playerId, DeviceId = deviceId };
+            db.PlayerDevices.Add(known);
+        }
+        known.Platform = platform.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        known.LastSeen = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>A new account was used on the device it is made on.</summary>
+    private void AddCreationDevice(PlayerEntity player)
+    {
+        if (player.DeviceId.Length > 128) return;
+        db.PlayerDevices.Add(new PlayerDeviceEntity
+        {
+            PlayerId = player.Id,
+            DeviceId = player.DeviceId,
+            Platform = player.LastPlatform.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            FirstSeen = player.CreatedAt,
+            LastSeen = player.LastSeenAt,
+        });
+    }
+
+    /// <summary>Accounts from before <see cref="AddCreationDevice"/> have no
+    /// row for their own device yet. Runs at every start; only adds what is missing.</summary>
+    public async Task BackfillCreationDevicesAsync()
+    {
+        var missing = await db.Players.AsNoTracking()
+            .Where(p => p.DeviceId != "" && p.DeviceId != "system" && !p.DeviceId.StartsWith("forgotten-")
+                && !db.PlayerDevices.Any(d => d.PlayerId == p.Id && d.DeviceId == p.DeviceId))
+            .Select(p => new PlayerEntity
+            {
+                Id = p.Id, DeviceId = p.DeviceId, LastPlatform = p.LastPlatform,
+                CreatedAt = p.CreatedAt, LastSeenAt = p.LastSeenAt,
+            })
+            .ToListAsync();
+        foreach (var player in missing) AddCreationDevice(player);
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>The account was opened again on a device that may be known.
+    /// Never adds one: that could undo an "Unlink" that runs meanwhile.</summary>
+    public Task DeviceUsedAsync(long playerId, string? deviceId) =>
+        db.PlayerDevices.Where(d => d.PlayerId == playerId && d.DeviceId == deviceId)
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.LastSeen, DateTime.UtcNow));
+
+    /// <summary>Forget where the account was used: it leaves the list of
+    /// remembered accounts and opens only with its password. False, and nothing
+    /// changes, when it has none: nobody could get back into it.</summary>
+    public async Task<bool> ForgetDevicesAsync(PlayerEntity player)
+    {
+        if (player.PasswordHash is null) return false;
+        player.LastPlatform = 0;
+        player.LastPlatformId = string.Empty;
+        // The device would get this account back at its next start.
+        player.DeviceId = $"forgotten-{Guid.NewGuid():N}";
+        db.PlayerDevices.RemoveRange(await db.PlayerDevices.Where(d => d.PlayerId == player.Id).ToListAsync());
+        await db.SaveChangesAsync();
+        return true;
+    }
 
     /// <summary>
     /// Stamp the calling platform onto an existing account so the

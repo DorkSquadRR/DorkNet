@@ -948,10 +948,11 @@ public class AccountsController(
     [Authorize]
     public async Task<IActionResult> GetPlatformId(long accountId)
     {
-        var platformId = await db.Players
-            .Where(p => p.Id == accountId)
-            .Select(p => p.LastPlatformId)
-            .FirstOrDefaultAsync();
+        // Some accounts open with nothing but this id (MayOpenRememberedAsync).
+        var player = await db.Players.AsNoTracking().FirstOrDefaultAsync(p => p.Id == accountId);
+        var platformId = player is not null
+            && (accountId == this.CurrentPlayerId() || !PlayerService.OpensWithPlatformId(player))
+                ? player.LastPlatformId : string.Empty;
         return Content(
             System.Text.Json.JsonSerializer.Serialize(platformId ?? string.Empty),
             "application/json");

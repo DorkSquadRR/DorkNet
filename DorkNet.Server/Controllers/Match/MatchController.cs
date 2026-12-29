@@ -364,7 +364,9 @@ public class MatchController(
     }
 
     /// <summary>GET/POST/PUT <c>/roominstance/{id}/roomcode</c> — the room code
-    /// shown by the watch, as a raw JSON string.
+    /// shown by the watch, as the envelope's string value
+    /// (<c>ExpandRecNetResult&lt;String&gt;</c>, RecNet/Matchmaking.txt, the
+    /// method at :16234).
     ///
     /// GET returns the instance's code. The 2023-03-21 client also PUTs here to
     /// SET a custom code, sending form fields <c>roomCode</c> and
@@ -379,6 +381,7 @@ public class MatchController(
     [HttpGet("/roominstance/{instanceId:long}/roomcode")]
     [HttpPost("/roominstance/{instanceId:long}/roomcode")]
     [HttpPut("/roominstance/{instanceId:long}/roomcode")]
+    [RecNetEnvelope]
     public async Task<IActionResult> RoomCode(
         long instanceId,
         [FromForm(Name = "roomCode")] string? roomCode,
@@ -426,7 +429,7 @@ public class MatchController(
                 logger.LogInformation(
                     "[roomcode] player={Player} instance={Instance} code={Code} force={Force}",
                     pid, instanceId, normalized, forceChange == true);
-                return Content(JsonSerializer.Serialize(normalized), "application/json");
+                return Ok(normalized);
             }
 
             logger.LogWarning(
@@ -439,7 +442,7 @@ public class MatchController(
             .Select(p => p.RoomCode)
             .FirstOrDefaultAsync();
         var code = string.IsNullOrEmpty(stored) ? RoomCodeService.Generate(instanceId) : stored;
-        return Content(JsonSerializer.Serialize(code), "application/json");
+        return Ok(code);
     }
 
     [HttpPost("/v1/find")]

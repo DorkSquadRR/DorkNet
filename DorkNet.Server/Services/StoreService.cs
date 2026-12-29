@@ -814,105 +814,173 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         if (balance < item.Price)
             return new(false, "insufficient_funds", balance, null);
 
-        var avatar = await db.Avatars.FirstOrDefaultAsync(a => a.PlayerId == playerId);
-        if (avatar is null)
-        {
-            avatar = new AvatarEntity { PlayerId = playerId };
-            db.Avatars.Add(avatar);
-        }
-
-        if (TryGetAvatarItemPayload(item.Slug, out _, out var avatarItemDesc))
-        {
-            var guid = InventoryAvatarItemDesc(avatarItemDesc);
-            var ownedGuids = ParseWardrobeInventory(avatar.InventoryJson);
-            if (ownedGuids.Contains(guid, StringComparer.OrdinalIgnoreCase))
-                return new(true, "already_owned", balance, item.Slug);
-
-            var newWardrobeBalance = await level.GrantCurrencyAsync(
-                playerId, item.CurrencyType, -item.Price, $"purchase:{item.Slug}");
-            ownedGuids.Add(guid);
-            avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(ownedGuids);
-            avatar.UpdatedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync();
-            return new(true, null, newWardrobeBalance, item.Slug);
-        }
-
-        // Idempotency: own-already → return success without re-charging.
-        var inventory = ParseInventory(avatar.InventoryJson);
-        var existing = inventory.FirstOrDefault(e => e.ItemId == item.Slug);
-        if (existing is not null)
-        {
-            if (string.Equals(item.Category, "consumable", StringComparison.OrdinalIgnoreCase))
-            {
-                var newBalanceConsumable = await level.GrantCurrencyAsync(
-                    playerId, item.CurrencyType, -item.Price, $"purchase:{item.Slug}");
-                existing.Quantity += 1;
-                avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(inventory);
-                avatar.UpdatedAt = DateTime.UtcNow;
-                await db.SaveChangesAsync();
-                return new(true, null, newBalanceConsumable, item.Slug);
-            }
+        // A stackable item can be bought again; anything else only once.
+        if (!IsStackable(item) && await OwnsAsync(playerId, item.Slug))
             return new(true, "already_owned", balance, item.Slug);
-        }
 
         var newBalance = await level.GrantCurrencyAsync(
             playerId, item.CurrencyType, -item.Price, $"purchase:{item.Slug}");
-        inventory.Add(new InventoryEntry { ItemId = item.Slug, Quantity = 1 });
-        avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(inventory);
-        avatar.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
+        await GiveAsync(playerId, item.Slug);
         return new(true, null, newBalance, item.Slug);
     }
 
     /// <summary>Grant a store item to a player WITHOUT charging currency —
     /// the payout path for game rewards (RRO quest / Stunt Runner loot).
-    /// Mirrors <see cref="PurchaseAsync"/>'s inventory writes (wardrobe
-    /// GUID list for avatar items, stack list for everything else) but
-    /// skips the balance check + debit. Idempotent for unique avatar
-    /// items; stacks consumables.</summary>
+    /// Skips the balance check and the debit. Unique items are given once;
+    /// consumables stack.</summary>
     public async Task<PurchaseResult> GrantItemAsync(long playerId, long itemId)
     {
         var item = await GetByIdAsync(itemId);
         if (item is null || !item.IsActive)
             return new(false, "item_not_available", null, null);
 
+        if (!IsStackable(item) && await OwnsAsync(playerId, item.Slug))
+            return new(true, "already_owned", null, item.Slug);
+        await GiveAsync(playerId, item.Slug);
+        return new(true, null, null, item.Slug);
+    }
+
+    /// <summary>Hair dyes are in the consumables category too, but one is
+    /// enough: it stays in the wardrobe.</summary>
+    private static bool IsStackable(StoreItemEntity item) =>
+        string.Equals(item.Category, "consumable", StringComparison.OrdinalIgnoreCase)
+        && !TryGetHairDyePayload(item.Slug, out _);
+
+    private async Task<bool> OwnsAsync(long playerId, string slug)
+    {
+        if (!TryGetAvatarItemPayload(slug, out _, out var avatarItemDesc))
+            return await db.PlayerInventory.AnyAsync(p => p.PlayerId == playerId && p.ItemSlug == slug && p.Quantity > 0);
+        var json = await db.Avatars.Where(a => a.PlayerId == playerId).Select(a => a.InventoryJson).FirstOrDefaultAsync();
+        return ParseWardrobeInventory(json).Contains(InventoryAvatarItemDesc(avatarItemDesc), StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Puts a store item where the game looks for it: clothes in the
+    /// wardrobe list, everything else (skins, food, potions, hair dyes) in
+    /// <see cref="PlayerInventoryEntity"/>. The one way to hand out an item;
+    /// writing a skin or food into the wardrobe list loses the clothes in
+    /// it.</summary>
+    public async Task GiveAsync(long playerId, string slug, int count = 1)
+    {
+        if (TryGetAvatarItemPayload(slug, out _, out var avatarItemDesc))
+            await AddToWardrobeAsync(playerId, InventoryAvatarItemDesc(avatarItemDesc));
+        else
+            await AddToInventoryAsync(playerId, slug, count);
+    }
+
+    /// <summary>The clothes or the hair dye in a gift box.</summary>
+    public async Task GiveClothesOrDyeAsync(long playerId, string desc)
+    {
+        if (HairDyeSlug(desc) is not { } dye)
+            await AddToWardrobeAsync(playerId, InventoryAvatarItemDesc(desc));
+        else if (!await OwnsAsync(playerId, dye))
+            await AddToInventoryAsync(playerId, dye, 1);
+    }
+
+    private static string? HairDyeSlug(string desc) =>
+        PermanentHairDyes.FirstOrDefault(d => d.HairColorGuid == desc).Slug;
+
+    public async Task AddToWardrobeAsync(long playerId, string avatarItemDesc)
+    {
         var avatar = await db.Avatars.FirstOrDefaultAsync(a => a.PlayerId == playerId);
         if (avatar is null)
         {
             avatar = new AvatarEntity { PlayerId = playerId };
             db.Avatars.Add(avatar);
         }
-
-        if (TryGetAvatarItemPayload(item.Slug, out _, out var avatarItemDesc))
-        {
-            var guid = InventoryAvatarItemDesc(avatarItemDesc);
-            var ownedGuids = ParseWardrobeInventory(avatar.InventoryJson);
-            if (!ownedGuids.Contains(guid, StringComparer.OrdinalIgnoreCase))
-            {
-                ownedGuids.Add(guid);
-                avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(ownedGuids);
-                avatar.UpdatedAt = DateTime.UtcNow;
-                await db.SaveChangesAsync();
-            }
-            return new(true, null, null, item.Slug);
-        }
-
-        var inventory = ParseInventory(avatar.InventoryJson);
-        var existing = inventory.FirstOrDefault(e => e.ItemId == item.Slug);
-        var isConsumable = string.Equals(item.Category, "consumable", StringComparison.OrdinalIgnoreCase);
-        if (existing is not null)
-        {
-            if (!isConsumable) return new(true, "already_owned", null, item.Slug);
-            existing.Quantity += 1;
-        }
-        else
-        {
-            inventory.Add(new InventoryEntry { ItemId = item.Slug, Quantity = 1 });
-        }
-        avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(inventory);
+        var owned = ParseWardrobeInventory(avatar.InventoryJson);
+        if (owned.Contains(avatarItemDesc, StringComparer.OrdinalIgnoreCase)) return;
+        owned.Add(avatarItemDesc);
+        avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(owned);
         avatar.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-        return new(true, null, null, item.Slug);
+    }
+
+    private async Task AddToInventoryAsync(long playerId, string slug, int count)
+    {
+        await db.SaveChangesAsync();
+        var row = await db.PlayerInventory
+            .FirstOrDefaultAsync(p => p.PlayerId == playerId && p.ItemSlug == slug);
+        if (row is null)
+        {
+            row = new PlayerInventoryEntity { PlayerId = playerId, ItemSlug = slug, Quantity = Math.Max(1, count) };
+            db.PlayerInventory.Add(row);
+            try
+            {
+                await db.SaveChangesAsync();
+                return;
+            }
+            catch (DbUpdateException)
+            {
+                // The first two of an item at the same moment: the other one
+                // made the row. Without it this was a different error.
+                db.Entry(row).State = EntityState.Detached;
+                row = await db.PlayerInventory.FirstOrDefaultAsync(p => p.PlayerId == playerId && p.ItemSlug == slug);
+                if (row is null) throw;
+                // A dye or a skin is owned or not; only food and potions add up.
+                if (TryGetHairDyePayload(slug, out _, out _) || slug.StartsWith(EquipmentSkinPrefix)) return;
+            }
+        }
+        // Added in the database: another box may be opened at the same time.
+        await db.PlayerInventory.Where(p => p.Id == row.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(p => p.Quantity, p => p.Quantity + Math.Max(1, count)));
+        await db.Entry(row).ReloadAsync();
+    }
+
+    /// <summary>Repairs the wardrobes that rewards, the admin "Give item" and
+    /// the old purchase route damaged. They kept a list of store items in
+    /// place of the clothes, so the clothes were lost and the skins, food and
+    /// dyes in it never showed up in the game. A damaged wardrobe is a list of
+    /// { itemId, quantity }, or one without a single starter item, which every
+    /// account begins with. It gets back the starter items and the clothes
+    /// from the player's opened boxes; what is not clothing moves to
+    /// <see cref="PlayerInventoryEntity"/>. Each is saved as a whole, so a
+    /// repaired one is left alone at the next start.</summary>
+    public async Task<int> RepairWardrobesAsync()
+    {
+        var starters = ParseWardrobeInventory(PlayerService.StarterInventoryJson);
+        var first = starters[0];
+        var avatars = await db.Avatars
+            .Where(a => a.InventoryJson.Contains("\"itemId\"") || !a.InventoryJson.Contains(first))
+            .ToListAsync();
+        var repaired = 0;
+        foreach (var avatar in avatars)
+        {
+            var entries = ParseInventory(avatar.InventoryJson);
+            var owned = entries.Count > 0 ? [] : ParseWardrobeInventory(avatar.InventoryJson);
+            if (entries.Count == 0 && owned.Intersect(starters, StringComparer.OrdinalIgnoreCase).Any()) continue;
+
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var slugs = entries.Select(e => e.ItemId).ToList();
+            var storeItems = await db.StoreItems.Where(s => slugs.Contains(s.Slug)).ToDictionaryAsync(s => s.Slug);
+            foreach (var entry in entries.Where(e => !string.IsNullOrWhiteSpace(e.ItemId)))
+            {
+                if (TryGetAvatarItemPayload(entry.ItemId, out _, out var desc))
+                    owned.Add(InventoryAvatarItemDesc(desc));
+                else if (storeItems.TryGetValue(entry.ItemId, out var item) ? IsStackable(item) : entry.ItemId.StartsWith("consumable-"))
+                    await AddToInventoryAsync(avatar.PlayerId, entry.ItemId, entry.Quantity);
+                else if (item is null && !IsBuiltIn(entry.ItemId) && !entry.ItemId.StartsWith(EquipmentSkinPrefix))
+                    owned.Add(InventoryAvatarItemDesc(entry.ItemId));
+                else if (!await OwnsAsync(avatar.PlayerId, entry.ItemId))
+                    await AddToInventoryAsync(avatar.PlayerId, entry.ItemId, 1);
+            }
+
+            var fromBoxes = await db.GiftPackages
+                .Where(g => g.RecipientPlayerId == avatar.PlayerId && g.Consumed && g.AvatarItemDescOrHairDyeDesc != "")
+                .OrderBy(g => g.Id)
+                .Select(g => g.AvatarItemDescOrHairDyeDesc)
+                .ToListAsync();
+            avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(starters
+                .Concat(owned)
+                .Concat(fromBoxes.Where(d => HairDyeSlug(d) is null).Select(InventoryAvatarItemDesc))
+                .Distinct(StringComparer.OrdinalIgnoreCase));
+            avatar.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync();
+            foreach (var dye in fromBoxes.Where(d => HairDyeSlug(d) is not null))
+                await GiveClothesOrDyeAsync(avatar.PlayerId, dye);
+            await tx.CommitAsync();
+            repaired++;
+        }
+        return repaired;
     }
 
     /// <summary>Pick <paramref name="count"/> distinct renderable store

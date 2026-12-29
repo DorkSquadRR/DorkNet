@@ -3,11 +3,10 @@ using System.ComponentModel.DataAnnotations;
 namespace DorkNet.Server.Data.Entities;
 
 /// <summary>
-/// One per (player, deviceId) — recorded on
-/// <c>POST /api/deviceid/v1/register</c>. Lets admins flag
-/// duplicate-account abuse: when a banned player creates a new
-/// account on the same device, the new account inherits the device
-/// ban automatically.
+/// One per (player, deviceId): a device on which this player proved the account
+/// is theirs. The account opens there without its password
+/// (<see cref="Services.PlayerService.MayOpenRememberedAsync"/>), so never write
+/// one for an account the request only names.
 /// </summary>
 public class PlayerDeviceEntity
 {

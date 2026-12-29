@@ -116,15 +116,13 @@ public class PlatformLoginController(
     [HttpDelete("cachedlogins")]
     public async Task<IActionResult> RemoveCachedLogin([FromQuery] long? accountId = null)
     {
-        var targetId = accountId ?? this.CurrentPlayerId();
-        if (targetId is not long playerId) return Unauthorized();
+        // Only one's own: an account number is no proof of anything.
+        if (this.CurrentPlayerId() is not long playerId) return Unauthorized();
+        if (accountId is long other && other != playerId) return Forbid();
 
-        var player = await db.Players.FirstOrDefaultAsync(p => p.Id == playerId);
+        var player = await playerService.GetByIdAsync(playerId);
         if (player is null) return NotFound();
-        player.LastPlatform = 0;
-        player.LastPlatformId = string.Empty;
-        await db.SaveChangesAsync();
-        return Ok(new { Success = true, AccountId = (int)player.Id });
+        return Ok(new { Success = await playerService.ForgetDevicesAsync(player), AccountId = (int)player.Id });
     }
 
     // Login.RefreshLogin → POST api/platformlogin/refresh
@@ -159,15 +157,20 @@ public class PlatformLoginController(
         long accountId,
         [FromForm] int platform = 0,
         [FromForm(Name = "platformId")] string? platformId = null,
-        [FromForm(Name = "platform_id")] string? platformIdSnake = null)
+        [FromForm(Name = "platform_id")] string? platformIdSnake = null,
+        [FromForm] string? deviceId = null,
+        [FromForm(Name = "device_id")] string? deviceIdSnake = null)
     {
         // No GetOrCreateAsync(null) fallback — if the cached id doesn't
         // resolve, the cache is stale (another DB instance, deleted account,
         // etc.) and we'd rather force the client back to the create-account
         // flow than silently mint a new player.
         var player = await playerService.GetByIdAsync(accountId);
-        if (player is null) return Unauthorized();
+        if (player is null
+            || !await playerService.MayOpenRememberedAsync(player, platformId ?? platformIdSnake, deviceId ?? deviceIdSnake))
+            return Unauthorized();
         await playerService.TagPlatformAsync(player.Id, platform, platformId ?? platformIdSnake);
+        await playerService.DeviceUsedAsync(player.Id, deviceId ?? deviceIdSnake);
         var (access, refresh) = authService.GenerateTokenPair(player.Id);
         return Ok(new LoginResponse
         {

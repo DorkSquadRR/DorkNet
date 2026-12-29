@@ -197,7 +197,7 @@ public class CommentsController(DorkNetDbContext db) : ControllerBase
     /// <c>OPELMBNJHNO.JHABIKEMJHK(Int64 roomId, Int64 subRoomId, String message,
     /// RoomComment/EKHGDABMJOJ style, Nullable&lt;Vector3&gt; position)</c>
     /// (OPELMBNJHNO.txt:940) returns <c>FGLDKEJLAKB&lt;RecNet.RoomComment&gt;</c> —
-    /// a <b>single</b> comment object, not a list and not a status envelope.
+    /// a <b>single</b> comment object, not a list, inside the envelope.
     ///
     /// Verb is POST (rdx=2 at instr 069), so every <c>AFGEDDANEKP</c> field is
     /// an <c>application/x-www-form-urlencoded</c> body field, never a query
@@ -212,6 +212,7 @@ public class CommentsController(DorkNetDbContext db) : ControllerBase
     ///
     /// Failure toast: "Failed to Create Comment" (:1359).</summary>
     [HttpPost("/comments/create/{roomId:long}")]
+    [RecNetEnvelope]
     public async Task<IActionResult> Create(
         long roomId,
         [FromForm] string? message,

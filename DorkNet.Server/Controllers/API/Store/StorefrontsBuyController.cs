@@ -33,6 +33,7 @@ public class StorefrontsBuyController(
     DorkNetDbContext db,
     LevelService level,
     NotificationService notifications,
+    StoreService store,
     IConfiguration config) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
@@ -107,17 +108,8 @@ public class StorefrontsBuyController(
             isGift ? $"giftItem:{item.Slug}->{recipient}" : $"buyItem:{item.Slug}");
 
         // Grant the item to the RECIPIENT (= buyer for self-purchase, gift
-        // target for gift purchase). Avatar payloads append to
-        // AvatarEntity.InventoryJson; consumables and everything else
-        // insert a PlayerInventory row.
-        if (StoreService.TryGetAvatarItemPayload(item.Slug, out _, out var avatarItemDesc))
-        {
-            await GrantWardrobeAsync(recipient, StoreService.InventoryAvatarItemDesc(avatarItemDesc));
-        }
-        else
-        {
-            await GrantInventoryAsync(recipient, item.Slug);
-        }
+        // target for gift purchase).
+        await store.GiveAsync(recipient, item.Slug);
 
         // Insert a real GiftPackageEntity for the gift-box flow. The watch
         // shows a gift-box animation after a purchase, then POSTs the
@@ -127,7 +119,7 @@ public class StorefrontsBuyController(
         // user's symptom on every successful buy. By writing the row
         // synchronously and returning its DB-assigned Id in the
         // BalanceUpdate response, the subsequent consume succeeds.
-        StoreService.TryGetAvatarItemPayload(item.Slug, out var avatarItemType, out avatarItemDesc);
+        StoreService.TryGetAvatarItemPayload(item.Slug, out var avatarItemType, out var avatarItemDesc);
         var inventoryAvatarDesc = StoreService.InventoryAvatarItemDesc(avatarItemDesc);
         StoreService.TryGetConsumableItemDesc(item.Slug, out var consumableItemDesc);
         StoreService.TryGetEquipmentPayload(item.Slug, out var equipmentPrefabName, out var equipmentModificationGuid);
@@ -514,13 +506,14 @@ public class StorefrontsBuyController(
     /// instead — the gadget paid out the wrong reward on every press. Now the
     /// body is read and the requested StoreItems row is granted directly.
     ///
-    /// The response is the plain <c>BalanceResponseDTO</c>
+    /// The value is the plain <c>BalanceResponseDTO</c>
     /// (<c>DCFKEFHJAGC.txt:6008/6055</c>) whose contract is exactly
     /// {Balance, CurrencyType, Platform} — <c>RecNet.Runtime/PECGEJAAMHB.txt:255/274/298</c>.
     /// There is no gift-package member, so nothing can be handed back through a
     /// gift box here; the item has to land in the inventory server-side.</summary>
     [HttpPost("api/storefronts/v1/buyForFreeGiftButton")]
     [HttpGet("api/storefronts/v1/buyForFreeGiftButton")]
+    [RecNetEnvelope(Noun = "item")]
     public async Task<IActionResult> BuyForFreeGiftButton(
         [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))]
         FreeGiftButtonRequest req,
@@ -530,7 +523,7 @@ public class StorefrontsBuyController(
         var balance = await level.GetBalanceAsync(pid, currencyType);
         var item = await db.StoreItems
             .FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
-        if (item is null) return Ok(BalanceResponse(balance, currencyType));
+        if (item is null) return NotFound();
 
         // RequestedPrice is what the gadget quoted, and it is the total for the
         // press — the gadget is normally free, so the item's catalogue price is
@@ -538,13 +531,13 @@ public class StorefrontsBuyController(
         // carried by the DTO but there is no coupon-mapping table to redeem it
         // against yet, so it is accepted and ignored.
         var price = Math.Max(0, req.RequestedPrice ?? 0);
-        if (balance < price) return Ok(BalanceResponse(balance, currencyType));
+        if (balance < price) return Conflict(new { Error = "insufficient_funds" });
         var newBalance = price == 0
             ? balance
             : await level.GrantCurrencyAsync(pid, currencyType, -price,
                 $"freeGiftButton:{item.Slug}");
 
-        await GrantPurchasedItemAsync(pid, item, Math.Clamp(req.Count, 1, 50));
+        await store.GiveAsync(pid, item.Slug, Math.Clamp(req.Count, 1, 50));
         return Ok(BalanceResponse(newBalance, currencyType));
     }
 
@@ -655,9 +648,10 @@ public class StorefrontsBuyController(
     /// There is no reminder catalogue on a private server — the offer feed
     /// (<c>reminder/currentTokenBundles/v2</c>) is genuinely empty — so the
     /// reminder id is resolved as the StoreItems row it points at. Unknown ids
-    /// charge nothing and return an empty Data list.</summary>
+    /// charge nothing and are refused.</summary>
     [HttpPost("api/storefronts/v1/buyPurchaseReminder")]
     [HttpGet("api/storefronts/v1/buyPurchaseReminder")]
+    [RecNetEnvelope(Noun = "item")]
     public async Task<IActionResult> BuyPurchaseReminder(
         [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))]
         PurchaseReminderRequest req,
@@ -667,13 +661,12 @@ public class StorefrontsBuyController(
         var balance = await level.GetBalanceAsync(pid, currencyType);
         var item = await db.StoreItems
             .FirstOrDefaultAsync(s => s.Id == req.PurchaseReminderId && s.IsActive);
-        if (item is null)
-            return Ok(PurchaseReminderResponse(balance, currencyType, null, null));
+        if (item is null) return NotFound();
         // Stale-price guard; 0 means the popup didn't quote a price.
         if (req.RequestedPrice > 0 && req.RequestedPrice != item.Price)
-            return Ok(PurchaseReminderResponse(balance, currencyType, null, null));
+            return Conflict(new { Error = "price_changed" });
         if (balance < item.Price)
-            return Ok(PurchaseReminderResponse(balance, currencyType, null, null));
+            return Conflict(new { Error = "insufficient_funds" });
 
         var newBalance = item.Price == 0
             ? balance
@@ -709,54 +702,6 @@ public class StorefrontsBuyController(
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
-
-    private async Task GrantWardrobeAsync(long pid, string guid)
-    {
-        var avatar = await db.Avatars.FirstOrDefaultAsync(a => a.PlayerId == pid);
-        if (avatar is null)
-        {
-            avatar = new AvatarEntity { PlayerId = pid };
-            db.Avatars.Add(avatar);
-        }
-        try
-        {
-            var list = System.Text.Json.JsonSerializer
-                .Deserialize<List<string>>(avatar.InventoryJson) ?? new();
-            if (!list.Contains(guid))
-            {
-                list.Add(guid);
-                avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(list);
-                avatar.UpdatedAt = DateTime.UtcNow;
-                await db.SaveChangesAsync();
-            }
-        }
-        catch
-        {
-            avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(new[] { guid });
-            avatar.UpdatedAt = DateTime.UtcNow;
-            await db.SaveChangesAsync();
-        }
-    }
-
-    private async Task GrantInventoryAsync(long pid, string slug)
-    {
-        var row = await db.PlayerInventory
-            .FirstOrDefaultAsync(p => p.PlayerId == pid && p.ItemSlug == slug);
-        if (row is null)
-        {
-            db.PlayerInventory.Add(new PlayerInventoryEntity
-            {
-                PlayerId = pid,
-                ItemSlug = slug,
-                Quantity = 1,
-            });
-        }
-        else
-        {
-            row.Quantity += 1;
-        }
-        await db.SaveChangesAsync();
-    }
 
     private static object BalanceUpdateResponse(long balance, int currencyType,
         string? grantedSlug = null, long? giftPackageId = null, PurchaseResult result = PurchaseResult.Ok)
@@ -1070,27 +1015,13 @@ public class StorefrontsBuyController(
         RoomKeyResponse = RoomKeysController.RoomKeyResponse(status, key),
     };
 
-    /// <summary>Grants a purchased StoreItems row. Wardrobe unlocks are a set,
-    /// so a multi-count press still yields one entry; everything else stacks in
-    /// PlayerInventory.</summary>
-    private async Task GrantPurchasedItemAsync(long pid, StoreItemEntity item, int count = 1)
-    {
-        if (StoreService.TryGetAvatarItemPayload(item.Slug, out _, out var avatarItemDesc))
-        {
-            await GrantWardrobeAsync(pid, StoreService.InventoryAvatarItemDesc(avatarItemDesc));
-            return;
-        }
-        for (var n = 0; n < Math.Max(1, count); n++)
-            await GrantInventoryAsync(pid, item.Slug);
-    }
-
     /// <summary>Grants <paramref name="item"/> and inserts the matching
     /// gift-box row, mirroring BuyItem: the watch pops a gift box after the
     /// purchase and POSTs the package id to /api/avatar/v2/gifts/consume/, so
     /// the id in the response has to be a real GiftPackageEntity.</summary>
     private async Task<long> GrantWithGiftBoxAsync(long pid, StoreItemEntity item, int currencyType)
     {
-        await GrantPurchasedItemAsync(pid, item);
+        await store.GiveAsync(pid, item.Slug);
 
         StoreService.TryGetAvatarItemPayload(item.Slug, out var avatarItemType, out var avatarItemDesc);
         StoreService.TryGetConsumableItemDesc(item.Slug, out var consumableItemDesc);

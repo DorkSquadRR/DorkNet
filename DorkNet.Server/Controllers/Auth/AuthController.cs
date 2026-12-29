@@ -17,6 +17,7 @@ public class AuthController(
     LevelService level,
     OrphanAccountTracker orphans,
     ServerSettingsService settings,
+    SignupCodeService signupCodes,
     DorkNet.Server.Data.DorkNetDbContext db,
     DomainConfig domain,
     ILogger<AuthController> logger) : ControllerBase
@@ -116,7 +117,14 @@ public class AuthController(
                 return BadRequest(new { error = "invalid_request", error_description = "missing account_id" });
             var picked = await playerService.GetByIdAsync(pickedId);
             if (picked is null)
-                return Unauthorized(new { error = "invalid_grant", error_description = "unknown account_id" });
+                return BadRequest(new { error = "invalid_grant", error_description = "unknown account_id" });
+
+            if (!await playerService.MayOpenRememberedAsync(picked, effPlatformId, effDeviceId))
+            {
+                logger.LogWarning("[auth] cached_login for {PlayerId} refused: not a device it was used on", pickedId);
+                // Above 400 the client does not read the reason.
+                return BadRequest(new { error = "invalid_grant", error_description = UnknownDevice });
+            }
 
             // Orphan cleanup: if the watch just created a brand-new
             // account on account/create as part of its boot probe, but
@@ -137,6 +145,7 @@ public class AuthController(
 
             await TryAwardLoginXpAsync(picked.Id);
             await playerService.TagPlatformAsync(picked.Id, platform, effPlatformId);
+            await playerService.DeviceUsedAsync(picked.Id, effDeviceId);
             var (acc1, refr1) = authService.GenerateTokenPair(picked.Id);
             return TokenOk(acc1, refr1);
         }
@@ -162,6 +171,7 @@ public class AuthController(
             var approver = await playerService.GetByIdAsync(approverId);
             if (approver is null) return BadRequest(new { error = "invalid_grant" });
             await TryAwardLoginXpAsync(approver.Id);
+            await playerService.RememberDeviceAsync(approver.Id, effDeviceId, platform);
             var (accD, refrD) = authService.GenerateTokenPair(approver.Id);
             return TokenOk(accD, refrD);
         }
@@ -186,6 +196,7 @@ public class AuthController(
                 return BadRequest(new { error = "invalid_grant", error_description = "invalid login_token" });
             db.PlayerSettings.Remove(row);
             await db.SaveChangesAsync();
+            await playerService.RememberDeviceAsync(tokenAccountId, effDeviceId, platform);
             var (accL, refrL) = authService.GenerateTokenPair(tokenAccountId);
             return TokenOk(accL, refrL);
         }
@@ -196,10 +207,10 @@ public class AuthController(
                 return BadRequest(new { error = "invalid_request" });
             var resolved = authService.ValidateToken(refresh_token);
             if (resolved is not long refreshedId)
-                return Unauthorized(new { error = "invalid_grant" });
+                return BadRequest(new { error = "invalid_grant" });
             var existing = await playerService.GetByIdAsync(refreshedId);
             if (existing is null)
-                return Unauthorized(new { error = "invalid_grant" });
+                return BadRequest(new { error = "invalid_grant" });
             var (acc, refr) = authService.GenerateTokenPair(existing.Id);
             return TokenOk(acc, refr);
         }
@@ -216,21 +227,22 @@ public class AuthController(
         {
             var byName = await playerService.GetByUsernameAsync(username);
             if (byName is null || byName.PasswordHash is null)
-                return Unauthorized(new
+                return BadRequest(new
                 {
                     error = "invalid_grant",
-                    error_description = "unknown_user_or_no_password",
+                    error_description = WrongNameOrPassword,
                 });
             if (!BCrypt.Net.BCrypt.Verify(password, byName.PasswordHash))
-                return Unauthorized(new
+                return BadRequest(new
                 {
                     error = "invalid_grant",
-                    error_description = "password_mismatch",
+                    error_description = WrongNameOrPassword,
                 });
             // Tag the platform so the next boot's cached-login lookup
             // finds this account — without this the watch's "remembered
             // accounts" prompt would stay empty after a manual sign-in.
             await playerService.TagPlatformAsync(byName.Id, platform, effPlatformId);
+            await playerService.RememberDeviceAsync(byName.Id, effDeviceId, platform);
             await TryAwardLoginXpAsync(byName.Id);
             var pair = authService.GenerateTokenPair(byName.Id);
             return TokenOk(pair.AccessToken, pair.RefreshToken);
@@ -243,36 +255,65 @@ public class AuthController(
             ? effDeviceId
             : $"legacy-{(username ?? "anonymous").ToLowerInvariant()}";
 
-        // Honour the admin "signups disabled" toggle. If the device
-        // hasn't logged in before, GetOrCreateByDeviceAsync would mint
-        // a fresh account here — same outcome as hitting
-        // /account/create directly, which the toggle blocks. Refuse
-        // BEFORE creation so the flag isn't bypassable.
-        if (await settings.AreSignupsDisabledAsync())
+        // "Create Account" on the title screen asks for another account; a
+        // headset or PC that starts for the first time sends the same grant to
+        // get the account it already has, if any.
+        var wantsAnother = string.Equals(grant_type, "create_account", StringComparison.Ordinal)
+            && await IsCreateAccountPressedAsync(platform, effPlatformId);
+
+        // Honour the admin "signups disabled" toggle BEFORE an account is
+        // made, whichever way it was asked for.
+        if (await settings.AreSignupsDisabledAsync()
+            && (wantsAnother || await playerService.GetByDeviceAsync(effectiveDeviceId) is null))
         {
-            var existing = await playerService.GetByDeviceAsync(effectiveDeviceId);
-            if (existing is null)
+            logger.LogInformation(
+                "[auth] /connect/token refused a new account — signups disabled (device={Device})",
+                ForLog(effectiveDeviceId));
+            await signupCodes.RecordPendingDeviceAsync(
+                effectiveDeviceId, platform, effPlatformId, SignupCodeService.ClientIp(HttpContext));
+            return BadRequest(new
             {
-                logger.LogInformation(
-                    "[auth] /connect/token device fallback refused — signups disabled (device={Device})",
-                    effectiveDeviceId);
-                return Unauthorized(new
-                {
-                    error = "signups_disabled",
-                    error_description = "Account creation is currently disabled by the server admin.",
-                });
-            }
+                error = "invalid_grant",
+                error_description = SignupsDisabled,
+            });
         }
 
-        var player = await playerService.GetOrCreateByDeviceAsync(
-            deviceId: effectiveDeviceId,
-            platform: platform,
-            platformId: effPlatformId,
-            displayName: username);
+        var player = wantsAnother
+            ? await playerService.CreateNewAccountAsync(effectiveDeviceId, platform, effPlatformId, username)
+            : await playerService.GetOrCreateByDeviceAsync(
+                deviceId: effectiveDeviceId,
+                platform: platform,
+                platformId: effPlatformId,
+                displayName: username);
         await TryAwardLoginXpAsync(player.Id);
         var (access, refresh) = authService.GenerateTokenPair(player.Id);
 
         return TokenOk(access, refresh);
+    }
+
+    // What the 2023 client does with a refused login (LBNJFPOLCDL.OOMKEBAJBGC):
+    // it reads the body only up to status 400 (LoginHelper b__63_5; a 401 is
+    // just "HTTP error"), and error_description only when error is
+    // "invalid_grant". It has its own text for a few of them and shows
+    // whatever follows "account creation blocked: " as it is. Anything else
+    // is a general "couldn't log in".
+    private const string WrongNameOrPassword = "invalid_username_or_password";
+    private const string SignupsDisabled =
+        "account creation blocked: Creating accounts is disabled on this server.";
+    private const string UnknownDevice =
+        "account creation blocked: This account is new on this device. Log in with your username and password.";
+
+    /// <summary>Whether <c>create_account</c> was sent by the "Create
+    /// Account" button. The client only shows that button after it logged in
+    /// (the request then carries its token) or listed the accounts remembered
+    /// for this platform id. At a first start there is neither.</summary>
+    private async Task<bool> IsCreateAccountPressedAsync(int platform, string? platformId)
+    {
+        var auth = Request.Headers.Authorization.ToString();
+        if (auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            && authService.ValidateToken(auth["Bearer ".Length..].Trim()) is not null)
+            return true;
+        return (await playerService.GetCachedLoginsAsync(platform, platformId, take: 1)).Count > 0;
     }
 
     [HttpGet("/connect/userinfo")]
@@ -376,9 +417,21 @@ public class AuthController(
         return Ok(results);
     }
 
-    // Sign-out / "forget this account" sends DELETE (LBNJFPOLCDL.txt:4190,
-    // verb 4); GET-only returned 405 and the forget-account promise rejected.
+    /// <summary>"Unlink" in the settings and on the title screen
+    /// (LBNJFPOLCDL.txt:4190, verb 4). The client reads a bare boolean and shows
+    /// an error for false, which is the answer for an account without a
+    /// password: it could never be opened again.</summary>
     [HttpDelete("/cachedlogin/current")]
+    public async Task<IActionResult> ForgetCurrentCachedLogin()
+    {
+        var auth = Request.Headers.Authorization.ToString();
+        if (!auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            || authService.ValidateToken(auth["Bearer ".Length..].Trim()) is not long playerId
+            || await playerService.GetByIdAsync(playerId) is not { } player)
+            return Unauthorized();
+        return Ok(await playerService.ForgetDevicesAsync(player));
+    }
+
     [HttpGet("/cachedlogin/current")]
     public async Task<IActionResult> CurrentCachedLogin()
     {
@@ -447,5 +500,21 @@ public class AuthController(
         LastLoginTime = p.LastSeenAt,
         RequirePassword = false,
     };
+
+    /// <summary>A client-sent value made safe for one log line: control
+    /// characters (line breaks included) become '_', so a caller cannot add
+    /// fake lines to the log, and the length is capped.</summary>
+    public static string ForLog(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return "";
+        const int max = 128;
+        var cut = value.Length > max;
+        var span = value.AsSpan(0, cut ? max - 1 : value.Length);
+        var chars = new char[span.Length];
+        for (var i = 0; i < span.Length; i++)
+            chars[i] = char.IsControl(span[i]) ? '_' : span[i];
+        var clean = new string(chars);
+        return cut ? clean + "…" : clean;
+    }
 
 }

@@ -186,6 +186,10 @@ public static class DatabaseBootstrap
         // state new accounts get. Idempotent.
         await playerService.BackfillStarterWalletsAsync();
 
+        // Which device an account was last used on, for accounts from before
+        // that was recorded.
+        await playerService.BackfillCreationDevicesAsync();
+
         // Backfill the per-player dorm room + DormStateEntity for any
         // legacy account that signed in via a path that didn't run
         // EnsurePersonalDormAsync. Without these rows the watch's
@@ -229,6 +233,7 @@ public static class DatabaseBootstrap
         await clubService.SeedDefaultsAsync();
         var storeService = scope.ServiceProvider.GetRequiredService<StoreService>();
         await storeService.SeedAsync();
+        await storeService.RepairWardrobesAsync();
 
         // Seed the three built-in 3D Charades word lists (Default / April
         // Fools / Icebreakers) and bind each client card-source slot to

@@ -868,22 +868,29 @@ public class RoomService(DorkNetDbContext db)
             !r.HiddenFromBrowse);
         if (!string.IsNullOrWhiteSpace(tag))
         {
-            var bareTag = tag.TrimStart('#').Trim();
+            var bareTag = TagName(tag);
             if (bareTag.Length > 0)
             {
-                var needle = $"%{bareTag}%";
                 q = q.Where(r =>
-                    EF.Functions.Like(r.TagsCsv, needle) ||
-                    EF.Functions.Like(r.Name, needle) ||
-                    EF.Functions.Like(r.Description, needle));
+                    r.TagsCsv.ToLower().Contains(bareTag) ||
+                    r.Name.ToLower().Contains(bareTag) ||
+                    r.Description.ToLower().Contains(bareTag));
             }
         }
         return await q.OrderByDescending(r => r.HotScore).Take(take).ToListAsync();
     }
 
+    /// <summary>A tag as the rooms are stored with: without '#', in lower case,
+    /// and the client's short "rro" (the Rec Room Originals list, RoomListModel)
+    /// as "recroomoriginal".</summary>
+    public static string TagName(string tag) =>
+        tag.TrimStart('#').Trim().ToLowerInvariant() is var name && name == "rro" ? "recroomoriginal" : name;
+
     /// <summary>
     /// Free-text search — drives `api/rooms/v1/search`. Matches Name,
-    /// Description, and Tags substrings.
+    /// Description, and Tags substrings, and only Tags for "#quest". Upper and
+    /// lower case are the same: compared in lower case, because LIKE does tell
+    /// them apart on Postgres (not on SQLite, where the tests run).
     ///
     /// Also handles the watch's "rooms by player" convention: when the
     /// watch's PlayerProfile screen opens its Rooms tab, it calls
@@ -939,15 +946,16 @@ public class RoomService(DorkNetDbContext db)
             return new();
         }
 
-        var needle = $"%{query}%";
+        var tagOnly = query.TrimStart().StartsWith('#');
+        var needle = tagOnly ? TagName(query.Trim()) : query.Trim().ToLowerInvariant();
+        if (needle.Length == 0) return await HotAsync(null, take);
         return await db.Rooms
             .Where(r => r.State == 0 &&
                         r.Accessibility == 1 &&
                         !r.IsDormRoom &&
                         !r.HiddenFromBrowse && (
-                EF.Functions.Like(r.Name, needle) ||
-                EF.Functions.Like(r.Description, needle) ||
-                EF.Functions.Like(r.TagsCsv, needle)))
+                r.TagsCsv.ToLower().Contains(needle) ||
+                (!tagOnly && (r.Name.ToLower().Contains(needle) || r.Description.ToLower().Contains(needle)))))
             .OrderByDescending(r => r.HotScore)
             .Take(take)
             .ToListAsync();
