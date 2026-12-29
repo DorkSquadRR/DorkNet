@@ -318,6 +318,7 @@ public sealed partial class PlexTests
         }
         Assert.Equal(($"{DirectMovie},{ConvertedMovie}", 3), await Page(0, 2));
         Assert.Equal(($"{ConvertedMovie + 1}", 3), await Page(2, 2));
+        Assert.Equal(($"{ConvertedMovie + 1}", 3), await Page(2, 3));
     }
 
     [Fact]

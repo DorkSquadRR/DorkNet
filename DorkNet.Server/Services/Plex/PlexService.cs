@@ -327,9 +327,10 @@ public sealed class PlexService : IDisposable
             using var doc = await GetJsonAsync($"{path}{sep}X-Plex-Container-Start={offset}&X-Plex-Container-Size={count}", ct);
             var container = Container(doc);
             var items = await SharedAsync(container, "Metadata", PlexItem.Long(container, "librarySectionID"), ct);
-            // A server that ignores the paging parameters sends everything.
+            // A server that ignores the paging parameters sends everything,
+            // and doesn't say where in the list that is.
             var (total, sent) = (PlexItem.Long(container, "totalSize"), PlexItem.Array(container, "Metadata").Count());
-            var all = total is null && sent > count;
+            var all = total is null && (sent > count || PlexItem.Long(container, "offset") is null);
             return new PlexPage(items.Skip(all ? offset : 0).Take(count).ToList(), (int)(total ?? (all ? 0 : offset) + sent));
         });
 

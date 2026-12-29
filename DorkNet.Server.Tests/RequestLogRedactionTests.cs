@@ -13,6 +13,8 @@ public class RequestLogRedactionTests
     [InlineData("{\"refresh_token\":\"hunter2\"}")]
     [InlineData("{\"User\":\"\\u0061\",\"P\\u0069n\":\"hunter2\"}")]
     [InlineData("{\"N\\u0065wPassw\\u006frd\" : \"a\\\"hunter2\"}")]
+    [InlineData("\"{ \"P\\u0069n\":\"hunter2\"}")] // no JSON, but still a PIN
+    [InlineData("{\"User\":\"a\\\\\",\"P\\u0069n\":\"hunter2\"}")]
     [InlineData("{\"X-Plex-Token\":\"hunter2\"}")]
     [InlineData("{\"Password\":\"a\\\"hunter2\"}")]
     [InlineData("oldPassword=hunter2&newPassword=hunter2")]

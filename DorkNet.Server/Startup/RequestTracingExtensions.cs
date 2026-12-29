@@ -233,10 +233,10 @@ public static class RequestTracingExtensions
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     // For keys with an escape in them: "P\u0069n" is "Pin" to whoever reads it.
-    // Takes in every text whole, key or not and finished or not, so the time
-    // it needs grows no faster than the body.
+    // No key starts at an escaped quote; trying each of them would take ages in
+    // a long text full of them.
     private static readonly Regex JsonEscapedKeyRegex = new(
-        "\"(?<key>(?>(?:[^\"\\\\]|\\\\.)*))(?:\"(?:(?<gap>\\s*:\\s*)(?:\"(?>(?:[^\"\\\\]|\\\\.)*)\"|-?\\d+))?)?",
+        "(?<!\\\\)\"(?<key>(?>(?:[^\"\\\\]|\\\\.)*))\"(?<gap>\\s*:\\s*)(?:\"(?>(?:[^\"\\\\]|\\\\.)*)\"|-?\\d+)",
         RegexOptions.Singleline | RegexOptions.Compiled);
 
     private static readonly Regex SecretKeyRegex = new(
@@ -245,7 +245,7 @@ public static class RequestTracingExtensions
     private static string RedactEscapedKey(Match match)
     {
         var key = match.Groups["key"].Value;
-        if (!match.Groups["gap"].Success || !key.Contains('\\')) return match.Value;
+        if (!key.Contains('\\')) return match.Value;
         string? name;
         try { name = System.Text.Json.JsonSerializer.Deserialize<string>($"\"{key}\""); }
         catch (System.Text.Json.JsonException) { return match.Value; } // no JSON, so no key either
