@@ -319,6 +319,11 @@ mpv. On Quest there's only the soft light.
 jump, when the connection can't keep up, and while the room waits, with how many
 players are ready. This needs mpv too.
 
+**With the old watch.** A game that runs with the watch from before 2022 gets the
+same page in that watch's style, with a **Videos** button on its home page. Lists
+turn over with Previous and Next, and subtitles, sound, quality, what's up next
+and the people in the room each have a page of their own.
+
 The mod side is on by default, and the library shows only once the server says
 the player may use it. `"WatchVideoPage": false` in `dorknet-clientmod.json`
 turns the page off. Server setup: [`docs/deploy.md`](docs/deploy.md#plex-on-remote-video-players).

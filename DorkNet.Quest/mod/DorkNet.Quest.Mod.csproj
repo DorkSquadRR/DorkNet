@@ -38,7 +38,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="../../DorkNet.ClientMod/MpvPlayer.cs;../../DorkNet.ClientMod/MpvScreens.cs;../../DorkNet.ClientMod/Plex.cs;../../DorkNet.ClientMod/Spinner.cs;../../DorkNet.ClientMod/VideoLight.cs;../../DorkNet.ClientMod/VideoMirror.cs;../../DorkNet.ClientMod/VideoRoom.cs;../../DorkNet.ClientMod/VideoVolume.cs;../../DorkNet.ClientMod/VideoWatchPage.cs;../../DorkNet.ClientMod/WatchUi.cs;../../DorkNet.ClientMod/YouTubeVideo.cs"
+    <Compile Include="../../DorkNet.ClientMod/MpvPlayer.cs;../../DorkNet.ClientMod/MpvScreens.cs;../../DorkNet.ClientMod/Plex.cs;../../DorkNet.ClientMod/Spinner.cs;../../DorkNet.ClientMod/VideoLight.cs;../../DorkNet.ClientMod/VideoMirror.cs;../../DorkNet.ClientMod/VideoOldWatchPage.cs;../../DorkNet.ClientMod/VideoRoom.cs;../../DorkNet.ClientMod/VideoVolume.cs;../../DorkNet.ClientMod/VideoWatchPage.cs;../../DorkNet.ClientMod/WatchUi.cs;../../DorkNet.ClientMod/YouTubeVideo.cs"
              Link="Shared/%(Filename)%(Extension)" />
   </ItemGroup>
 
