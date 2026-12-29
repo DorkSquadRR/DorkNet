@@ -508,12 +508,13 @@ public class AuthController(
     {
         if (string.IsNullOrEmpty(value)) return "";
         const int max = 128;
-        var span = value.AsSpan(0, Math.Min(value.Length, max));
+        var cut = value.Length > max;
+        var span = value.AsSpan(0, cut ? max - 1 : value.Length);
         var chars = new char[span.Length];
         for (var i = 0; i < span.Length; i++)
             chars[i] = char.IsControl(span[i]) ? '_' : span[i];
         var clean = new string(chars);
-        return value.Length > max ? clean + "…" : clean;
+        return cut ? clean + "…" : clean;
     }
 
 }

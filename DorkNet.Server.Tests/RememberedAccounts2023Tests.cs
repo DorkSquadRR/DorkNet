@@ -207,8 +207,10 @@ public sealed class RememberedAccounts2023Tests(DorkNetServerFactory factory) : 
     public void Logged_device_ids_are_capped()
     {
         var logged = DorkNet.Server.Controllers.Auth.AuthController.ForLog(new string('a', 5000));
-        Assert.Equal(129, logged.Length);
+        Assert.Equal(128, logged.Length);
         Assert.EndsWith("…", logged);
+        var exact = new string('b', 128);
+        Assert.Equal(exact, DorkNet.Server.Controllers.Auth.AuthController.ForLog(exact));
     }
 
     private HttpClient Client()

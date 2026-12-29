@@ -276,8 +276,8 @@ public sealed class QuestRewardChestTests : IClassFixture<DorkNetServerFactory>
 
         await Task.WhenAll(gifts.Select(async gift =>
         {
-            using var consume = await client.PostAsync($"/api/avatar/v2/gifts/consume/{gift.Id}",
-                new StringContent("{}", Encoding.UTF8, "application/json"));
+            using var body = new StringContent("{}", Encoding.UTF8, "application/json");
+            using var consume = await client.PostAsync($"/api/avatar/v2/gifts/consume/{gift.Id}", body);
             consume.EnsureSuccessStatusCode();
         }));
 
