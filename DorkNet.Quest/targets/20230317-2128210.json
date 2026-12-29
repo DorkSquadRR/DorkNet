@@ -147,6 +147,12 @@
       "length": 304,
       "fingerprint": "0x9ed985a3a1be7d8b",
       "why": "The coroutine that starts the game's own video player (PC: same method). Ended early where mpv plays the video."
+    },
+    "device_id": {
+      "rva": 123900548,
+      "length": 52,
+      "fingerprint": "0x6637b3e6297e0885",
+      "why": "The id the server signs a headset in by. Outside Meta's headsets, replaced by one this copy made up itself."
     }
   }
 }

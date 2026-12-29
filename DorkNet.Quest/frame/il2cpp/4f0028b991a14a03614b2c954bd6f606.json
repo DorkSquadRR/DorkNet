@@ -1,0 +1,70 @@
+{
+  "unity_version": "2020.3.33f1",
+  "missing": [
+    "Assembly-CSharp/Cortopia/Scripts/Platform/Meta/OculusPlatform.cs",
+    "Assembly-CSharp/Cortopia/Scripts/Platform/OculusPlatform.cs",
+    "Oculus.Platform/Oculus/Platform/Users.cs",
+    "Runtime/PlatformDeterminer.cs",
+    "Neon/Neon/Gameplay/LocalSave/LocalSaveEvents.cs",
+    "Neon/Neon/Gameplay/LocalSave/LocalSaveEventArgs.cs",
+    "Meta.XR.EnvironmentDepth/Meta/XR/EnvironmentDepth/EnvironmentDepthManager.cs",
+    "Assembly-CSharp/EnvironmentDepthManager.cs",
+    "Oculus.VR/OVRDisplay.cs",
+    "Assembly-CSharp/OVRDisplay.cs",
+    "Assembly-CSharp/OVROverlay.cs",
+    "Assembly-CSharp/OVRSceneManager.cs",
+    "Assembly-CSharp/App/Components/PaintableMesh.cs"
+  ],
+  "nightly": false,
+  "classes": {
+    "Unity.TextMeshPro/TMPro/TMP_InputField.cs": {
+      "isKeyboardUsingEvents": [
+        127954916,
+        180
+      ]
+    },
+    "UnityEngine.UI/UnityEngine/UI/InputField.cs": {
+      "InPlaceEditing": [
+        165828048,
+        60
+      ]
+    },
+    "UnityEngine.CoreModule/UnityEngine/Application.cs": {
+      "get_internetReachability": [
+        115064860,
+        52
+      ]
+    },
+    "UnityEngine.VRModule/UnityEngine/XR/XRSettings.cs": {},
+    "UnityEngine.CoreModule/UnityEngine/ScalableBufferManager.cs": {
+      "ResizeBuffers": [
+        105342120,
+        76
+      ]
+    },
+    "UnityEngine.CoreModule/UnityEngine/QualitySettings.cs": {
+      "set_antiAliasing": [
+        105289608,
+        64
+      ]
+    },
+    "Unity.XR.Oculus/Unity/XR/Oculus/OculusSettings.cs": {
+      "field:m_StereoRenderingModeAndroid": [
+        28,
+        0
+      ],
+      "GetStereoRenderingMode": [
+        175602952,
+        8
+      ]
+    },
+    "Unity.XR.Oculus/Unity/XR/Oculus/OculusLoader.cs": {
+      "Initialize": [
+        175602036,
+        916
+      ]
+    },
+    "Oculus.VR/OVROverlay.cs": {},
+    "Oculus.VR/OVRSceneManager.cs": {}
+  }
+}

@@ -31,6 +31,7 @@ Photon shards with PC DorkNet players with no server-side version change.
 | hile-warning / unknown-DLL / file-hash / ToxMod callbacks | neutralised so a re-signed, hook-loaded client is not warned/quit | `ClientMod` AntiTamper/ToxMod/FileHash |
 | integrity report + quit funnels | **log only** — names any new rejection in logcat | — |
 | Oculus `ovr_*` platform calls | (no-Meta build only) pass the entitlement / user-proof / logged-in-user requests Meta refuses for the renamed app (including the SDK's second check on the inner native message), answering the logged-in user with the placeholder user id `1`. They are replaced where the game looks them up (`dlsym`), not hooked in place | — |
+| `SystemInfo.deviceUniqueIdentifier` | outside Meta's headsets only: a random id made at the first start and kept as `files/dorknet-device-id`. The server signs headsets in by this id, and in a build converted for the Steam Frame Android's is the same on all of them | — |
 | OpenXR eye pictures (`eye_colors.cpp`) | only in a build converted to OpenXR, on a headset whose runtime has no plain RGBA8 pictures (Steam Frame): the game gets a plain view of each one, so its colours aren't encoded twice and washed out | — |
 | `HTTPUpdateDelegator.Update`, `PageWrapper.Initialize`, `RemoteVideoPlayer.Awake` | run the **Video page** in the watch (next section), unless `WatchVideoPage = false` | `ClientMod` VideoWatchPage |
 | title-screen auto-login (`TitleScreenFlowModel`) | a headset with no remembered account opens the **sign-in page** instead of auto-creating an account (`AutoCreateAccount = true` restores Rec Room's behaviour) | — |
@@ -157,6 +158,26 @@ With `--obb`, the build also writes a release folder ready to hand to players:
 | `README.txt` | player instructions |
 
 To package an APK you already built, run `build.py package --apk <apk> --obb <obb>`.
+
+### For the Steam Frame
+
+`build_frame.py` converts the APK `build.py` made, a no-Meta build, with
+[FramePort](https://github.com/spoopyghosty0/frameport):
+
+```
+python3 DorkNet.Quest/scripts/build_frame.py --apk dorknet-recroom-20230317.apk \
+    --obb main.2128210.com.AgainstGravity.RecRoom.obb --keystore dorknet.keystore
+# -> DorkNet-Frame-20230317/DorkNet-20230317-Steam-Frame.xapk, next to the APK
+```
+
+It needs Python 3.11+ with `venv`, Java 21+ and build-tools, on x64 Windows or
+Linux. The first run downloads FramePort and OVRPort, pinned by hash in the
+script and in `frame/`; `--tools-dir` keeps them for the next one. FramePort
+needs a few addresses in the game's code: those of this build are in
+`frame/il2cpp/`, and for another one it runs Cpp2IL (3.5 GB of memory), after
+which the script says which file to add there. It picks the
+patches Rec Room needs and stops if FramePort leaves one out. How players
+install the result: [`../docs/quest.md`](../docs/quest.md) → Steam Frame.
 The package contains game binaries from your store copy, so only share it with
 people who own the game.
 
@@ -275,6 +296,7 @@ library`, or `no library` for a player the server doesn't allow.
 | `scripts/gen_targets_header.py` | target table → `targets_generated.h` |
 | `scripts/gen_config_header.py` | `dorknet-quest.cfg` → `config_generated.h` |
 | `scripts/inject_needed.py` | LIEF `DT_NEEDED` injection |
+| `scripts/build_frame.py`, `frame/` | the APK → a package for the Steam Frame; the pinned FramePort it uses |
 | `scripts/build.py` | `build`: store APK → signed patched APK (+ release package with `--obb`); `package`: patched APK + OBB → `.xapk` + installers |
 | `scripts/installer/` | `install.ps1`, `install.cmd`, `install.sh` copied into each package |
 | `dorknet-quest.cfg.example` | config template; copy to `dorknet-quest.cfg` (git-ignored) |

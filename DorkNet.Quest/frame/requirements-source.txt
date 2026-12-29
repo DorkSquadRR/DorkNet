@@ -1,0 +1,4 @@
+# The one package that comes as source only. setuptools, from requirements.txt,
+# builds it.
+tpk-ar==0.2.4 \
+    --hash=sha256:d64897e5a0bcddd58e8a7d4dd922f372da984a0f98bc3b460ec869aab906ee78

@@ -217,6 +217,15 @@ def build_mod(dotnet: Path, ndk_bin_dir: Path, work: Path, ca_file: Path | None)
     return need(out / "dorknet_mod.so", MOD_SO_NAME)
 
 
+def sign(build_tools: Path, keystore: Path, password: str, alias: str, apk: Path, out_apk: Path) -> None:
+    apksigner = need(build_tools / ("apksigner.bat" if ON_WINDOWS else "apksigner"), "apksigner")
+    run(apksigner, "sign", "--ks", keystore, "--ks-key-alias", alias,
+        "--ks-pass", f"pass:{password}", "--key-pass", f"pass:{password}",
+        "--v2-signing-enabled", "true", "--v3-signing-enabled", "true",
+        "--out", out_apk, apk)
+    capture(apksigner, "verify", "--print-certs", out_apk)
+
+
 def cmd_build(a: argparse.Namespace) -> None:
     ndk = resolve_ndk(a.ndk_root)
     bin_dir = ndk_bin(ndk)
@@ -225,7 +234,7 @@ def cmd_build(a: argparse.Namespace) -> None:
     objdump = bin_dir / exe("llvm-objdump")
     build_tools = resolve_build_tools(a.build_tools_dir)
     zipalign = need(build_tools / exe("zipalign"), "zipalign")
-    apksigner = need(build_tools / ("apksigner.bat" if ON_WINDOWS else "apksigner"), "apksigner")
+    need(build_tools / ("apksigner.bat" if ON_WINDOWS else "apksigner"), "apksigner")
     apktool = resolve_apktool(a.apktool_jar)
     apk = need(a.apk, "store APK").resolve()
 
@@ -375,11 +384,7 @@ def cmd_build(a: argparse.Namespace) -> None:
     out_apk = Path(a.out_apk) if a.out_apk else work / f"dorknet-recroom-{ver_name}.apk"
     out_apk.parent.mkdir(parents=True, exist_ok=True)
     step(f"apksigner -> {out_apk}")
-    run(apksigner, "sign", "--ks", keystore, "--ks-key-alias", a.key_alias,
-        "--ks-pass", f"pass:{a.keystore_pass}", "--key-pass", f"pass:{a.keystore_pass}",
-        "--v2-signing-enabled", "true", "--v3-signing-enabled", "true",
-        "--out", out_apk, aligned)
-    capture(apksigner, "verify", "--print-certs", out_apk)
+    sign(build_tools, keystore, a.keystore_pass, a.key_alias, aligned, out_apk)
 
     print()
     print(f"DONE. Patched APK: {out_apk}")
@@ -415,8 +420,30 @@ SideQuest users can also drop the .xapk onto SideQuest instead.
 """
 
 
-def package(apk: Path, obb: Path, out_dir: Path | None, build_tools: Path) -> Path:
-    """Bundle a patched APK and its OBB into an .xapk plus installers.
+FRAME_README_TXT = """{name} {ver} - Rec Room for DorkNet (Steam Frame)
+============================================================
+
+This is the Quest version, converted for the Steam Frame. It doesn't run on a
+Quest.
+
+1. Install FramePort on your computer and connect it to your Frame:
+   https://github.com/spoopyghosty0/frameport
+2. Add this .xapk in FramePort. It is converted already, so leave the patches
+   as they are, and install it (~1.4 GB of game data).
+3. On the Frame: open {name} from your Steam library.
+
+Allow the microphone when the game asks for it, or nobody hears you.
+
+The conversion puts OVRPort (https://github.com/Android-XR-Bridge/OVRPort) and
+parts of FramePort {frameport} into the app, both under the GNU GPL version 3.
+Their source code is at those addresses, the licence in COPYING.GPLv3.txt.
+"""
+
+
+def package(apk: Path, obb: Path, out_dir: Path | None, build_tools: Path, frameport: str | None = None) -> Path:
+    """Bundle a patched APK and its OBB into an .xapk plus installers. With
+    `frameport`, the version that converted the APK for the Steam Frame: only
+    a README, since players install it with FramePort.
 
     The XAPK is the usual APKPure layout (manifest.json + APK + OBB + icon), so
     XAPK-aware installers (SideQuest's file drop, SAI, APKPure) can open it too.
@@ -467,9 +494,9 @@ def package(apk: Path, obb: Path, out_dir: Path | None, build_tools: Path) -> Pa
     print(f"  {pkg}  version {ver_name} ({ver_code})")
 
     obb_entry = f"Android/obb/{pkg}/main.{ver_code}.{pkg}.obb"
-    out_dir = out_dir or apk.parent / f"DorkNet-Quest-{ver_name}"
+    out_dir = out_dir or apk.parent / f"DorkNet-{'Frame' if frameport else 'Quest'}-{ver_name}"
     out_dir.mkdir(parents=True, exist_ok=True)
-    xapk = out_dir / f"DorkNet-{ver_name}.xapk"
+    xapk = out_dir / f"DorkNet-{ver_name}{'-Steam-Frame' if frameport else ''}.xapk"
     xapk.unlink(missing_ok=True)
 
     manifest = {
@@ -487,25 +514,35 @@ def package(apk: Path, obb: Path, out_dir: Path | None, build_tools: Path) -> Pa
     if icon_bytes:
         manifest["icon"] = "icon.png"
 
+    readme = (FRAME_README_TXT if frameport else README_TXT).format(
+        name=manifest["name"], ver=ver_name, pkg=pkg, frameport=frameport)
+
     step(f"writing {xapk} (the OBB is large; this takes a minute)")
     with zipfile.ZipFile(xapk, "w", allowZip64=True) as z:
         z.writestr(zipfile.ZipInfo("manifest.json"), json.dumps(manifest, indent=2), compress_type=zipfile.ZIP_DEFLATED)
         if icon_bytes:
             z.writestr("icon.png", icon_bytes, compress_type=zipfile.ZIP_STORED)
+        if frameport:
+            # The .xapk is all a player gets, so what has to come with OVRPort
+            # and FramePort goes inside.
+            z.writestr("README.txt", readme, compress_type=zipfile.ZIP_DEFLATED)
+            z.write(REPO.parent / "tools" / "mpv" / "COPYING.GPLv3.txt", "COPYING.GPLv3.txt",
+                    compress_type=zipfile.ZIP_DEFLATED)
         z.write(apk, f"{pkg}.apk", compress_type=zipfile.ZIP_STORED)
         z.write(obb, obb_entry, compress_type=zipfile.ZIP_STORED)
 
-    step("adding installers")
-    for f in ("install.ps1", "install.cmd", "install.sh"):
-        shutil.copy2(SCRIPTS / "installer" / f, out_dir / f)
-    (out_dir / "install.sh").chmod(0o755)
-    (out_dir / "README.txt").write_text(
-        README_TXT.format(name=manifest["name"], ver=ver_name, pkg=pkg), encoding="utf-8")
+    if not frameport:
+        step("adding installers")
+        for f in ("install.ps1", "install.cmd", "install.sh"):
+            shutil.copy2(SCRIPTS / "installer" / f, out_dir / f)
+        (out_dir / "install.sh").chmod(0o755)
+    (out_dir / "README.txt").write_text(readme, encoding="utf-8")
 
     print()
     print(f"DONE. Package folder: {out_dir}")
     print(f"  {xapk.name}  ({xapk.stat().st_size / 2**30:.2f} GB)")
-    print(f"Install with: {out_dir / 'install.cmd'}")
+    if not frameport:
+        print(f"Install with: {out_dir / 'install.cmd'}")
     return out_dir
 
 

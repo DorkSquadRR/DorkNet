@@ -65,6 +65,13 @@ Third-party components
   DorkNet.Quest/mpv/README.txt, and in the APK as assets/mpv/ with the license
   text.
 
+  DorkNet.Quest/scripts/build_frame.py converts the APK for the Steam Frame with
+  FramePort (https://github.com/spoopyghosty0/frameport) and OVRPort
+  (https://github.com/Android-XR-Bridge/OVRPort), both under the GNU GPL
+  version 3, each copyright its own authors. Neither is in this repository.
+  Unmodified parts of them end up in the converted APK, whose package says so
+  and has the license text.
+
   The PC mod can also run yt-dlp (https://github.com/yt-dlp/yt-dlp), copyright its
   contributors, with QuickJS-ng (https://github.com/quickjs-ng/quickjs),
   copyright Fabrice Bellard, Charlie Gordon, Ben Noordhuis and Saúl Ibarra

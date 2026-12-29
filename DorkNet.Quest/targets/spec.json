@@ -150,6 +150,12 @@
       "class": "private sealed class RemoteVideoPlayer.PFGECCOMNCL ",
       "method": "private bool MoveNext()",
       "why": "The coroutine that starts the game's own video player (PC: same method). Ended early where mpv plays the video."
+    },
+    {
+      "id": "device_id",
+      "class": "public sealed class SystemInfo ",
+      "method": "public static string get_deviceUniqueIdentifier()",
+      "why": "The id the server signs a headset in by. Outside Meta's headsets, replaced by one this copy made up itself."
     }
   ]
 }
