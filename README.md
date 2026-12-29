@@ -359,6 +359,42 @@ day and only when someone uses it. `"YouTube": false` in
 `dorknet-clientmod.json` turns all of it off for you, and an admin can turn it
 off for the server ([`docs/admin.md`](docs/admin.md#youtube-on-video-players)).
 
+### Themes: dark mode and DorkNet
+
+**Settings > Visuals > Theme** in the watch has four choices for the game's
+menus: the watch, the full-screen menus and the pop-ups.
+
+- **Light**: the game as it was. This is the default.
+- **Dark**: dark greys, with Rec Room's orange.
+- **DorkNet**: the website's near-black and cyan.
+- **DorkNet Light**: the same cyan on white and light grey.
+
+The theme changes at once, and only for you. The choice is saved with your other game
+settings, so it follows your account to another PC with the mod.
+
+The title pages, where you choose an account and the game signs in, are always
+in DorkNet Light: the game doesn't know your choice until you're signed in. Your
+own theme takes over once you're in.
+
+The game has a dark theme that was never finished: styles are missing, and some
+text is dark on dark. The mod gives it complete ones, made in memory from the
+light theme; no game file changes. Pictures, and the few parts the game doesn't
+theme, keep their colours. The colours are three tables at the top of
+`DorkNet.ClientMod/DarkMode.cs`.
+
+PC only for now. `"DarkMode": false` in `dorknet-clientmod.json` takes the
+choice away, and the title pages get the game's own colours back.
+
+### DorkNet's logo on the title pages
+
+The mod shows DorkNet's logo instead of Rec Room's where you choose an account,
+while the game signs in, and on the connection error and update pages. In
+SteamVR it's also on the screen with the loading bar, in front of your own
+SteamVR backdrop. To use your own logo, replace
+`DorkNet.ClientMod/dorknet-logo.png` with another square PNG and build the mod.
+`"DorkNetLogo": false` in `dorknet-clientmod.json` keeps Rec Room's. PC only for
+now.
+
 ### RRO quest team size (opt-in)
 
 RRO quests ship with a baked 4-player `GameConfigurationAsset` team cap.

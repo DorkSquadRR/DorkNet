@@ -41,6 +41,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -180,6 +181,17 @@ public class Mod : MelonMod
         // Play YouTube videos too, which takes mpv and UserData/yt-dlp. false:
         // this PC never asks YouTube for anything. See YouTube.
         public static bool   YouTube = true;
+
+        // A choice of themes (light, dark, DorkNet in dark and light) in the
+        // watch's visual settings, for all of the game's current menus. Light
+        // until the player picks another; the title pages are always DorkNet
+        // Light. false: the game's own colours everywhere. See DarkMode.
+        public static bool   DarkMode = true;
+
+        // DorkNet's logo in place of Rec Room's on the title, login and
+        // loading pages, and with the light theme's colours on the loading
+        // screen SteamVR shows. See TitleLogo and SteamVrLoading.
+        public static bool   DorkNetLogo = true;
     }
     public override void OnInitializeMelon()
     {
@@ -287,6 +299,20 @@ public class Mod : MelonMod
             if (_mpvArmed && Cfg.YouTube) YouTube.Prepare(Path.Combine(ResolveUserDataDirectory(), "yt-dlp"));
         }
 
+        // Themes for the game's menus.
+        if (Cfg.DarkMode)
+        {
+            _darkModeArmed = TryPatchByName("RRUI.PageWrapper", "Initialize",
+                                            postfix: nameof(DarkMode.ThemedPageOpened_Postfix));
+        }
+
+        if (Cfg.DorkNetLogo)
+        {
+            TryPatchByName("RRUI.PageWrapper", "Initialize", postfix: nameof(TitleLogo.TitleOpened_Postfix));
+            TryPatchByName("RecRoom.Platforms.VRDeviceManager", "Awake", postfix: nameof(SteamVrLoading.HeadsetsReady_Postfix));
+            TryPatchByName("Valve.VR.SteamVR_Skybox", "SetOverride", prefix: nameof(SteamVrLoading.Backdrop_Prefix));
+        }
+
         // Rec Royale night mode: armed when enabled OR when a hotkey is set
         // (so it can be switched on in-game). Scene detection + mood apply
         // run from OnSceneWasLoaded / OnUpdate below.
@@ -297,6 +323,7 @@ public class Mod : MelonMod
         }
     }
     private bool _recRoyaleNightArmed;
+    private bool _darkModeArmed;
     private bool _plexArmed;
     private bool _watchVideoPageArmed;
     private bool _mpvArmed;
@@ -484,6 +511,7 @@ public class Mod : MelonMod
     }
     public override void OnUpdate()
     {
+        if (_darkModeArmed) DarkMode.Tick();
         if (_recRoyaleNightArmed) RecRoyaleNight.Tick();
         if (_plexArmed) Plex.Tick();
         if (_watchVideoPageArmed) VideoWatchPage.Tick();
@@ -532,6 +560,8 @@ public class Mod : MelonMod
             if (TryGetConfigValue(r, "WatchVideoPage", out v))                    Cfg.WatchVideoPage = v.GetBoolean();
             if (TryGetConfigValue(r, "MpvPlayer", out v))                         Cfg.MpvPlayer = v.GetBoolean();
             if (TryGetConfigValue(r, "YouTube", out v))                           Cfg.YouTube = v.GetBoolean();
+            if (TryGetConfigValue(r, "DarkMode", out v))                          Cfg.DarkMode = v.GetBoolean();
+            if (TryGetConfigValue(r, "DorkNetLogo", out v))                       Cfg.DorkNetLogo = v.GetBoolean();
             if (TryGetConfigValue(r, "QuestMaxTeamSize", out v))                  Cfg.QuestMaxTeamSize = v.GetInt32();
             if (TryGetConfigValue(r, "QuestMaxTeamSizeRooms", out v) && v.ValueKind == JsonValueKind.Array)
             {
@@ -734,15 +764,19 @@ public class Mod : MelonMod
             names.Add(arg.Name);
         return $"{typeName}.{methodName}({string.Join(",", names)})";
     }
+    // The core + feature patch holder classes. Patches are named only by their
+    // method, so no two of these may have one of the same name.
+    private static readonly Type[] PatchHolders =
+        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(TitleLogo), typeof(SteamVrLoading) };
     private MethodInfo GetPatchMethod(string name)
     {
-        // Look in the core + feature patch holder classes.
-        foreach (var holder in new[] { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens) })
+        var found = PatchHolders.Select(h => h.GetMethod(name, BindingFlags.Public | BindingFlags.Static)).OfType<MethodInfo>().ToList();
+        return found.Count switch
         {
-            var m = holder.GetMethod(name, BindingFlags.Public | BindingFlags.Static);
-            if (m is not null) return m;
-        }
-        throw new MissingMethodException($"patch method '{name}' not found on any holder");
+            1 => found[0],
+            0 => throw new MissingMethodException($"patch method '{name}' not found on any holder"),
+            _ => throw new AmbiguousMatchException($"patch method '{name}' is in {string.Join(" and ", found.Select(m => m.DeclaringType!.Name))}"),
+        };
     }
     private bool TryPatchDiagnosticByName(string typeName, string methodName,
                                           Type[]? args = null, string? prefix = null, string? postfix = null,
