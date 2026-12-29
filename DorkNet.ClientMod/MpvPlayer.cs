@@ -73,7 +73,9 @@ internal sealed unsafe class MpvPlayer : IDisposable
             NativeLibrary.SetDllImportResolver(typeof(MpvPlayer).Assembly,
                 (name, _, _) => name == Native.Library ? library : IntPtr.Zero);
             var version = Native.mpv_client_api_version();
-            if (version >> 16 != 2) throw new InvalidOperationException($"libmpv has interface {version >> 16}.{version & 0xFFFF}, 2.x is needed");
+            // From mpv 0.38 on "loadfile" takes a place in the playlist, as Open uses it.
+            if (version >> 16 != 2 || (version & 0xFFFF) < 3)
+                throw new InvalidOperationException($"libmpv has interface {version >> 16}.{version & 0xFFFF}; 2.3 or a later 2.x is needed (mpv 0.38)");
             _library = library;
         }
     }

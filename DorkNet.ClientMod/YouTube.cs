@@ -56,10 +56,11 @@ internal static partial class YouTube
     // Four programs at a time; the update waits for them and they for it.
     private const int Most = 4;
     private static readonly SemaphoreSlim Running = new(Most, Most), Updating = new(1, 1);
-    private static CancellationTokenSource? _search;
 
-    private sealed record Kept(Opened What, long Until);
-    private static readonly ConcurrentDictionary<string, Kept> Addresses = new();
+    /// <summary>What we know about a video's address, or are finding out:
+    /// everyone who asks meanwhile waits for the same answer.</summary>
+    private sealed record Kept(Opened What, long Until, Task<Opened> Finding);
+    private static readonly Dictionary<string, Kept> Addresses = new(); // used under its own lock
     private static readonly ConcurrentDictionary<string, Video> Videos = new();
     private static readonly Opened Asking = new(null, null);
 
@@ -87,16 +88,22 @@ internal static partial class YouTube
     /// ask again until it says.</summary>
     public static Opened Look(string id)
     {
-        if (_folder is null) return new(null, Unavailable);
-        if (Addresses.TryGetValue(id, out var kept) && Environment.TickCount64 < kept.Until) return kept.What;
-        Task.Run(() => KeepAsync(id));
-        Addresses.TryAdd(id, new(Asking, long.MaxValue));
-        return Asking;
+        return _folder is null ? new(null, Unavailable) : Keep(id, evenAfterProblem: false).What;
     }
 
-    private static async Task<Opened> KeepAsync(string id)
+    private static Kept Keep(string id, bool evenAfterProblem)
     {
-        Addresses[id] = new(Asking, long.MaxValue);
+        lock (Addresses)
+        {
+            if (Addresses.TryGetValue(id, out var kept) && Environment.TickCount64 < kept.Until
+                && !(evenAfterProblem && kept.What.Problem is not null)) return kept;
+            // It can't be done before we have noted it: that needs the lock too.
+            return Addresses[id] = new(Asking, long.MaxValue, Task.Run(() => FindOutAsync(id)));
+        }
+    }
+
+    private static async Task<Opened> FindOutAsync(string id)
+    {
         Opened found;
         try { found = await OpenAsync(id).ConfigureAwait(false); }
         catch (Exception ex)
@@ -104,24 +111,23 @@ internal static partial class YouTube
             Mod.Log.Warning($"[youtube] {ex.GetType().Name}: {ex.Message}");
             found = new(null, "yt-dlp didn't run on this PC.");
         }
-        Addresses[id] = new(found, Environment.TickCount64 + (found.Stream is null ? KeepProblemSeconds * 1000L : KeepMinutes * 60_000L));
+        lock (Addresses)
+            Addresses[id] = new(found, Environment.TickCount64 + (found.Stream is null ? KeepProblemSeconds * 1000L : KeepMinutes * 60_000L), Task.FromResult(found));
         return found;
     }
 
     /// <summary>The address stopped working: next time a new one.</summary>
     public static void Forget(string id)
     {
-        if (Addresses.TryGetValue(id, out var kept) && kept.What.Stream is not null) Addresses.TryRemove(id, out _);
+        lock (Addresses)
+            if (Addresses.TryGetValue(id, out var kept) && kept.What.Stream is not null) Addresses.Remove(id);
     }
 
     /// <summary>Looks for videos, or for the one an address leads to. Null
-    /// when that didn't work. After a new search the last one's answer doesn't
-    /// come. (Its program still ends by itself: stopped, it would leave its
-    /// unpacked files behind.)</summary>
+    /// when that didn't work. An earlier search still gets its answer: stopped,
+    /// its program would leave its unpacked files behind.</summary>
     public static void Search(string words, Action<IReadOnlyList<Video>?> done)
     {
-        _search?.Cancel();
-        var stop = (_search = new CancellationTokenSource()).Token;
         Task.Run(async () =>
         {
             IReadOnlyList<Video>? found = null;
@@ -129,7 +135,7 @@ internal static partial class YouTube
             {
                 if (IdIn(words) is { } id)
                 {
-                    var problem = Known(id) is null ? (await KeepAsync(id).ConfigureAwait(false)).Problem : null;
+                    var problem = Known(id) is null ? (await Keep(id, evenAfterProblem: true).Finding.ConfigureAwait(false)).Problem : null;
                     found = new[] { Known(id) ?? new Video(id, problem ?? "", "", 0) };
                 }
                 else
@@ -144,7 +150,7 @@ internal static partial class YouTube
                 }
             }
             catch (Exception ex) { Mod.Log.Warning($"[youtube] search: {ex.GetType().Name}: {ex.Message}"); }
-            if (!stop.IsCancellationRequested) Plex.Later(() => done(found));
+            Plex.Later(() => done(found));
             await UpdateAsync(UpdateEvery).ConfigureAwait(false);
         });
     }
