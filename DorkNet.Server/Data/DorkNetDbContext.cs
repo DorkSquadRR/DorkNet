@@ -92,6 +92,13 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
     public DbSet<RoomConsumableEntity> RoomConsumables => Set<RoomConsumableEntity>();
     public DbSet<RoomConsumableOwnershipEntity> RoomConsumableOwnership => Set<RoomConsumableOwnershipEntity>();
     public DbSet<ExternalLoginEntity> ExternalLogins => Set<ExternalLoginEntity>();
+    // Admin dashboard: charts, failures and player history.
+    public DbSet<ServerSampleEntity> ServerSamples => Set<ServerSampleEntity>();
+    public DbSet<RequestMetricEntity> RequestMetrics => Set<RequestMetricEntity>();
+    public DbSet<RequestFailureEntity> RequestFailures => Set<RequestFailureEntity>();
+    public DbSet<PlayerActivityEntity> PlayerActivity => Set<PlayerActivityEntity>();
+    public DbSet<PlayerNoteEntity> PlayerNotes => Set<PlayerNoteEntity>();
+
     public DbSet<PlexProgressEntity> PlexProgress => Set<PlexProgressEntity>();
     public DbSet<PlexAccountEntity> PlexAccount => Set<PlexAccountEntity>();
     // ASP.NET Core data-protection keys (sign-in cookies), kept in the
@@ -105,12 +112,30 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
             e.HasIndex(x => new { x.Issuer, x.Subject }).IsUnique();
             e.HasIndex(x => x.PlayerId);
         });
+        modelBuilder.Entity<ServerSampleEntity>(e => e.HasIndex(x => x.At).IsUnique());
+        modelBuilder.Entity<RequestMetricEntity>(e => e.HasIndex(x => x.At));
+        modelBuilder.Entity<RequestFailureEntity>(e =>
+        {
+            e.HasIndex(x => x.At);
+            e.HasIndex(x => new { x.Route, x.At });
+        });
+        modelBuilder.Entity<PlayerActivityEntity>(e =>
+        {
+            e.HasIndex(x => new { x.PlayerId, x.At });
+            e.HasIndex(x => x.InstanceId);
+            e.HasIndex(x => x.At);
+        });
+        modelBuilder.Entity<PlayerNoteEntity>(e => e.HasIndex(x => x.PlayerId));
         modelBuilder.Entity<PlexProgressEntity>(e =>
         {
             e.HasIndex(x => new { x.PlayerId, x.Library, x.Title }).IsUnique();
             e.HasIndex(x => new { x.PlayerId, x.UpdatedAt });
         });
-        modelBuilder.Entity<PlexAccountEntity>().Property(x => x.Id).ValueGeneratedNever();
+        modelBuilder.Entity<PlexAccountEntity>(e =>
+        {
+            e.Property(x => x.Id).ValueGeneratedNever();
+            e.Property(x => x.UpdatedAt).IsConcurrencyToken(); // every change sets it
+        });
 
         // SQLite-specific NOCASE collation works via UseCollation; Postgres
         // doesn't have NOCASE. Provider-conditional helper applied to the
@@ -410,6 +435,8 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
             e.HasKey(g => g.Id);
             // Inbox query: unconsumed gifts for a player.
             e.HasIndex(g => new { g.RecipientPlayerId, g.Consumed });
+            // One send reaches a player once, even if it is asked for twice.
+            e.HasIndex(g => new { g.RecipientPlayerId, g.RequestId }).IsUnique();
         });
 
         modelBuilder.Entity<BugReportEntity>(e =>

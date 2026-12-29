@@ -1,262 +1,224 @@
-import { useEffect, useMemo, useState } from 'react';
-import { useSearchParams } from 'react-router';
-import { api, get } from '../lib/api';
-import type { Player, PlayerDetail } from '../lib/types';
-import { absoluteTime, currencyName, num, relativeTime } from '../lib/format';
-import { PageHeader } from '../components/PageHeader';
-import { Modal } from '../components/Modal';
-import { Confirm } from '../components/Confirm';
-import { useToast } from '../components/Toast';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router';
+import { useChanges } from '../lib/changes';
+import { absoluteTime, num, relativeTime, shortDate } from '../lib/format';
+import { isBanned, nameOf, plural, type PlayerRow, type PlayerSort, type PlayersTable, type PlayerView } from '../lib/ops';
+import { useActiveInView } from '../lib/useActiveInView';
+import { useLive } from '../lib/useLive';
 import { Empty } from '../components/Empty';
-import { PlayerAvatar } from '../components/PlayerAvatar';
-import { RefreshCw, Search } from '../components/Icons';
-import { GiftPanel } from './Gift';
-import { PasswordResetCard } from './Passwords';
+import { Search } from '../components/Icons';
+import { PageHeader } from '../components/PageHeader';
+import { Loading, LoadError } from '../components/Panel';
+import { usePlayerActions, type ActionKind, type Target } from '../components/PlayerActions';
+import { PlayerCell } from '../components/PlayerAvatar';
+import { Status } from '../components/Status';
 
-export function Players({ embedded }: { embedded?: boolean } = {}) {
-  const [params] = useSearchParams();
-  const [query, setQuery] = useState(params.get('query') ?? '');
-  const [rows, setRows] = useState<Player[] | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+const VIEWS: Array<{ key: PlayerView; label: string; empty: string }> = [
+  { key: 'online', label: 'Online', empty: 'Nobody is online' },
+  { key: 'everyone', label: 'Everyone', empty: 'No accounts yet' },
+  { key: 'new', label: 'New this week', empty: 'No new accounts this week' },
+  { key: 'reported', label: 'Reported', empty: 'Nobody has an open report' },
+  { key: 'banned', label: 'Banned', empty: 'Nobody is banned' },
+  { key: 'admins', label: 'Admins', empty: 'No admins' },
+];
+const LEVELS: Array<{ key: string; label: string; min?: number; max?: number }> = [
+  { key: '', label: 'any' },
+  { key: '1-4', label: '1 to 4', max: 4 },
+  { key: '5-19', label: '5 to 19', min: 5, max: 19 },
+  { key: '20-39', label: '20 to 39', min: 20, max: 39 },
+  { key: '40', label: '40 and up', min: 40 },
+];
+const JOINED = [['', 'any time'], ['1', 'last 24 hours'], ['7', 'last 7 days'], ['30', 'last 30 days'], ['365', 'last year']] as const;
+// Which way round is useful first: names from A, everything else from the top.
+const STARTS_UP: Partial<Record<PlayerSort, boolean>> = { name: true };
+const PAGE = 25;
 
-  // Debounced search — the watch admin sat on /api/admin/v1/players for
-  // every keypress, blowing through the SQLite write lock pool. 200ms
-  // is enough to feel responsive without thrashing the DB.
-  const search = useMemo(() => {
-    const handler = (q: string) => {
-      setLoading(true);
-      setErr(null);
-      get<Player[]>(`/players?take=200${q ? `&query=${encodeURIComponent(q)}` : ''}`)
-        .then(setRows)
-        .catch(e => setErr((e as Error).message))
-        .finally(() => setLoading(false));
-    };
-    let t: number | undefined;
-    return (q: string) => {
-      window.clearTimeout(t);
-      t = window.setTimeout(() => handler(q), 200);
-    };
-  }, []);
+export const asTarget = (p: PlayerRow): Target => ({
+  id: p.id, username: p.username, name: nameOf(p), isAdmin: p.isAdmin, online: p.online, bannedUntil: p.bannedUntil, roomName: p.roomName,
+});
 
-  useEffect(() => { search(query); }, [query, search]);
+export function Players() {
+  const act = usePlayerActions();
+  const [params, setParams] = useSearchParams();
+  const view = VIEWS.find(v => v.key === params.get('view')) ?? VIEWS[params.get('query') && !params.get('view') ? 1 : 0];
+  const query = params.get('query') ?? '';
+  const room = params.get('room') ?? '';
+  const level = LEVELS.find(l => l.key === (params.get('level') ?? '')) ?? LEVELS[0];
+  const joined = params.get('joined') ?? '';
+  const sort = (params.get('sort') as PlayerSort | null) ?? (view.key === 'online' || view.key === 'reported' ? 'reports' : view.key === 'new' ? 'joined' : 'seen');
+  const up = params.get('up') === null ? !!STARTS_UP[sort] : params.get('up') === '1';
+  const page = Math.max(1, Number(params.get('page')) || 1);
 
+  // Everything about the list lives in the address, so Back returns to it
+  // after opening a player.
+  const set = (patch: Record<string, string | null>, keepPage = false) => {
+    setParams(now => {
+      const next = new URLSearchParams(now);
+      if (!keepPage) next.delete('page');
+      for (const [k, v] of Object.entries(patch)) { if (v) next.set(k, v); else next.delete(k); }
+      return next;
+    }, { replace: true });
+  };
+
+  const [text, setText] = useState(query);
+  const typed = useRef(query);
+  // A view or filter chosen while the text waits must not be undone by it.
+  const find = useRef((_: string) => {});
+  find.current = words => { typed.current = words; set({ query: words || null, view: view.key }); };
+  // The address can change under the box too (Back, a link).
+  useEffect(() => { if (query !== typed.current) { typed.current = query; setText(query); } }, [query]);
   useEffect(() => {
-    const next = params.get('query') ?? '';
-    if (next !== query) setQuery(next);
-  }, [params, query]);
+    if (text.trim() === typed.current) return;
+    const t = window.setTimeout(() => find.current(text.trim()), 250);
+    return () => window.clearTimeout(t);
+  }, [text]);
 
-  const refreshBtn = (
-    <button onClick={() => search(query)} className="btn-secondary text-xs" disabled={loading}>
-      <RefreshCw className={loading ? 'animate-spin' : ''} />
-      Refresh
-    </button>
+  const path = new URLSearchParams({ view: view.key, sort, ascending: String(up), skip: String((page - 1) * PAGE), take: String(PAGE) });
+  if (query) path.set('query', query);
+  if (room) path.set('roomId', room);
+  if (level.min) path.set('minLevel', String(level.min));
+  if (level.max) path.set('maxLevel', String(level.max));
+  if (joined) path.set('joinedDays', joined);
+  const { data, error, stale, refresh } = useLive<PlayersTable>(`/players/table?${path}`, 15_000);
+  useChanges(refresh);
+
+  // Chosen players stay chosen across pages and filters until cleared.
+  const [chosen, setChosen] = useState<ReadonlyMap<number, PlayerRow>>(new Map());
+  // Kept fresh, so an action knows who has gone offline since.
+  useEffect(() => {
+    if (!data) return;
+    setChosen(now => now.size === 0 ? now : new Map([...now].map(([id, p]) => [id, data.rows.find(r => r.id === id) ?? p])));
+  }, [data]);
+  const toggle = (rows: PlayerRow[], on: boolean) => setChosen(now => {
+    const next = new Map(now);
+    rows.forEach(r => { if (on) next.set(r.id, r); else next.delete(r.id); });
+    return next;
+  });
+  const bulk = (kind: ActionKind) => act(kind, [...chosen.values()].map(asTarget), () => setChosen(new Map()));
+
+  const rows = data?.rows ?? [];
+  const allChosen = rows.length > 0 && rows.every(r => chosen.has(r.id));
+  const someChosen = rows.some(r => chosen.has(r.id));
+  const filtered = !!(query || room || level.key || joined);
+  const pages = data ? Math.max(1, Math.ceil(data.total / PAGE)) : 1;
+  // People leave while the list is open: don't get stuck past the end.
+  useEffect(() => { if (data && !stale && page > pages) set({ page: pages > 1 ? String(pages) : null }, true); }, [data, stale, page, pages]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const header = (key: PlayerSort, label: string, num = false) => (
+    <th className={num ? 'num' : ''} aria-sort={sort === key ? (up ? 'ascending' : 'descending') : undefined}>
+      <button type="button" onClick={() => set({ sort: key, up: sort === key ? (up ? '0' : '1') : null })} className={`hover:text-ink-50 ${sort === key ? 'text-ink-50' : ''}`}>
+        {label}<span aria-hidden="true" className="ml-1 inline-block w-2">{sort === key ? (up ? '↑' : '↓') : ''}</span>
+      </button>
+    </th>
   );
+  const strip = useActiveInView<HTMLDivElement>(view.key);
 
   return (
     <div>
-      {embedded ? (
-        <div className="flex justify-end mb-3">{refreshBtn}</div>
-      ) : (
-        <PageHeader
-          title="Players"
-          blurb="Search and moderate every account in the database."
-          actions={refreshBtn}
-        />
-      )}
-
+      <PageHeader
+        title="Players"
+        note={data && plural(data.counts.everyone, 'account')}
+        actions={<>
+          <button type="button" className="btn-secondary" onClick={() => act('password', [])}>Reset a password…</button>
+          <button type="button" className="btn-primary" onClick={() => act('give', [])}>Give an item to…</button>
+        </>}
+      />
       <div className="card overflow-hidden">
-        <div className="border-b border-ink-800 p-3 flex items-center gap-2">
-          <div className="relative flex-1 max-w-xs">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-400" />
-            <input
-              value={query}
-              onChange={e => setQuery(e.target.value)}
-              placeholder="Search username or display name…"
-              className="input pl-8"
-            />
-          </div>
-          <div className="text-xs text-ink-400 ml-auto">
-            {rows ? `${rows.length} match${rows.length === 1 ? '' : 'es'}` : ''}
-          </div>
+        <div ref={strip} role="group" aria-label="Which players" className="flex gap-1 overflow-x-auto border-b border-ink-800 px-2 pt-2 sm:px-3.5">
+          {VIEWS.map(v => (
+            <button
+              key={v.key}
+              type="button"
+              aria-current={v.key === view.key ? 'true' : undefined}
+              // A chosen order belongs to its view; the new one starts with its own.
+              onClick={() => set({ view: v.key, sort: null, up: null, room: v.key === 'online' ? room : null })}
+              className={`whitespace-nowrap px-3 pb-2.5 pt-2 focus-visible:-outline-offset-2 ${v.key === view.key ? 'font-bold shadow-[inset_0_-3px_rgb(var(--brand-300))]' : 'font-medium text-ink-400 hover:text-ink-50'}`}
+            >
+              {v.label} <span className="text-[13px] font-normal text-ink-400">{data ? num(data.counts[v.key]) : ''}</span>
+            </button>
+          ))}
         </div>
-
-        {err && <div className="px-4 py-3 text-sm text-danger border-b border-danger/30 bg-danger/5">{err}</div>}
-
-        <div className="table-scroll">
-        <table className="w-full text-sm min-w-[640px]">
-          <thead className="text-[11px] uppercase tracking-wider text-ink-400 bg-ink-900/50 border-b border-ink-800">
-            <tr>
-              <th className="text-left font-medium px-4 py-2.5">Account</th>
-              <th className="text-left font-medium px-4 py-2.5">Status</th>
-              <th className="text-right font-medium px-4 py-2.5">Level</th>
-              <th className="text-left font-medium px-4 py-2.5">Last seen</th>
-              <th className="text-left font-medium px-4 py-2.5">Joined</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-ink-800">
-            {rows?.map(p => (
-              <tr
-                key={p.id}
-                className="table-row-hover cursor-pointer"
-                onClick={() => setSelectedId(p.id)}
-              >
-                <td className="px-4 py-2.5">
-                  <div className="flex items-center gap-2.5">
-                    <PlayerAvatar name={p.profileImageName} displayName={p.displayName || p.username} size={32} />
-                    <div className="min-w-0">
-                      <div className="font-medium text-ink-50 truncate">{p.displayName || p.username}</div>
-                      <div className="text-xs text-ink-400 truncate">@{p.username} <span className="text-ink-600">·</span> #{p.id}</div>
-                    </div>
-                  </div>
-                </td>
-                <td className="px-4 py-2.5">
-                  <div className="flex flex-wrap gap-1">
-                    {p.online && <span className="badge-online">Online</span>}
-                    {p.bannedUntil && new Date(p.bannedUntil) > new Date() && <span className="badge-banned">Banned</span>}
-                    {p.isAdmin && <span className="badge-admin">Admin</span>}
-                    {p.isDeveloper && <span className="badge-neutral">Dev</span>}
-                    {p.isCommunityTeam && <span className="badge-neutral">Community</span>}
-                    {p.isJunior && <span className="badge-junior">Junior</span>}
-                    {p.isVerified && <span className="badge-neutral">Verified</span>}
-                    {!p.online && !p.bannedUntil && !p.isAdmin && !p.isDeveloper && !p.isCommunityTeam && !p.isJunior && !p.isVerified && (
-                      <span className="text-xs text-ink-500">—</span>
-                    )}
-                  </div>
-                </td>
-                <td className="px-4 py-2.5 text-right tabular-nums text-ink-200">{p.level}</td>
-                <td className="px-4 py-2.5 text-ink-300 text-xs" title={absoluteTime(p.lastSeenAt)}>{relativeTime(p.lastSeenAt)}</td>
-                <td className="px-4 py-2.5 text-ink-300 text-xs" title={absoluteTime(p.createdAt)}>{relativeTime(p.createdAt)}</td>
-                <td className="px-4 py-2.5 text-right">
-                  <button className="btn-ghost text-xs">Open →</button>
-                </td>
-              </tr>
+        <div className="flex flex-wrap items-center gap-2 px-3 py-3 sm:px-3.5">
+          <div className="relative w-full sm:w-[280px]">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-400" />
+            <input value={text} onChange={e => setText(e.target.value)} type="search" placeholder="Name or account number" aria-label="Find a player" className="input !pl-8" />
+          </div>
+          {(view.key === 'online' || room) && (
+            <Filter label="Room" value={room} onChange={v => set({ room: v })} options={[['', 'any'], ...(data?.liveRooms ?? []).map(r => [String(r.id), r.name] as const),
+              ...(room && data && !data.liveRooms.some(r => String(r.id) === room) ? [[room, 'now empty'] as const] : [])]} />
+          )}
+          <Filter label="Level" value={level.key} onChange={v => set({ level: v })} options={LEVELS.map(l => [l.key, l.label] as const)} />
+          <Filter label="Joined" value={joined} onChange={v => set({ joined: v })} options={JOINED} />
+          {filtered && <button type="button" className="btn-ghost" onClick={() => { typed.current = ''; setText(''); set({ query: null, room: null, level: null, joined: null }); }}>Clear filters</button>}
+        </div>
+        {error && <LoadError what="the players" error={error} onRetry={refresh} className="mx-3 mb-3" />}
+        {chosen.size > 0 && (
+          <div className="flex flex-wrap items-center gap-2 bg-[rgb(var(--bulk))] px-3.5 py-2 text-white" role="region" aria-label="Chosen players">
+            <b className="mr-2" role="status">{plural(chosen.size, 'player')} selected</b>
+            {([['kick', 'Kick…'], ['move', 'Move to a room…'], ['give', 'Give an item…'], ['ban', 'Ban…']] as const).map(([kind, label]) => (
+              <button key={kind} type="button" className="btn-secondary btn-sm" onClick={() => bulk(kind)}>{label}</button>
             ))}
-            {rows && rows.length === 0 && (
-              <tr><td colSpan={6}><Empty title="No matches" blurb="Try a different name or clear the filter." /></td></tr>
+            <button type="button" className="ml-auto font-semibold hover:underline focus-visible:outline-white" onClick={() => setChosen(new Map())}>Clear selection</button>
+          </div>
+        )}
+        {!data && !error && <Loading what="players" />}
+        {data && rows.length === 0 && (
+          <Empty
+            title={filtered ? 'No players match' : view.empty}
+            blurb={query && view.key !== 'everyone' ? 'Only this list was searched.' : undefined}
+            cta={query && view.key !== 'everyone' ? <button type="button" className="btn-secondary" onClick={() => set({ view: 'everyone', room: null, sort: null, up: null })}>Search everyone</button> : undefined}
+          />
+        )}
+        {rows.length > 0 && (
+          <div className={`table-scroll ${stale ? 'opacity-60' : ''}`}>
+            <table className="data min-w-[860px]">
+              <thead>
+                <tr>
+                  <th className="w-11">
+                    <input
+                      type="checkbox"
+                      aria-label="Select everyone on this page"
+                      checked={allChosen}
+                      ref={el => { if (el) el.indeterminate = someChosen && !allChosen; }}
+                      onChange={e => toggle(rows, e.target.checked)}
+                      className="block"
+                    />
+                  </th>
+                  {header('name', 'Player')}
+                  {header('seen', 'Now in')}
+                  {header('reports', 'Watch out for')}
+                  {header('level', 'Level', true)}
+                  {header('tokens', 'Tokens', true)}
+                  {header('joined', 'Joined')}
+                  <th><span className="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(p => (
+                  <tr key={p.id} className={chosen.has(p.id) ? 'bg-sel' : 'table-row-hover'}>
+                    <td><input type="checkbox" className="block" aria-label={`Select ${nameOf(p)}`} checked={chosen.has(p.id)} onChange={e => toggle([p], e.target.checked)} /></td>
+                    <td><PlayerCell id={p.id} username={p.username} name={nameOf(p)} image={p.profileImageName} /></td>
+                    <td><Whereabouts p={p} /></td>
+                    <td><Flags p={p} /></td>
+                    <td className="num">{p.level}</td>
+                    <td className="num">{num(p.tokens)}</td>
+                    <td className="whitespace-nowrap" title={absoluteTime(p.createdAt)}>{shortDate(p.createdAt)}</td>
+                    <td className="num"><Link to={`/players/${p.id}`} className="btn-secondary btn-sm">Open</Link></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {data && data.total > 0 && (
+          <div className="flex items-center justify-between gap-3 border-t border-ink-800 px-3.5 py-2.5">
+            <span className="text-[13px] text-ink-400">{num((page - 1) * PAGE + 1)} to {num(Math.min(page * PAGE, data.total))} of {num(data.total)}</span>
+            {pages > 1 && (
+              <span className="flex gap-1.5">
+                <button type="button" className="btn-secondary btn-sm" disabled={page <= 1} onClick={() => set({ page: page > 2 ? String(page - 1) : null }, true)}>Previous</button>
+                <button type="button" className="btn-secondary btn-sm" disabled={page >= pages} onClick={() => set({ page: String(page + 1) }, true)}>Next</button>
+              </span>
             )}
-            {!rows && !err && (
-              <tr><td colSpan={6} className="py-10 text-center text-xs text-ink-400">Loading players…</td></tr>
-            )}
-          </tbody>
-        </table>
-        </div>
-      </div>
-
-      {selectedId !== null && (
-        <PlayerDetail
-          id={selectedId}
-          onClose={() => setSelectedId(null)}
-          onChanged={() => { setSelectedId(null); search(query); }}
-        />
-      )}
-    </div>
-  );
-}
-
-// ── Detail / edit modal ───────────────────────────────────────────────
-
-function PlayerDetail({ id, onClose, onChanged }: { id: number; onClose: () => void; onChanged: () => void }) {
-  const [data, setData] = useState<PlayerDetail | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [tab, setTab] = useState<'overview' | 'mod' | 'grants' | 'gift' | 'profile'>('overview');
-
-  const reload = () => {
-    setErr(null);
-    get<PlayerDetail>(`/players/${id}`)
-      .then(setData)
-      .catch(e => setErr((e as Error).message));
-  };
-  useEffect(reload, [id]);
-
-  return (
-    <Modal title={`Player #${id}`} open onClose={onClose} size="xl">
-      {err && <div className="rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-xs text-danger mb-3">{err}</div>}
-      {!data && !err && <div className="py-10 text-center text-xs text-ink-400">Loading…</div>}
-      {data && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="flex items-start gap-3 min-w-0">
-              <PlayerAvatar name={data.profileImageName} displayName={data.displayName || data.username} size={56} />
-              <div className="min-w-0">
-                <div className="text-lg font-semibold text-ink-50 truncate">{data.displayName || data.username}</div>
-                <div className="text-xs text-ink-400 truncate">@{data.username} · #{data.id} · {data.email ?? 'no email'}</div>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  {data.online && <span className="badge-online">Online</span>}
-                  {data.bannedUntil && new Date(data.bannedUntil) > new Date() && (
-                    <span className="badge-banned" title={absoluteTime(data.bannedUntil)}>Banned · expires {relativeTime(data.bannedUntil)}</span>
-                  )}
-                  {data.isAdmin && <span className="badge-admin">Admin</span>}
-                  {data.isDeveloper && <span className="badge-neutral">Developer</span>}
-                  {data.isCommunityTeam && <span className="badge-neutral">Community Team</span>}
-                  {data.isVerified && <span className="badge-neutral">Verified</span>}
-                  {data.isJunior && <span className="badge-junior">Junior</span>}
-                </div>
-              </div>
-            </div>
-            <div className="grid grid-cols-3 gap-2 text-xs">
-              <Stat label="Level" value={num(data.level)} />
-              <Stat label="XP" value={num(data.xp)} />
-              <Stat label="Last IP" value={data.lastIp ?? '—'} mono />
-            </div>
-          </div>
-
-          <div className="flex border-b border-ink-800 text-sm">
-            {(['overview', 'mod', 'grants', 'gift', 'profile'] as const).map(t => (
-              <button
-                key={t}
-                onClick={() => setTab(t)}
-                className={`px-3 py-2 -mb-px border-b-2 capitalize ${tab === t ? 'border-brand-500 text-ink-50' : 'border-transparent text-ink-300 hover:text-ink-100'}`}
-              >
-                {t === 'mod' ? 'Moderation' : t}
-              </button>
-            ))}
-          </div>
-
-          {tab === 'overview' && <OverviewTab data={data} />}
-          {tab === 'mod'      && <ModerationTab data={data} onChanged={onChanged} />}
-          {tab === 'grants'   && <GrantsTab    data={data} onChanged={reload} />}
-          {tab === 'gift'     && <GiftPanel    playerId={data.id} />}
-          {tab === 'profile'  && <ProfileTab   data={data} onChanged={reload} onDeleted={onChanged} />}
-        </div>
-      )}
-    </Modal>
-  );
-}
-
-function Stat({ label, value, mono }: { label: string; value: React.ReactNode; mono?: boolean }) {
-  return (
-    <div className="card !p-2 text-center">
-      <div className="text-[10px] uppercase tracking-widest text-ink-400">{label}</div>
-      <div className={`text-sm font-medium text-ink-50 ${mono ? 'font-mono text-xs' : ''}`}>{value}</div>
-    </div>
-  );
-}
-
-function OverviewTab({ data }: { data: PlayerDetail }) {
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
-      <Field label="Display name" value={data.displayName} />
-      <Field label="Username"     value={`@${data.username}`} />
-      <Field label="Email"        value={data.email ?? '—'} />
-      <Field label="Joined"       value={absoluteTime(data.createdAt)} />
-      <Field label="Last seen"    value={absoluteTime(data.lastSeenAt)} />
-      <Field label="Last IP"      value={data.lastIp ?? '—'} mono />
-      <Field label="Bio" full value={data.bio || <span className="text-ink-500">no bio</span>} />
-      <div className="card !p-3 md:col-span-2">
-        <div className="text-[11px] uppercase tracking-widest text-ink-400 mb-2">Wallet</div>
-        {data.balances.length === 0 ? (
-          <div className="text-xs text-ink-500">No currency balances on file.</div>
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {data.balances.map(b => (
-              <div key={b.currencyType} className="rounded border border-ink-800 px-3 py-2">
-                <div className="text-[10px] uppercase tracking-widest text-ink-400">{currencyName(b.currencyType)}</div>
-                <div className="text-sm font-medium text-ink-50 tabular-nums">{num(b.balance)}</div>
-              </div>
-            ))}
           </div>
         )}
       </div>
@@ -264,449 +226,32 @@ function OverviewTab({ data }: { data: PlayerDetail }) {
   );
 }
 
-function Field({ label, value, full, mono }: { label: string; value: React.ReactNode; full?: boolean; mono?: boolean }) {
+// "Level: any". A real select under a button-like label.
+function Filter({ label, value, options, onChange }: { label: string; value: string; options: ReadonlyArray<readonly [string, string]>; onChange: (v: string) => void }) {
   return (
-    <div className={`card !p-3 ${full ? 'md:col-span-2' : ''}`}>
-      <div className="text-[10px] uppercase tracking-widest text-ink-400">{label}</div>
-      <div className={`mt-0.5 text-sm text-ink-100 ${mono ? 'font-mono text-xs' : ''}`}>{value}</div>
-    </div>
+    <select aria-label={label} value={value} onChange={e => onChange(e.target.value)} className={`input !w-auto max-w-[220px] font-semibold ${value ? '!bg-tint text-tint-text' : ''}`}>
+      {options.map(([v, text]) => <option key={v} value={v}>{label}: {text}</option>)}
+    </select>
   );
 }
 
-// ── Moderation actions: ban, unban, kick, promote, demote ────────────
-
-function ModerationTab({ data, onChanged }: { data: PlayerDetail; onChanged: () => void }) {
-  const toast = useToast();
-  const [banDays, setBanDays] = useState(7);
-  const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
-  const [confirmKey, setConfirmKey] = useState<null | 'ban' | 'unban' | 'kick' | 'promote' | 'demote'>(null);
-
-  const run = async (label: string, fn: () => Promise<unknown>) => {
-    setBusy(label);
-    try {
-      await fn();
-      toast.push(`${label} succeeded`, 'success');
-      onChanged();
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const banned = data.bannedUntil && new Date(data.bannedUntil) > new Date();
-
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <div className="card !p-4">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Ban / unban</h3>
-        <p className="text-xs text-ink-400 mb-3">
-          {banned ? `Currently banned until ${absoluteTime(data.bannedUntil)}.` : 'Temporary ban with optional reason.'}
-        </p>
-        <div className="flex items-center gap-2 mb-2">
-          <input type="number" min={1} max={3650} value={banDays} onChange={e => setBanDays(parseInt(e.target.value || '1'))} className="input w-24" />
-          <span className="text-xs text-ink-400">days</span>
-        </div>
-        <input value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason (optional, logged)" className="input mb-2 text-xs" />
-        <div className="flex gap-2">
-          <button onClick={() => setConfirmKey('ban')} className="btn-danger text-xs" disabled={!!busy || data.isAdmin}>
-            {busy === 'Ban' ? 'Banning…' : 'Ban player'}
-          </button>
-          {banned && (
-            <button onClick={() => setConfirmKey('unban')} className="btn-secondary text-xs" disabled={!!busy}>
-              Unban
-            </button>
-          )}
-        </div>
-        {data.isAdmin && <p className="text-[11px] text-warn mt-2">Demote this admin first.</p>}
-      </div>
-
-      <div className="card !p-4">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Kick</h3>
-        <p className="text-xs text-ink-400 mb-3">Sends a ModerationKick push so the watch boots out of its current session. The player can reconnect immediately.</p>
-        <input value={reason} onChange={e => setReason(e.target.value)} placeholder="Reason (optional)" className="input mb-2 text-xs" />
-        <button onClick={() => setConfirmKey('kick')} className="btn-secondary text-xs" disabled={!!busy}>Kick player</button>
-      </div>
-
-      <div className="card !p-4 md:col-span-2">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Admin role</h3>
-        <p className="text-xs text-ink-400 mb-3">
-          Admins bypass the ban check and can use this console. Don't demote yourself — there's a server-side guard but it's safer to have another admin do it.
-        </p>
-        <div className="flex gap-2">
-          {!data.isAdmin && (
-            <button onClick={() => setConfirmKey('promote')} className="btn-primary text-xs" disabled={!!busy}>Promote to admin</button>
-          )}
-          {data.isAdmin && (
-            <button onClick={() => setConfirmKey('demote')} className="btn-danger text-xs" disabled={!!busy}>Revoke admin</button>
-          )}
-        </div>
-      </div>
-
-      <Confirm
-        open={confirmKey === 'ban'}
-        onClose={() => setConfirmKey(null)}
-        title="Ban player"
-        body={`Ban @${data.username} for ${banDays} day${banDays === 1 ? '' : 's'}?`}
-        confirmLabel="Ban"
-        destructive
-        onConfirm={() => run('Ban', () => api(`/players/${data.id}/ban`, { method: 'POST', body: { DurationDays: banDays, Reason: reason } }))}
-      />
-      <Confirm
-        open={confirmKey === 'unban'}
-        onClose={() => setConfirmKey(null)}
-        title="Unban player"
-        body={`Lift the ban on @${data.username}?`}
-        confirmLabel="Unban"
-        onConfirm={() => run('Unban', () => api(`/players/${data.id}/unban`, { method: 'POST', body: { Reason: reason } }))}
-      />
-      <Confirm
-        open={confirmKey === 'kick'}
-        onClose={() => setConfirmKey(null)}
-        title="Kick player"
-        body={`Boot @${data.username} from their current session?`}
-        confirmLabel="Kick"
-        onConfirm={() => run('Kick', () => api(`/players/${data.id}/kick`, { method: 'POST', body: { Reason: reason } }))}
-      />
-      <Confirm
-        open={confirmKey === 'promote'}
-        onClose={() => setConfirmKey(null)}
-        title="Promote to admin"
-        body={`Grant admin privileges to @${data.username}? They'll be able to use this console.`}
-        confirmLabel="Promote"
-        onConfirm={() => run('Promote', () => api(`/players/${data.id}/promote`, { method: 'POST' }))}
-      />
-      <Confirm
-        open={confirmKey === 'demote'}
-        onClose={() => setConfirmKey(null)}
-        title="Revoke admin"
-        body={`Strip admin privileges from @${data.username}?`}
-        confirmLabel="Demote"
-        destructive
-        onConfirm={() => run('Demote', () => api(`/players/${data.id}/demote`, { method: 'POST' }))}
-      />
-    </div>
-  );
+function Whereabouts({ p }: { p: PlayerRow }) {
+  if (p.online) {
+    return <Status kind="ok">{p.roomId && p.roomName ? <Link to={`/rooms/${p.roomId}`} className="text-sm font-medium text-ink-50 hover:underline">{p.roomName}</Link> : <span className="text-sm font-medium text-ink-50">Online</span>}</Status>;
+  }
+  return <span className="whitespace-nowrap text-ink-400" title={absoluteTime(p.lastSeenAt)}>{p.lastSeenAt ? `Seen ${relativeTime(p.lastSeenAt)}` : 'Never signed in'}</span>;
 }
 
-// ── Grants: currency, XP, item, displayName, flags ───────────────────
-
-function GrantsTab({ data, onChanged }: { data: PlayerDetail; onChanged: () => void }) {
-  const toast = useToast();
-  const run = async (label: string, fn: () => Promise<unknown>) => {
-    try {
-      await fn();
-      toast.push(`${label} applied`, 'success');
-      onChanged();
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    }
-  };
-
-  const [currType, setCurrType] = useState(2);
-  const [currAmount, setCurrAmount] = useState(1000);
-  const [xp, setXp] = useState(1000);
-  const [targetLevel, setTargetLevel] = useState(data.level);
-  const [itemId, setItemId] = useState('');
-  const [itemQty, setItemQty] = useState(1);
-
+function Flags({ p }: { p: PlayerRow }) {
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <div className="card !p-4">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Adjust currency</h3>
-        <p className="text-xs text-ink-400 mb-3">Positive grants, negative deducts (clamped to zero).</p>
-        <div className="flex gap-2 mb-2">
-          <select value={currType} onChange={e => setCurrType(parseInt(e.target.value))} className="input w-32">
-            <option value={1}>Tokens</option>
-            <option value={2}>Coins</option>
-          </select>
-          <input type="number" value={currAmount} onChange={e => setCurrAmount(parseInt(e.target.value || '0'))} className="input flex-1" />
-        </div>
-        <button
-          onClick={() => run('Currency', () => api(`/players/${data.id}/currency`, { method: 'POST', body: { CurrencyType: currType, Amount: currAmount, Reason: 'admin_grant' } }))}
-          className="btn-primary text-xs"
-        >Apply</button>
-      </div>
-
-      <div className="card !p-4">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Grant XP</h3>
-        <p className="text-xs text-ink-400 mb-3">May trigger level-up rewards.</p>
-        <div className="flex gap-2 mb-2">
-          <input type="number" value={xp} onChange={e => setXp(parseInt(e.target.value || '0'))} className="input" />
-        </div>
-        <button
-          onClick={() => run('XP', () => api(`/players/${data.id}/xp`, { method: 'POST', body: { Amount: xp, Reason: 'admin_grant' } }))}
-          className="btn-primary text-xs"
-        >Grant XP</button>
-      </div>
-
-      <div className="card !p-4">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Set level</h3>
-        <p className="text-xs text-ink-400 mb-3">Moves XP to the floor for that level.</p>
-        <div className="flex gap-2 mb-2">
-          <input
-            type="number"
-            min={1}
-            max={100}
-            value={targetLevel}
-            onChange={e => setTargetLevel(parseInt(e.target.value || '1'))}
-            className="input"
-          />
-        </div>
-        <button
-          onClick={() => run('Level', () => api(`/players/${data.id}/level`, { method: 'POST', body: { Level: targetLevel } }))}
-          disabled={!Number.isFinite(targetLevel) || targetLevel < 1 || targetLevel === data.level}
-          className="btn-primary text-xs"
-        >Set level</button>
-      </div>
-
-      <div className="card !p-4 md:col-span-2">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Unlock cheer badges</h3>
-        <p className="text-xs text-ink-400 mb-3">
-          Drops one cheer of each category (General, Helpful, Great Host, Sportsman, Creative, Credit) into the player's received-cheer list so they can pin any badge from the watch's Selected Cheer picker. Idempotent — re-running only fills in categories they don't already have. No XP is awarded.
-        </p>
-        <button
-          onClick={() => run('Cheers', () => api(`/players/${data.id}/cheers/unlock`, { method: 'POST' }))}
-          className="btn-primary text-xs"
-        >Unlock all categories</button>
-      </div>
-
-      <div className="card !p-4 md:col-span-2">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Unlock all items</h3>
-        <p className="text-xs text-ink-400 mb-3">
-          Grants the player the entire catalog: every avatar cosmetic, every permanent hair dye, and every store equipment/consumable. Idempotent — only adds what's missing. The watch's wardrobe only displays up to ~120 owned cosmetics at once (hard client cap), but all are granted and store items show as owned.
-        </p>
-        <button
-          onClick={() => run('Unlock all', () => api(`/players/${data.id}/inventory/unlock-all`, { method: 'POST' }))}
-          className="btn-primary text-xs"
-        >Unlock everything</button>
-      </div>
-
-      <div className="card !p-4 md:col-span-2">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Grant inventory item</h3>
-        <p className="text-xs text-ink-400 mb-3">Appends an item GUID to the player's inventory JSON. Use the Store catalog to find slugs / GUIDs.</p>
-        <div className="grid grid-cols-1 sm:grid-cols-[1fr,120px,auto] gap-2">
-          <input value={itemId} onChange={e => setItemId(e.target.value)} placeholder="item GUID" className="input font-mono text-xs" />
-          <input type="number" min={1} max={1000} value={itemQty} onChange={e => setItemQty(parseInt(e.target.value || '1'))} className="input" />
-          <button
-            onClick={() => run('Item', () => api(`/players/${data.id}/inventory/grant`, { method: 'POST', body: { ItemId: itemId.trim(), Quantity: itemQty } }))}
-            disabled={!itemId.trim()}
-            className="btn-primary text-xs"
-          >Grant</button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ── Profile: display name + role flags ───────────────────────────────
-
-function ProfileTab({ data, onChanged, onDeleted }: { data: PlayerDetail; onChanged: () => void; onDeleted: () => void }) {
-  const toast = useToast();
-  const [displayName, setDisplayName] = useState(data.displayName);
-  const [username, setUsername] = useState(data.username);
-  const [deleteOpen, setDeleteOpen] = useState(false);
-  const [flags, setFlags] = useState({
-    isVerified: data.isVerified,
-    isDeveloper: data.isDeveloper,
-    isCommunityTeam: data.isCommunityTeam,
-    isJunior: data.isJunior,
-    canUsePlex: data.canUsePlex,
-  });
-
-  const save = async (label: string, fn: () => Promise<unknown>) => {
-    try {
-      await fn();
-      toast.push(`${label} saved`, 'success');
-      onChanged();
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    }
-  };
-
-  return (
-    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-      <div className="card !p-4">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Username</h3>
-        <p className="text-xs text-ink-400 mb-3">The unique @handle. 2–24 chars: letters, numbers, _ or -. Changing it doesn't touch the display name.</p>
-        <div className="flex gap-2">
-          <input value={username} onChange={e => setUsername(e.target.value)} className="input flex-1 font-mono text-xs" />
-          <button
-            onClick={() => save('Username', () => api(`/players/${data.id}/username`, { method: 'POST', body: { Username: username.trim() } }))}
-            disabled={!username.trim() || username.trim() === data.username}
-            className="btn-primary text-xs"
-          >Save</button>
-        </div>
-      </div>
-
-      <div className="card !p-4">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Display name</h3>
-        <p className="text-xs text-ink-400 mb-3">Force-override the player's display name.</p>
-        <div className="flex gap-2">
-          <input value={displayName} onChange={e => setDisplayName(e.target.value)} className="input flex-1" />
-          <button
-            onClick={() => save('Display name', () => api(`/players/${data.id}/displayName`, { method: 'POST', body: { DisplayName: displayName } }))}
-            disabled={!displayName.trim() || displayName === data.displayName}
-            className="btn-primary text-xs"
-          >Save</button>
-        </div>
-      </div>
-
-      <div className="card !p-4">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Profile flags</h3>
-        <p className="text-xs text-ink-400 mb-3">
-          Verified = blue check on profile. Developer or Community Team unlocks the watch's overhead-badge slider — once unlocked, the player picks "Developer" or "Community Team" from their in-watch settings and the label renders above their head for everyone in the room. Plex on video players lets them browse the server's Plex library in the watch, play it in rooms they own and suggest titles in others; admins always can.
-        </p>
-        <div className="flex flex-col gap-2 mb-3">
-          {([
-            ['isVerified', 'Verified'],
-            ['isDeveloper', 'Developer'],
-            ['isCommunityTeam', 'Community Team'],
-            ['isJunior', 'Junior'],
-            ['canUsePlex', 'Plex on video players'],
-          ] as const).map(([k, label]) => (
-            <label key={k} className="flex items-center gap-2 text-sm text-ink-200">
-              <input
-                type="checkbox"
-                checked={flags[k]}
-                onChange={e => setFlags(f => ({ ...f, [k]: e.target.checked }))}
-                className="size-4 accent-brand-500"
-              />
-              {label}
-            </label>
-          ))}
-        </div>
-        <button
-          onClick={() => save('Flags', () => api(`/players/${data.id}/flags`, { method: 'POST', body: { IsVerified: flags.isVerified, IsDeveloper: flags.isDeveloper, IsCommunityTeam: flags.isCommunityTeam, IsJunior: flags.isJunior, CanUsePlex: flags.canUsePlex } }))}
-          className="btn-primary text-xs"
-        >Save flags</button>
-      </div>
-
-      <div className="card !p-4 md:col-span-2">
-        <h3 className="text-sm font-semibold text-ink-50 mb-1">Reset avatar</h3>
-        <p className="text-xs text-ink-400 mb-3">
-          Wipes the player's equipped outfit and inventory back to the 2020 starter set.
-          Use this when the watch crashes loading the avatar — usually means an item
-          GUID in their inventory has no matching <code className="text-[11px]">outfits_assets_*.bundle</code> on disk
-          (the build can't load it and Unity's Addressables tears down the local player).
-        </p>
-        <button
-          onClick={() => {
-            if (!confirm(`Reset @${data.username}'s avatar to the starter outfit and inventory? Existing wardrobe items will be removed.`)) return;
-            save('Avatar reset', () => api(`/players/${data.id}/avatar/reset`, { method: 'POST' }));
-          }}
-          className="btn-danger text-xs"
-        >Reset to starter</button>
-      </div>
-
-      <PasswordResetCard playerId={data.id} username={data.username} />
-
-      <div className="card !p-4 md:col-span-2 border-danger/40 bg-danger/5">
-        <h3 className="text-sm font-semibold text-danger mb-1">Remove account</h3>
-        <p className="text-xs text-ink-300 mb-3">
-          Deletes the account and personal rows. Rooms, inventions, clubs, and other durable authored content are reassigned to the system account.
-        </p>
-        <button
-          onClick={() => setDeleteOpen(true)}
-          className="btn-danger text-xs"
-          disabled={data.isAdmin || data.id === 1}
-        >Remove account</button>
-        {data.isAdmin && <p className="text-[11px] text-warn mt-2">Demote this admin before removing the account.</p>}
-        {data.id === 1 && <p className="text-[11px] text-warn mt-2">The system account cannot be removed.</p>}
-      </div>
-
-      <DeleteAccountModal
-        open={deleteOpen}
-        data={data}
-        onClose={() => setDeleteOpen(false)}
-        onDeleted={onDeleted}
-      />
-    </div>
-  );
-}
-
-function DeleteAccountModal({ open, data, onClose, onDeleted }: {
-  open: boolean;
-  data: PlayerDetail;
-  onClose: () => void;
-  onDeleted: () => void;
-}) {
-  const toast = useToast();
-  const [confirmUsername, setConfirmUsername] = useState('');
-  const [confirmPhrase, setConfirmPhrase] = useState('');
-  const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const expectedPhrase = `DELETE ${data.id}`;
-  const valid = confirmUsername.trim() === data.username && confirmPhrase.trim() === expectedPhrase;
-
-  const remove = async () => {
-    if (!valid) return;
-    setBusy(true);
-    try {
-      await api(`/players/${data.id}`, {
-        method: 'DELETE',
-        body: {
-          ConfirmUsername: confirmUsername.trim(),
-          ConfirmPhrase: confirmPhrase.trim(),
-          Reason: reason.trim() || null,
-        },
-      });
-      toast.push(`@${data.username} removed`, 'success');
-      onClose();
-      onDeleted();
-    } catch (e) {
-      toast.push((e as Error).message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Modal
-      title="Remove account"
-      open={open}
-      onClose={onClose}
-      size="sm"
-      footer={<>
-        <button onClick={onClose} className="btn-ghost text-xs" disabled={busy}>Cancel</button>
-        <button onClick={remove} className="btn-danger text-xs" disabled={busy || !valid}>
-          {busy ? 'Removing…' : 'Remove account'}
-        </button>
-      </>}
-    >
-      <div className="space-y-3 text-sm">
-        <p className="text-ink-200">
-          This removes <span className="font-mono">@{data.username}</span> and cannot be undone from the admin UI.
-        </p>
-        <label className="block">
-          <span className="block text-[11px] uppercase tracking-widest text-ink-400 mb-1">Type username</span>
-          <input
-            value={confirmUsername}
-            onChange={e => setConfirmUsername(e.target.value)}
-            placeholder={data.username}
-            className="input font-mono text-xs"
-          />
-        </label>
-        <label className="block">
-          <span className="block text-[11px] uppercase tracking-widest text-ink-400 mb-1">Type confirmation phrase</span>
-          <input
-            value={confirmPhrase}
-            onChange={e => setConfirmPhrase(e.target.value)}
-            placeholder={expectedPhrase}
-            className="input font-mono text-xs"
-          />
-        </label>
-        <label className="block">
-          <span className="block text-[11px] uppercase tracking-widest text-ink-400 mb-1">Reason</span>
-          <input
-            value={reason}
-            onChange={e => setReason(e.target.value)}
-            placeholder="Optional audit note"
-            className="input text-xs"
-          />
-        </label>
-      </div>
-    </Modal>
+    <span className="flex flex-wrap gap-1.5">
+      {isBanned(p.bannedUntil) && <span className="badge-banned" title={`Until ${absoluteTime(p.bannedUntil)}`}>Banned</span>}
+      {p.reports > 0 && <Link to={`/reports?about=player-${p.id}`} className={p.reports > 1 ? 'badge-banned hover:underline' : 'badge-junior hover:underline'}>{plural(p.reports, 'report')}</Link>}
+      {Date.now() - new Date(p.createdAt).getTime() < 7 * 86_400_000 && <span className="badge-admin">New</span>}
+      {p.isJunior && <span className="badge-junior">Junior</span>}
+      {p.isAdmin && <span className="badge-neutral">Admin</span>}
+      {p.isDeveloper && <span className="badge-neutral">Developer</span>}
+      {p.isCommunityTeam && <span className="badge-neutral">Community team</span>}
+    </span>
   );
 }

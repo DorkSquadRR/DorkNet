@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using DorkNet.Models.Notification;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
+using DorkNet.Server.Services.Operations;
 
 namespace DorkNet.Server.Services;
 
@@ -17,7 +18,7 @@ namespace DorkNet.Server.Services;
 /// 400, Level 5 at 1600, Level 10 at 8100. Loose match for the
 /// 2020 client's expected curve.
 /// </summary>
-public class LevelService(DorkNetDbContext db, NotificationService notifications)
+public class LevelService(DorkNetDbContext db, NotificationService notifications, OperationsRecorder operations)
 {
     public const int FirstLoginXp = 50;
     public const int InventionSavedXp = 25;
@@ -87,9 +88,11 @@ public class LevelService(DorkNetDbContext db, NotificationService notifications
 
     /// <summary>Grant or deduct currency. <paramref name="amount"/>
     /// can be negative for deductions (e.g. spending in storefronts).
-    /// Pushes <c>StorefrontBalanceUpdated</c> when the balance moves.</summary>
+    /// Pushes <c>StorefrontBalanceUpdated</c> when the balance moves. A
+    /// deduction lands in the player's purchase history unless
+    /// <paramref name="isPurchase"/> is false (an admin taking tokens away).</summary>
     public async Task<long> GrantCurrencyAsync(
-        long playerId, int currencyType, long amount, string reason)
+        long playerId, int currencyType, long amount, string reason, bool isPurchase = true)
     {
         if (amount == 0) return await GetBalanceAsync(playerId, currencyType);
         var row = await db.CurrencyBalances.FirstOrDefaultAsync(
@@ -107,6 +110,7 @@ public class LevelService(DorkNetDbContext db, NotificationService notifications
         row.Balance = Math.Max(0, row.Balance + amount);
         row.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
+        if (amount < 0 && isPurchase) operations.Purchased(playerId, currencyType, -amount, reason);
 
         // StorefrontBalanceUpdate "61" is BalanceResponseDTO {Balance,
         // CurrencyType, Platform}; the client sets that (CurrencyType,

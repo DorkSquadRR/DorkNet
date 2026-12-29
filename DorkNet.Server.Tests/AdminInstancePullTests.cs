@@ -45,7 +45,9 @@ public sealed class AdminInstancePullTests : IClassFixture<DorkNetServerFactory>
             var adminRow = await db.Players.FirstAsync(p => p.Id == admin.PlayerId);
             adminRow.IsAdmin = true;
 
-            roomId = (await db.Rooms.FirstAsync(r => r.State == 0)).Id;
+            var room = await db.Rooms.FirstAsync(r => r.State == 0);
+            roomId = room.Id;
+            room.ImageName = "club.jpg";
             await db.SaveChangesAsync();
 
             // Put the streamer in a live instance carrying the huge id.
@@ -64,6 +66,12 @@ public sealed class AdminInstancePullTests : IClassFixture<DorkNetServerFactory>
 
         using var adminClient = ApiClient(admin);
         adminClient.BaseAddress = new Uri($"http://admin.{_factory.ApexDomain}");
+
+        var stats = await GetJsonAsync(adminClient, "/api/admin/v1/stats");
+        var currentRoom = stats.GetProperty("Players").GetProperty("Online").EnumerateArray()
+            .Single(p => p.GetProperty("Id").GetInt64() == streamer.PlayerId).GetProperty("CurrentRoom");
+        Assert.Equal("club.jpg", currentRoom.GetProperty("ImageName").GetString());
+        Assert.Equal(BigInstanceId.ToString(), currentRoom.GetProperty("RoomInstanceId").GetString());
 
         // The list must emit roomInstanceId as a STRING equal to the exact
         // digits — never a number (which would already be rounded here).

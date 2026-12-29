@@ -11,6 +11,7 @@ using Microsoft.IdentityModel.Tokens;
 using DorkNet.Server.Compat;
 using DorkNet.Server.Data;
 using DorkNet.Server.Services;
+using DorkNet.Server.Services.Operations;
 using DorkNet.Server.Services.Plex;
 using DorkNet.Server.Versions.Late2020;
 using Serilog;
@@ -282,7 +283,13 @@ public static class ServiceCollectionExtensions
         // S3-compatible object storage (Garage in production, MinIO/disk in dev)
         // — holds profile images + room-blob bytes. Stateless wrapper around
         // the AWS SDK; safe as a singleton.
-        services.AddSingleton<IObjectStorage, ObjectStorageService>();
+        services.AddSingleton<ObjectStorageService>();
+        services.AddSingleton<IObjectStorage, MeteredObjectStorage>();
+        // What the admin dashboard charts and health checks are made of.
+        services.AddSingleton<OperationsRecorder>();
+        services.AddSingleton<ServerHealthService>();
+        services.AddSingleton<OperationsWorker>();
+        services.AddHostedService(sp => sp.GetRequiredService<OperationsWorker>());
         services.AddSingleton<ImageSignatureService>();
     }
 

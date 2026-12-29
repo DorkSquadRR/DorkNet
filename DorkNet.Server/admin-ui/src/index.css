@@ -2,49 +2,190 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Theme palette as RGB channels, consumed by tailwind.config.js. Light is
+   the default; index.html sets data-theme before first paint from the
+   saved choice or the OS preference (see src/lib/theme.ts). The ink scale
+   is ordered by contrast: 950 = panel background, 50 = strongest text.
+   Panels sit on `page` and need no border to stand out from it. */
 @layer base {
-  html, body, #root { height: 100%; }
+  :root {
+    color-scheme: light;
+    --page: 236 238 243;
+    --ink-950: 255 255 255;
+    --ink-900: 249 249 252;
+    --ink-850: 243 244 248;
+    --ink-800: 226 228 236;
+    --ink-700: 197 200 214;
+    --ink-600: 138 141 160;
+    --ink-500: 93 96 114;
+    --ink-400: 93 96 114;
+    --ink-300: 73 76 95;
+    --ink-200: 54 56 74;
+    --ink-100: 38 39 53;
+    --ink-50: 26 27 37;
+    --sel: 245 242 253;
+    --tint: 236 232 251;
+    --tint-text: 63 42 163;
+    --brand-50: 46 30 122;
+    --brand-100: 54 35 142;
+    --brand-200: 63 42 163;
+    --brand-300: 90 63 208;
+    --brand-400: 76 51 184;
+    --brand-500: 90 63 208;
+    --brand-600: 76 51 184;
+    --brand-700: 184 172 238;
+    --brand-800: 216 208 247;
+    --brand-900: 236 232 251;
+    --on-brand: 255 255 255;
+    --success: 11 122 53;
+    --warn: 138 82 0;
+    --warn-tint: 253 240 216;
+    --danger: 179 38 30;
+    --danger-tint: 252 233 231;
+    --on-danger: 255 255 255;
+    --side: 33 28 58;
+    --side-on: 53 45 92;
+    --bulk: 58 42 134;
+    --chart: 106 76 226;
+    --chart-before: 163 166 181;
+    --chart-track: 221 214 247;
+  }
+  [data-theme='dark'] {
+    color-scheme: dark;
+    --page: 19 18 27;
+    --ink-950: 30 27 43;
+    --ink-900: 35 32 50;
+    --ink-850: 41 37 58;
+    --ink-800: 53 49 71;
+    --ink-700: 84 79 108;
+    --ink-600: 124 119 150;
+    --ink-500: 170 167 189;
+    --ink-400: 170 167 189;
+    --ink-300: 193 190 210;
+    --ink-200: 214 211 228;
+    --ink-100: 231 229 241;
+    --ink-50: 243 242 249;
+    --sel: 45 38 74;
+    --tint: 62 51 112;
+    --tint-text: 222 214 255;
+    --brand-50: 240 236 255;
+    --brand-100: 226 219 255;
+    --brand-200: 207 196 255;
+    --brand-300: 184 170 255;
+    --brand-400: 125 101 230;
+    --brand-500: 112 87 219;
+    --brand-600: 98 74 201;
+    --brand-700: 90 74 160;
+    --brand-800: 72 60 128;
+    --brand-900: 55 46 98;
+    --on-brand: 255 255 255;
+    --success: 98 212 144;
+    --warn: 245 190 105;
+    --warn-tint: 62 47 24;
+    --danger: 255 146 137;
+    --danger-tint: 72 33 36;
+    --on-danger: 45 10 8;
+    --side: 24 20 41;
+    --side-on: 55 46 98;
+    --bulk: 62 51 112;
+    --chart: 157 134 247;
+    --chart-before: 118 114 140;
+    --chart-track: 62 54 98;
+  }
+
+  html { @apply bg-page; }
   body {
-    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    @apply bg-page font-sans text-ink-50;
+    font-size: 14px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
   }
-  ::selection { background-color: theme('colors.brand.500'); color: white; }
+  h1 { font-size: 22px; line-height: 1.25; font-weight: 800; letter-spacing: -0.01em; }
+  h2 { font-size: 15px; line-height: 1.35; font-weight: 700; }
+  h3 { font-size: 14px; line-height: 1.4; font-weight: 700; }
+  ::selection { background-color: rgb(var(--brand-500) / 0.3); }
+  :focus-visible { outline: 2px solid rgb(var(--brand-300)); outline-offset: 2px; }
 }
 
 @layer components {
-  .card {
-    @apply rounded-xl border border-ink-800 bg-ink-900 shadow-card;
-  }
+  /* A panel: white on the grey page, no border or shadow. */
+  .card { @apply rounded-lg bg-ink-950; }
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium
-           transition-colors focus:outline-none focus:ring-2 focus:ring-brand-500/40 focus:ring-offset-2 focus:ring-offset-ink-950
+    @apply inline-flex h-[34px] items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent
+           px-3 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary  { @apply btn bg-brand-500 text-[rgb(var(--on-brand))] hover:bg-brand-400; }
+  .btn-secondary{ @apply btn border-ink-700 bg-ink-950 text-ink-50 hover:bg-ink-850; }
+  .btn-danger   { @apply btn bg-danger text-[rgb(var(--on-danger))] hover:bg-danger/90; }
+  /* For a button that leads to something harmful, but isn't the last step. */
+  .btn-warn     { @apply btn border-danger/40 bg-ink-950 text-danger hover:bg-ink-850; }
+  .btn-ghost    { @apply btn bg-transparent text-ink-100 hover:bg-ink-850; }
+  .btn-sm       { height: 28px; padding-inline: 10px; font-size: 13px; }
+  .input {
+    @apply h-[34px] w-full rounded-md border border-ink-700 bg-ink-950 px-2.5 text-sm text-ink-50
+           placeholder:text-ink-500 focus:border-brand-300 focus:outline-none focus:ring-2 focus:ring-brand-300/30;
+  }
+  textarea.input { @apply h-auto py-2; }
+  .label { @apply text-[13px] font-medium text-ink-300; }
+  .link { @apply text-[13px] font-semibold text-brand-300 hover:underline; }
+
+  /* A short fact beside a name: "3 reports", "Admin". */
+  .badge { @apply inline-block whitespace-nowrap rounded px-2 py-px text-[12.5px] font-semibold; }
+  .badge-neutral { @apply badge bg-ink-850 text-ink-200; }
+  .badge-admin   { @apply badge bg-tint text-tint-text; }
+  .badge-online  { @apply badge bg-ink-850 text-success; }
+  .badge-junior  { @apply badge text-warn; background: rgb(var(--warn-tint)); }
+  .badge-banned  { @apply badge text-danger; background: rgb(var(--danger-tint)); }
+
+  /* A state, told by shape and word as well as colour. */
+  .status { @apply inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] font-semibold; }
+  .status::before { content: ''; @apply size-[9px] shrink-0 rounded-full; background: currentColor; }
+  .status-ok { @apply text-success; }
+  .status-warn { @apply text-warn; }
+  .status-warn::before { width: 8px; height: 8px; border-radius: 1px; transform: rotate(45deg); }
+  .status-bad { @apply text-danger; }
+  .status-bad::before { border-radius: 1px; }
+  .status-off { @apply text-ink-400; }
+  .status-off::before { background: none; border: 2px solid rgb(var(--ink-600)); }
+
+  /* Data tables. Wrap them in .table-scroll so a phone scrolls the table
+     and not the page. (Relative, so hidden labels inside scroll with it.) */
+  .table-scroll { @apply relative overflow-x-auto; }
+  .data { @apply w-full border-collapse text-left; }
+  .data th { @apply whitespace-nowrap border-b border-ink-800 px-2.5 py-2 text-[13px] font-semibold text-ink-400; }
+  .data td { @apply border-b border-ink-800 px-2.5 py-2 align-middle; }
+  .data tr:last-child td { border-bottom: 0; }
+  .data :is(th, td):first-child { @apply pl-4 sm:pl-[18px]; }
+  .data :is(th, td):last-child { @apply pr-4 sm:pr-[18px]; }
+  .data .num { @apply text-right; }
+  .data :is(input[type='checkbox'], .switch) { @apply align-middle; }
+  .table-row-hover { @apply transition-colors hover:bg-ink-900; }
+
+  /* On/off switch. Use <Switch> from components/Switch.tsx. */
+  .switch {
+    @apply relative inline-flex h-[22px] w-10 shrink-0 cursor-pointer items-center rounded-full bg-ink-600 transition-colors
            disabled:cursor-not-allowed disabled:opacity-50;
   }
-  .btn-primary  { @apply btn bg-brand-500 text-white hover:bg-brand-400 active:bg-brand-600; }
-  .btn-secondary{ @apply btn bg-ink-800 text-ink-100 hover:bg-ink-700 border border-ink-700; }
-  .btn-danger   { @apply btn bg-danger text-white hover:bg-danger/90; }
-  .btn-ghost    { @apply btn bg-transparent text-ink-200 hover:bg-ink-800; }
-  .input {
-    @apply w-full rounded-lg border border-ink-700 bg-ink-900 px-3 py-2 text-sm text-ink-100
-           placeholder:text-ink-400 focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500/30;
+  .switch[aria-checked='true'] { @apply bg-brand-500; }
+  .switch::after {
+    content: '';
+    @apply absolute left-[3px] size-4 rounded-full bg-white transition-transform;
   }
-  .label {
-    @apply text-xs font-medium uppercase tracking-wide text-ink-300;
-  }
-  .badge {
-    @apply inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider;
-  }
-  .badge-online  { @apply badge bg-success/15 text-success; }
-  .badge-banned  { @apply badge bg-danger/15 text-danger; }
-  .badge-admin   { @apply badge bg-brand-500/15 text-brand-200; }
-  .badge-junior  { @apply badge bg-warn/15 text-warn; }
-  .badge-neutral { @apply badge bg-ink-800 text-ink-200; }
+  .switch[aria-checked='true']::after { transform: translateX(18px); }
 
-  .table-row-hover { @apply hover:bg-ink-800/60 transition-colors; }
+  kbd { @apply rounded bg-ink-850 px-[7px] py-[3px] font-sans text-xs font-semibold text-ink-400; }
+}
 
-  /* Wrap any wide data table in <div class="table-scroll"> so it
-     scrolls horizontally on narrow viewports instead of forcing the
-     whole layout wider than the screen. Pair with `whitespace-nowrap`
-     on cells that should never wrap (usernames, timestamps). */
-  .table-scroll { @apply overflow-x-auto -mx-px; }
+input[type='checkbox'], input[type='radio'] { width: 17px; height: 17px; flex: none; accent-color: rgb(var(--brand-500)); }
+
+.workspace { overflow-wrap: anywhere; }
+.workspace :is(input, select, textarea) { max-width: 100%; }
+/* No specificity, so utilities still win. */
+:where(.workspace .grid > *, .workspace .flex > *) { min-width: 0; }
+:where(.workspace) :is(button, a[class*='btn-']) { flex-shrink: 0; }
+.workspace :is(td, th) { overflow-wrap: normal; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
 }

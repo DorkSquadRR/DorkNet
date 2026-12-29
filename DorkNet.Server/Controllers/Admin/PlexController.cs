@@ -2,6 +2,7 @@ using System.Globalization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.EntityFrameworkCore;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Services.Plex;
 
@@ -107,15 +108,18 @@ internal sealed class PlexProblemsAttribute : ExceptionFilterAttribute
 {
     public override void OnException(ExceptionContext context)
     {
+        // Somebody else saved something since this request began.
+        var changed = context.Exception is DbUpdateConcurrencyException;
         (int status, string error)? answer = context.Exception switch
         {
+            _ when changed => (StatusCodes.Status422UnprocessableEntity, "server-changed"),
             PlexProblemException problem => (StatusCodes.Status422UnprocessableEntity, problem.Error),
             PlexSignedOutException => (StatusCodes.Status422UnprocessableEntity, "not-signed-in"),
             PlexUnavailableException => (StatusCodes.Status502BadGateway, "plex-unavailable"),
             _ => null,
         };
         if (answer is not var (code, word)) return;
-        context.Result = new ObjectResult(new { Error = word, context.Exception.Message }) { StatusCode = code };
+        context.Result = new ObjectResult(new { Error = word, Message = changed ? "The Plex settings were changed meanwhile. Check them and try again." : context.Exception.Message }) { StatusCode = code };
         context.ExceptionHandled = true;
     }
 }

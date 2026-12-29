@@ -1,19 +1,19 @@
 interface Props {
   title: string;
-  blurb?: string;
+  // A short fact beside the title, such as a count.
+  note?: React.ReactNode;
+  // A sentence under it, for pages that need one.
+  blurb?: React.ReactNode;
   actions?: React.ReactNode;
 }
 
-// Consistent page header: title + optional one-line blurb + a slot
-// for primary actions (refresh, new, etc.) aligned to the right.
-export function PageHeader({ title, blurb, actions }: Props) {
+export function PageHeader({ title, note, blurb, actions }: Props) {
   return (
-    <div className="flex flex-wrap items-start justify-between gap-3 sm:gap-4 mb-4 sm:mb-5">
-      <div className="min-w-0 flex-1">
-        <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-ink-50">{title}</h1>
-        {blurb && <p className="text-xs sm:text-sm text-ink-400 mt-0.5">{blurb}</p>}
-      </div>
-      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
+    <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2.5">
+      <h1>{title}</h1>
+      {note && <span className="text-[13px] text-ink-400">{note}</span>}
+      {actions && <div className="flex max-w-full flex-wrap items-center gap-2 sm:ml-auto">{actions}</div>}
+      {blurb && <div className="w-full"><p className="max-w-[72ch] text-[13px] text-ink-400">{blurb}</p></div>}
     </div>
   );
 }

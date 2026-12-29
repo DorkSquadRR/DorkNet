@@ -2,9 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { BlobReader, TextWriter, ZipReader, type Entry } from '@zip.js/zip.js';
 import { ApiError, api, uploadZipInChunks, type UploadProgress } from '../lib/api';
 import { isChromium } from '../lib/browser';
-import type { Player } from '../lib/types';
-import { useApi } from '../lib/useApi';
+import { Link } from 'react-router';
 import { PageHeader } from '../components/PageHeader';
+import { PlayerChoice } from '../components/PlayerChoice';
+import type { PickedPlayer } from '../components/PlayerPicker';
+import { Status } from '../components/Status';
+import { plural } from '../lib/ops';
 import { useToast } from '../components/Toast';
 import { Upload, Trash, RefreshCw } from '../components/Icons';
 
@@ -179,12 +182,12 @@ type ImportStage = 'idle' | 'parsing' | 'uploading' | 'server' | 'done';
 
 export function ImportRoom() {
   const chromium = useMemo(() => isChromium(), []);
-  const { data: players } = useApi<Player[]>('/players?take=500');
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<ZipPreview | null>(null);
   const [previewErr, setPreviewErr] = useState<string | null>(null);
   const [parseProgress, setParseProgress] = useState(0);          // 0..100 — number of entries we've inspected
-  const [ownerId, setOwnerId] = useState<number | null>(null);
+  const [owner, setOwner] = useState<PickedPlayer | null>(null);
+  const ownerId = owner?.id ?? null;
   // Per-folder selection. Initialised to "everything checked except
   // post-2020-cutoff rooms" once the preview lands — admins typically
   // want to import everything compatible by default but skip the
@@ -196,7 +199,7 @@ export function ImportRoom() {
   // watch on load; flip on to opt back into the normaliser for a
   // specific zip once we're confident its bytes survive the round-trip.
   const [normalizeBlobs, setNormalizeBlobs] = useState(true);
-  // "Wipe duplicates first" — POST every selected room name + invention
+  // "Replace what is already here" — POST every selected room name + invention
   // id from the preview to /import/wipe-targets before kicking off the
   // upload. Defaults ON because the zip-recovery workflow re-imports the
   // same room with refreshed .inv bytes most of the time, and without
@@ -298,7 +301,7 @@ export function ImportRoom() {
           );
         } catch (e) {
           const msg = e instanceof ApiError ? e.message : (e as Error).message;
-          toast.push(`Wipe failed (continuing anyway): ${msg}`, 'error');
+          toast.push(`Couldn't delete the old copies, so rooms that are already here will be skipped: ${msg}`, 'error');
         }
       }
     }
@@ -345,7 +348,7 @@ export function ImportRoom() {
       setResult(res);
       const ok = res.rooms.filter(r => r.ok).length;
       toast.push(
-        `Imported ${ok}/${res.rooms.length} rooms · ${res.inventions.filter(i => i.ok).length}/${res.inventions.length} inventions`,
+        `Imported ${ok} of ${plural(res.rooms.length, 'room')} and ${res.inventions.filter(i => i.ok).length} of ${plural(res.inventions.length, 'invention')}.`,
         ok === res.rooms.length ? 'success' : 'info',
       );
     } catch (e) {
@@ -368,23 +371,14 @@ export function ImportRoom() {
   return (
     <div>
       <PageHeader
-        title="Import room (zip)"
-        blurb="Drop a RecNet-format export archive. Each Rooms/Room_*/ folder is one room; SubRooms/<Scene>/ holds the scene blob + bundled .htr assets + preview images. The original RoomDetails.json + Subroom.json drive everything — no rec.net round-trip."
-        actions={<a href="/import-room-legacy" className="btn-ghost text-xs">Use legacy importer →</a>}
+        title="Import a room"
+        blurb="Add rooms and inventions from a Rec Room export (.zip)."
+        actions={<Link to="/import-room-legacy" className="btn-secondary">Import loose files instead</Link>}
       />
 
       {!chromium && (
-        <div className="card !p-4 mb-4 border-warn/40 bg-warn/10">
-          <div className="flex items-start gap-3">
-            <div className="text-warn shrink-0 mt-0.5">⚠</div>
-            <div>
-              <div className="text-sm font-semibold text-warn">Chromium-based browser required</div>
-              <p className="text-xs text-ink-300 mt-1 max-w-prose">
-                The zip importer uploads multi-hundred-megabyte archives via <code className="font-mono text-[11px]">FormData</code> and uses streaming Blob slicing. Firefox and Safari both choke on this — Firefox's upload progress buffers
-                stall over ~500 MB, and Safari hits a memory ceiling cloning the form body and aborts mid-upload. Use Chrome, Edge, Brave, Vivaldi, or any other Chromium-based browser for this page. (The rest of the admin works fine everywhere.)
-              </p>
-            </div>
-          </div>
+        <div role="alert" className="mb-3.5 rounded-lg bg-[rgb(var(--warn-tint))] px-4 py-3">
+          <b className="text-warn">Use Chrome, Edge or Brave for this page.</b> Firefox and Safari stop halfway through uploads this big. The rest of the panel works in any browser.
         </div>
       )}
 
@@ -394,23 +388,23 @@ export function ImportRoom() {
         onDrop={e => {
           e.preventDefault();
           setDrag(false);
-          if (!chromium) { toast.push('Switch to a Chromium-based browser first', 'error'); return; }
+          if (!chromium) { toast.push('Use Chrome, Edge or Brave for this.', 'error'); return; }
           const f = e.dataTransfer.files?.[0];
           if (f && f.name.toLowerCase().endsWith('.zip')) {
             setFile(f); setResult(null);
           } else if (f) {
-            toast.push('Drop a .zip file', 'error');
+            toast.push('That isn’t a .zip file.', 'error');
           }
         }}
-        className={`card !p-8 mb-4 border-2 border-dashed transition-colors ${
-          drag ? 'border-brand-500 bg-brand-500/5' : 'border-ink-700 bg-ink-900/40'
+        className={`card p-8 mb-3.5 border-2 border-dashed transition-colors ${
+          drag ? 'border-brand-500 bg-tint' : 'border-ink-700'
         }`}
       >
         <div className="flex flex-col items-center justify-center gap-3 text-center">
           <Upload className="size-8 text-ink-400" />
           <div>
-            <div className="text-sm font-medium text-ink-100">Drop your archive here, or pick a file</div>
-            <div className="text-xs text-ink-400 mt-0.5">.zip up to ~2 GB</div>
+            <div className="font-bold">Drop the .zip here, or choose it</div>
+            <div className="text-[13px] text-ink-400">Up to about 2 GB</div>
           </div>
           <input
             ref={fileInputRef}
@@ -421,29 +415,30 @@ export function ImportRoom() {
             className="hidden"
           />
           <div className="flex gap-2">
-            <button onClick={() => fileInputRef.current?.click()} disabled={!chromium} className="btn-secondary text-xs">Browse…</button>
+            <button type="button" onClick={() => fileInputRef.current?.click()} disabled={!chromium} className="btn-secondary">Browse…</button>
             {file && (
               <button
+                type="button"
                 onClick={() => { setFile(null); setPreview(null); setResult(null); if (fileInputRef.current) fileInputRef.current.value = ''; }}
-                className="btn-ghost text-xs text-danger"
+                className="btn-ghost"
               >
-                <Trash /> Clear
+                <Trash /> Remove file
               </button>
             )}
           </div>
           {file && (
-            <div className="text-xs text-ink-300 font-mono">
-              {file.name} · {(file.size / 1024 / 1024).toFixed(1)} MB
+            <div className="text-[13px]">
+              {file.name}, {(file.size / 1024 / 1024).toFixed(1)} MB
             </div>
           )}
         </div>
       </div>
 
       {previewBusy && (
-        <div className="card !p-4 mb-4">
-          <div className="flex items-center gap-3 text-xs text-ink-300 mb-2">
+        <div className="card p-4 sm:px-[18px] mb-3.5">
+          <div className="mb-2 flex items-center gap-3">
             <RefreshCw className="animate-spin" />
-            <span>Parsing archive — reading the central directory and walking room manifests…</span>
+            <span>Reading the archive…</span>
             <span className="ml-auto tabular-nums">{Math.min(100, parseProgress)}%</span>
           </div>
           <ProgressBar percent={parseProgress} />
@@ -451,23 +446,23 @@ export function ImportRoom() {
       )}
 
       {previewErr && (
-        <div className="card border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger mb-4">
-          Failed to parse archive: {previewErr}
+        <div className="rounded-lg bg-[rgb(var(--danger-tint))] px-4 py-3 text-danger mb-4">
+          Couldn't read the archive: {previewErr}
         </div>
       )}
 
       {/* Live import status strip — appears while we're uploading the
           archive and then while the server processes it. */}
       {busy && (
-        <div className="card !p-4 mb-4">
+        <div className="card p-4 sm:px-[18px] mb-3.5">
           {stage === 'uploading' && (
             <>
-              <div className="flex items-center gap-3 text-xs text-ink-200 mb-2">
+              <div className="mb-2 flex items-center gap-3">
                 <RefreshCw className="animate-spin text-brand-300" />
-                <span className="font-medium">Uploading archive…</span>
+                <span className="font-medium">Uploading the archive…</span>
                 <span className="ml-auto tabular-nums text-ink-300">
                   {(uploadProgress.loaded / 1024 / 1024).toFixed(1)} / {(uploadProgress.total / 1024 / 1024).toFixed(1)} MB
-                  {' · '}{uploadProgress.percent}%
+                  {', '}{uploadProgress.percent}%
                 </span>
               </div>
               <ProgressBar percent={uploadProgress.percent} />
@@ -475,19 +470,18 @@ export function ImportRoom() {
           )}
           {stage === 'server' && (
             <>
-              <div className="flex items-center gap-3 text-xs text-ink-200 mb-2">
+              <div className="mb-2 flex items-center gap-3">
                 <RefreshCw className="animate-spin text-brand-300" />
-                <span className="font-medium">Server is processing the archive…</span>
-                <span className="ml-auto tabular-nums text-ink-300">{serverElapsed}s elapsed</span>
+                <span className="font-medium">The server is adding the rooms…</span>
+                <span className="ml-auto tabular-nums text-ink-300">{serverElapsed} seconds so far</span>
               </div>
               {uploadProgress.phase && (
-                <p className="text-[11px] text-brand-200 mb-2 font-mono truncate">
+                <p className="text-xs text-brand-200 mb-2 font-mono truncate">
                   {uploadProgress.phase}
                 </p>
               )}
-              <p className="text-[11px] text-ink-400 mb-2">
-                Unpacking, normalising every <code className="font-mono">.room</code> blob, inserting room + scene rows, persisting bundled <code className="font-mono">.htr</code> assets and preview images.
-                Multi-GB archives can take several minutes; the importer now runs as a background job and the SPA polls for status, so Cloudflare won't drop the connection mid-import.
+              <p className="text-xs text-ink-400 mb-2">
+                A big archive can take several minutes. The import carries on if you leave this page.
               </p>
               <ProgressBar indeterminate />
             </>
@@ -496,19 +490,19 @@ export function ImportRoom() {
       )}
 
       {preview && (
-        <div className="card !p-5 mb-4">
+        <div className="card p-4 sm:px-[18px] mb-3.5">
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 mb-4">
             <Stat label="Rooms" value={preview.rooms.length} />
-            <Stat label="Scenes" value={totalScenes} />
-            <Stat label=".htr assets" value={totalHtr} />
+            <Stat label="Sub-rooms" value={totalScenes} />
+            <Stat label="Sound files" value={totalHtr} />
             <Stat label="Polaroids" value={totalPolaroids} />
             <Stat label="Inventions" value={preview.inventions.length} />
           </div>
 
           {preview.rooms.length > 0 && (
             <details open className="mb-3">
-              <summary className="cursor-pointer text-sm font-semibold text-ink-100 mb-2 flex items-center gap-3">
-                <span>Rooms ({preview.rooms.filter(r => selectedFolders.has(r.folder)).length}/{preview.rooms.length} selected)</span>
+              <summary className="cursor-pointer mb-2 flex font-bold items-center gap-3">
+                <span>Rooms ({preview.rooms.filter(r => selectedFolders.has(r.folder)).length} of {preview.rooms.length} chosen)</span>
                 <button
                   type="button"
                   onClick={(e) => {
@@ -522,19 +516,19 @@ export function ImportRoom() {
                       return next;
                     });
                   }}
-                  className="btn-ghost text-[10px] uppercase tracking-widest"
+                  className="btn-ghost"
                 >
-                  {preview.rooms.every(r => selectedFolders.has(r.folder)) ? 'Deselect all' : 'Select all'}
+                  {preview.rooms.every(r => selectedFolders.has(r.folder)) ? 'Choose none' : 'Choose all'}
                 </button>
               </summary>
               <div className="space-y-2">
                 {preview.rooms.map(r => (
                   <div
                     key={r.folder}
-                    className={`rounded-lg border p-3 transition-colors ${
+                    className={`rounded-md border p-3 transition-colors ${
                       selectedFolders.has(r.folder)
                         ? 'border-ink-800'
-                        : 'border-ink-800/50 bg-ink-900/30 opacity-70'
+                        : 'border-ink-800 opacity-60'
                     }`}
                   >
                     <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -543,27 +537,24 @@ export function ImportRoom() {
                           type="checkbox"
                           checked={selectedFolders.has(r.folder)}
                           onChange={() => toggleFolder(r.folder)}
-                          className="size-4 accent-brand-500"
                         />
                         <span className="font-medium text-ink-50">{r.name}</span>
                       </label>
-                      <span className="text-xs text-ink-500 font-mono">{r.folder.split('/').pop()}</span>
+                      <span className="text-xs text-ink-400 font-mono">{r.folder.split('/').pop()}</span>
                       {r.isStudio && (
-                        <span className="badge-online" title="Imported from a RR Studio single-room dump (room.json + SubRooms/<scene>/ saves).">
-                          Studio
-                        </span>
+                        <span className="badge-neutral" title="Exported from Rec Room Studio">Studio</span>
                       )}
-                      {!r.hasImage && <span className="badge-junior">no image</span>}
+                      {!r.hasImage && <span className="badge-neutral">No picture</span>}
                       {r.postBuildCutoff && (
                         <span
-                          className="badge-banned"
-                          title={`Latest timestamp ${r.latestModifiedAt} is after the 2020 client cutoff (${CLIENT_BUILD_CUTOFF.toISOString().slice(0, 10)}). Scene may use circuits/props the watch doesn't ship.`}
+                          className="badge-junior"
+                          title={`Last changed ${r.latestModifiedAt?.slice(0, 10)}. It may use parts that older versions of the game don't have.`}
                         >
-                          may be incompatible
+                          Newer version
                         </span>
                       )}
                       {r.latestModifiedAt && (
-                        <span className="text-[10px] text-ink-500 font-mono" title={r.latestModifiedAt}>
+                        <span className="text-xs text-ink-400 font-mono" title={r.latestModifiedAt}>
                           {r.latestModifiedAt.slice(0, 10)}
                         </span>
                       )}
@@ -573,41 +564,41 @@ export function ImportRoom() {
                       {r.tags.map(t => <span key={t} className="badge-neutral">{t}</span>)}
                     </div>
                     <div className="mt-2 grid grid-cols-2 md:grid-cols-5 gap-2 text-xs text-ink-300">
-                      <Mini label="Scenes" value={r.subrooms.length} />
-                      <Mini label="HTR" value={r.subrooms.reduce((n, s) => n + s.htrAssetCount, 0)} />
-                      <Mini label="PV imgs" value={r.subrooms.reduce((n, s) => n + s.pvImageCount, 0)} />
+                      <Mini label="Sub-rooms" value={r.subrooms.length} />
+                      <Mini label="Sound files" value={r.subrooms.reduce((n, s) => n + s.htrAssetCount, 0)} />
+                      <Mini label="Pictures" value={r.subrooms.reduce((n, s) => n + s.pvImageCount, 0)} />
                       <Mini label="Polaroids" value={r.subrooms.reduce((n, s) => n + s.polaroidCount, 0)} />
                       <Mini label="Promo" value={r.promoImageCount} />
                     </div>
                     {r.subrooms.length > 0 && (
                       <details className="mt-2">
-                        <summary className="cursor-pointer text-xs text-ink-400">Scene breakdown</summary>
-                        <table className="w-full text-xs mt-1.5">
-                          <thead className="text-[10px] uppercase tracking-wider text-ink-500">
+                        <summary className="cursor-pointer text-xs text-ink-400">By sub-room</summary>
+                        <div className="table-scroll -mx-4 sm:-mx-[18px]"><table className="data">
+                          <thead>
                             <tr>
-                              <th className="text-left font-medium pb-1">Scene</th>
-                              <th className="text-left font-medium pb-1">Blob</th>
-                              <th className="text-right font-medium pb-1">HTR</th>
-                              <th className="text-right font-medium pb-1">PV</th>
-                              <th className="text-right font-medium pb-1">Pol</th>
+                              <th>Sub-room</th>
+                              <th>Room file</th>
+                              <th className="num">Sound files</th>
+                              <th className="num">Pictures</th>
+                              <th className="num">Polaroids</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-ink-800">
+                          <tbody>
                             {r.subrooms.map(s => (
                               <tr key={s.scene}>
-                                <td className="py-1 text-ink-100">{s.scene}</td>
-                                <td className="py-1 font-mono text-[11px] text-ink-300">
-                                  {s.blobFilename ?? <span className="text-danger">no DataBlob in Subroom.json</span>}
-                                  {s.blobFilename && !s.blobFound && <span className="text-danger ml-1">(missing!)</span>}
-                                  {!s.hasSubroomJson && <span className="text-danger ml-1">(no Subroom.json)</span>}
+                                <td>{s.scene}</td>
+                                <td className="font-mono text-xs">
+                                  {s.blobFilename ?? <span className="text-danger">No room file listed</span>}
+                                  {s.blobFilename && !s.blobFound && <span className="text-danger ml-1">(not in the archive)</span>}
+                                  {!s.hasSubroomJson && <span className="text-danger ml-1">(no details file)</span>}
                                 </td>
-                                <td className="py-1 text-right text-ink-300 tabular-nums">{s.htrAssetCount}</td>
-                                <td className="py-1 text-right text-ink-300 tabular-nums">{s.pvImageCount}</td>
-                                <td className="py-1 text-right text-ink-300 tabular-nums">{s.polaroidCount}</td>
+                                <td className="num">{s.htrAssetCount}</td>
+                                <td className="num">{s.pvImageCount}</td>
+                                <td className="num">{s.polaroidCount}</td>
                               </tr>
                             ))}
                           </tbody>
-                        </table>
+                        </table></div>
                       </details>
                     )}
                   </div>
@@ -618,8 +609,8 @@ export function ImportRoom() {
 
           {preview.inventions.length > 0 && (
             <details className="mb-3">
-              <summary className="cursor-pointer text-sm font-semibold text-ink-100 flex items-center gap-3">
-                <span>Inventions ({preview.inventions.filter(inv => selectedFolders.has(inv.folder)).length}/{preview.inventions.length} selected)</span>
+              <summary className="cursor-pointer flex font-bold items-center gap-3">
+                <span>Inventions ({preview.inventions.filter(inv => selectedFolders.has(inv.folder)).length} of {preview.inventions.length} chosen)</span>
                 <button
                   type="button"
                   onClick={(e) => {
@@ -637,52 +628,52 @@ export function ImportRoom() {
                       return next;
                     });
                   }}
-                  className="btn-ghost text-[10px] uppercase tracking-widest"
+                  className="btn-ghost"
                 >
-                  {preview.inventions.every(inv => selectedFolders.has(inv.folder)) ? 'Deselect all' : 'Select all'}
+                  {preview.inventions.every(inv => selectedFolders.has(inv.folder)) ? 'Choose none' : 'Choose all'}
                 </button>
               </summary>
-              <table className="w-full text-sm mt-2">
-                <thead className="text-[11px] uppercase tracking-wider text-ink-400 border-b border-ink-800">
+              <div className="table-scroll -mx-4 sm:-mx-[18px]"><table className="data">
+                <thead>
                   <tr>
-                    <th className="w-8 pb-1" />
-                    <th className="text-left font-medium pb-1">Name</th>
-                    <th className="text-left font-medium pb-1">Folder</th>
-                    <th className="text-right font-medium pb-1">Version</th>
-                    <th />
+                    <th className="w-8"><span className="sr-only">Choose</span></th>
+                    <th>Name</th>
+                    <th>Folder</th>
+                    <th className="num">Version</th>
+                    <th>Problems</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-ink-800">
+                <tbody>
                   {preview.inventions.map(inv => (
                     <tr key={inv.folder} className={selectedFolders.has(inv.folder) ? '' : 'opacity-60'}>
-                      <td className="py-1.5">
+                      <td>
                         <input
                           type="checkbox"
+                          aria-label={`Import ${inv.name}`}
                           checked={selectedFolders.has(inv.folder)}
                           onChange={() => toggleFolder(inv.folder)}
-                          className="size-4 accent-brand-500"
                         />
                       </td>
-                      <td className="py-1.5 text-ink-100">{inv.name}</td>
-                      <td className="py-1.5 font-mono text-xs text-ink-400">{inv.folder.split('/').pop()}</td>
-                      <td className="py-1.5 text-right text-ink-200 tabular-nums">{inv.versionNumber}</td>
-                      <td className="py-1.5">
+                      <td>{inv.name}</td>
+                      <td className="font-mono text-xs text-ink-400">{inv.folder.split('/').pop()}</td>
+                      <td className="num">{inv.versionNumber}</td>
+                      <td>
                         <div className="flex gap-1">
-                          {!inv.hasBlob && <span className="badge-banned">no blob</span>}
-                          {!inv.hasImage && <span className="badge-junior">no image</span>}
+                          {!inv.hasBlob && <span className="badge-banned">Data missing</span>}
+                          {!inv.hasImage && <span className="badge-neutral">No picture</span>}
                         </div>
                       </td>
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             </details>
           )}
 
           {preview.unknownTopLevel.length > 0 && (
             <details>
-              <summary className="cursor-pointer text-xs text-ink-500">{preview.unknownTopLevel.length} file(s) outside the schema</summary>
-              <ul className="text-[11px] text-ink-500 font-mono pl-3 mt-1 max-h-32 overflow-y-auto">
+              <summary className="cursor-pointer text-xs text-ink-400">{plural(preview.unknownTopLevel.length, 'file')} not recognised</summary>
+              <ul className="text-xs text-ink-400 font-mono pl-3 mt-1 max-h-32 overflow-y-auto">
                 {preview.unknownTopLevel.map(f => <li key={f}>{f}</li>)}
               </ul>
             </details>
@@ -691,28 +682,22 @@ export function ImportRoom() {
       )}
 
       {preview && (preview.rooms.length > 0 || preview.inventions.length > 0) && (
-        <div className="card !p-4 mb-4 space-y-3">
+        <div className="card p-4 sm:px-[18px] mb-3.5 space-y-4">
           <div className="flex flex-wrap items-end gap-2">
-            <label className="flex flex-col gap-1 flex-1 min-w-[260px]">
-              <span className="label">Owner (becomes the creator of every imported room + invention)</span>
-              <select value={ownerId ?? ''} onChange={e => setOwnerId(e.target.value ? parseInt(e.target.value) : null)} disabled={!chromium} className="input">
-                <option value="">— pick an owner —</option>
-                {(players ?? []).map(p => <option key={p.id} value={p.id}>{p.displayName || p.username} · @{p.username} · #{p.id}</option>)}
-              </select>
-            </label>
-            <button onClick={upload} disabled={busy || !ownerId || !chromium} className="btn-primary text-xs">
+            <div className="min-w-[240px] flex-1"><PlayerChoice label="Who owns them?" value={owner} onChange={setOwner} disabled={busy} /></div>
+            <button type="button" onClick={upload} disabled={busy || !ownerId || !chromium} className="btn-primary">
               {stage === 'uploading' ? `Uploading… ${uploadProgress.percent}%`
-                : stage === 'server'   ? `Server processing… ${serverElapsed}s`
+                : stage === 'server'   ? 'Importing…'
                 : (() => {
                     const selectedRoomsCount = preview.rooms.filter(r => selectedFolders.has(r.folder)).length;
                     const selectedInvCount = preview.inventions.filter(inv => selectedFolders.has(inv.folder)).length;
-                    const verb = wipeFirst ? 'Wipe & import' : 'Import';
-                    return `${verb} ${selectedRoomsCount} room${selectedRoomsCount === 1 ? '' : 's'} · ${selectedInvCount} invention${selectedInvCount === 1 ? '' : 's'}`;
+                    const verb = wipeFirst ? 'Replace and import' : 'Import';
+                    return `${verb} ${[selectedRoomsCount && plural(selectedRoomsCount, 'room'), selectedInvCount && plural(selectedInvCount, 'invention')].filter(Boolean).join(' and ') || 'nothing'}`;
                   })()}
             </button>
           </div>
 
-          {/* "Wipe duplicates first" toggle. Clears DB rows that the
+          {/* "Replace what is already here" toggle. Clears DB rows that the
               importer would otherwise reject (duplicate-name rooms) or
               auto-id (existing-id inventions). Defaults ON because the
               zip-recovery workflow is overwhelmingly the common case
@@ -727,17 +712,14 @@ export function ImportRoom() {
               checked={wipeFirst}
               onChange={e => setWipeFirst(e.target.checked)}
               disabled={busy}
-              className="size-4 mt-0.5 accent-brand-500"
+              className="mt-0.5"
             />
-            <span className="text-xs leading-snug">
-              <span className="text-ink-100">Wipe duplicates first</span>
-              <span className="block text-[11px] text-ink-500 mt-0.5">
-                Before uploading, delete any existing rooms by name + invention rows by id that
-                match the selected folders. Required when re-importing a refreshed zip — without
-                it, room re-imports reject with <code className="font-mono text-[10px]">duplicate_name</code>
-                {' '}and invention re-imports auto-id, leaving placement refs in the room blob
-                pointing at orphans (visible in-game as missing/empty invention placements).
-                Dorms and seeded RR-Originals are preserved regardless.
+            <span>
+              <span className="text-ink-100">Replace what is already here</span>
+              <span className="block text-[13px] text-ink-400">
+                Deletes rooms with the same name and inventions with the same number first. Without
+                it, a room that is already here isn't imported again. Dorms and Rec Room originals are
+                never replaced.
               </span>
             </span>
           </label>
@@ -755,16 +737,13 @@ export function ImportRoom() {
               checked={normalizeBlobs}
               onChange={e => setNormalizeBlobs(e.target.checked)}
               disabled={busy}
-              className="size-4 mt-0.5 accent-brand-500"
+              className="mt-0.5"
             />
-            <span className="text-xs leading-snug">
-              <span className="text-ink-100">Project modern-quaternion transforms to 2020 Euler + re-encode .room blobs</span>
-              <span className="block text-[11px] text-ink-500 mt-0.5">
-                Modern Rec Room writes rotations as quaternions (TransformData field 6) that the
-                2020.12 watch doesn't read — without projecting them to the legacy Euler
-                Vector3 (field 2), every shape loads at rotation (0, 0, 0). Recommended ON
-                for any blob exported from 2024+ Rec Room. Disable only if the source blob is
-                already 2020-era (e.g. Rockulator) and you want a byte-for-byte passthrough.
+            <span>
+              <span className="text-ink-100">Convert rooms from newer versions of the game</span>
+              <span className="block text-[13px] text-ink-400">
+                Keep this on for exports from 2024 or later, or every shape loses its rotation. Turn it
+                off only for rooms from 2020.
               </span>
             </span>
           </label>
@@ -772,8 +751,8 @@ export function ImportRoom() {
       )}
 
       {result && (
-        <div className="card !p-5">
-          <h2 className="text-sm font-semibold text-ink-50 mb-3">Import result</h2>
+        <div className="card p-4 sm:px-[18px]">
+          <h2 className="mb-3">Imported</h2>
           <div className="grid grid-cols-3 gap-3 mb-4 text-sm">
             <Stat label="Archive size" value={`${(result.archiveBytes / 1024 / 1024).toFixed(1)} MB`} />
             <Stat label="Rooms" value={result.roomCount} />
@@ -781,62 +760,61 @@ export function ImportRoom() {
           </div>
           {result.rooms.length > 0 && (
             <>
-              <h3 className="text-xs font-semibold uppercase tracking-widest text-ink-300 mb-1.5">Rooms</h3>
-              <table className="w-full text-sm mb-4">
-                <thead className="text-[11px] uppercase tracking-wider text-ink-400 border-b border-ink-800">
+              <h3 className="mb-1 mt-4">Rooms</h3>
+              <div className="table-scroll -mx-4 sm:-mx-[18px]"><table className="data">
+                <thead>
                   <tr>
-                    <th className="text-left font-medium pb-1">Room</th>
-                    <th className="text-left font-medium pb-1">Result</th>
-                    <th className="text-left font-medium pb-1">Entry</th>
-                    <th className="text-right font-medium pb-1">Scenes</th>
-                    <th className="text-left font-medium pb-1">HTR</th>
-                    <th className="text-left font-medium pb-1">PV</th>
-                    <th className="text-left font-medium pb-1">Polaroids</th>
-                    <th className="text-left font-medium pb-1">History</th>
+                    <th>Room</th>
+                    <th>Result</th>
+                    <th>Starts in</th>
+                    <th className="num">Sub-rooms</th>
+                    <th>Sound files</th>
+                    <th>Pictures</th>
+                    <th>Polaroids</th>
+                    <th>Older saves</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-ink-800">
+                <tbody>
                   {result.rooms.map(r => (
                     <tr key={r.folder ?? r.name}>
-                      <td className="py-1.5 text-ink-100">{r.name}{r.roomId !== undefined && <span className="text-ink-500 text-xs"> · #{r.roomId}</span>}</td>
-                      <td className="py-1.5">
+                      <td>{r.roomId !== undefined ? <Link to={`/rooms/${r.roomId}`} className="font-bold hover:underline">{r.name}</Link> : r.name}</td>
+                      <td>
                         {r.ok
-                          ? <span className="badge-online">imported</span>
-                          : <span className="badge-banned" title={r.error}>failed{r.error ? ` — ${r.error}` : ''}</span>}
+                          ? <Status kind="ok">Imported</Status>
+                          : <Status kind="bad">{r.error ? `Failed: ${r.error}` : 'Failed'}</Status>}
                       </td>
-                      <td className="py-1.5 text-xs text-ink-300">
-                        {r.entryScene ?? '—'}
-                        {r.entryDetectionSource && <span className="text-ink-500"> ({r.entryDetectionSource})</span>}
+                      <td>
+                        {r.entryScene}
                       </td>
-                      <td className="py-1.5 text-right text-ink-200 tabular-nums">{r.sceneCount ?? '—'}</td>
-                      <td className="py-1.5"><AssetCell breakdown={r.htrAssets} legacy={r.htrAssetsImported} /></td>
-                      <td className="py-1.5"><AssetCell breakdown={r.pvImages}  legacy={r.pvImagesImported} /></td>
-                      <td className="py-1.5"><AssetCell breakdown={r.polaroids} /></td>
-                      <td className="py-1.5"><AssetCell breakdown={r.history} /></td>
+                      <td className="num">{r.sceneCount}</td>
+                      <td><AssetCell breakdown={r.htrAssets} legacy={r.htrAssetsImported} /></td>
+                      <td><AssetCell breakdown={r.pvImages} legacy={r.pvImagesImported} /></td>
+                      <td><AssetCell breakdown={r.polaroids} /></td>
+                      <td><AssetCell breakdown={r.history} /></td>
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             </>
           )}
           {result.inventions.length > 0 && (
             <>
-              <h3 className="text-xs font-semibold uppercase tracking-widest text-ink-300 mb-1.5">Inventions</h3>
-              <table className="w-full text-sm">
-                <tbody className="divide-y divide-ink-800">
+              <h3 className="mb-1 mt-4">Inventions</h3>
+              <div className="table-scroll -mx-4 sm:-mx-[18px]"><table className="data">
+                <tbody>
                   {result.inventions.map(i => (
                     <tr key={i.folder ?? i.name}>
-                      <td className="py-1.5 text-ink-100">{i.name}</td>
-                      <td className="py-1.5">
+                      <td>{i.name}</td>
+                      <td>
                         {i.ok
-                          ? <span className="badge-online">invention #{i.inventionId}</span>
-                          : <span className="badge-banned">{i.error ?? 'failed'}</span>}
+                          ? <Status kind="ok">Imported as #{i.inventionId}</Status>
+                          : <Status kind="bad">{i.error ? `Failed: ${i.error}` : 'Failed'}</Status>}
                       </td>
-                      <td className="py-1.5 text-xs text-ink-400">{i.blobName}</td>
+                      <td className="text-ink-400">{i.blobName}</td>
                     </tr>
                   ))}
                 </tbody>
-              </table>
+              </table></div>
             </>
           )}
         </div>
@@ -847,16 +825,16 @@ export function ImportRoom() {
 
 function Stat({ label, value }: { label: string; value: number | string }) {
   return (
-    <div className="card !p-3">
-      <div className="text-[10px] uppercase tracking-widest text-ink-400">{label}</div>
-      <div className="mt-0.5 text-lg font-semibold tabular-nums text-ink-50">
+    <div>
+      <div className="text-[13px] text-ink-400">{label}</div>
+      <div className="text-xl font-bold tabular-nums">
         {typeof value === 'number' ? value.toLocaleString() : value}
       </div>
     </div>
   );
 }
 
-// "16 new · 44 already · 60 total" so admins can see at a glance
+// "16 new, 44 already, 60 total" so admins can see at a glance
 // whether HTR/PV blobs are present even after a re-import where most
 // were already in the DB from a prior run (purge-custom-rooms keeps
 // shared assets by design).
@@ -865,16 +843,16 @@ function AssetCell({ breakdown, legacy }: { breakdown?: AssetBreakdown; legacy?:
     return <span className="text-ink-300 tabular-nums">{legacy ?? 0}</span>;
   }
   const present = breakdown.newlyImported + breakdown.alreadyInDb;
-  if (breakdown.referenced === 0) return <span className="text-ink-500">—</span>;
+  if (breakdown.referenced === 0) return <span className="text-ink-400">None</span>;
   const allPresent = present >= breakdown.referenced;
   return (
     <div className="flex items-center gap-1.5 text-xs">
       <span className={`tabular-nums font-medium ${allPresent ? 'text-success' : 'text-warn'}`}>
-        {present}/{breakdown.referenced}
+        {present} of {breakdown.referenced}
       </span>
-      <span className="text-ink-500">
+      <span className="text-ink-400">
         ({breakdown.newlyImported} new
-        {breakdown.alreadyInDb > 0 ? ` · ${breakdown.alreadyInDb} kept` : ''})
+        {breakdown.alreadyInDb > 0 ? `, ${breakdown.alreadyInDb} kept` : ''})
       </span>
     </div>
   );
@@ -882,8 +860,8 @@ function AssetCell({ breakdown, legacy }: { breakdown?: AssetBreakdown; legacy?:
 
 function Mini({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded border border-ink-800 px-2 py-1">
-      <div className="text-[10px] uppercase tracking-widest text-ink-500">{label}</div>
+    <div>
+      <div className="text-xs text-ink-400">{label}</div>
       <div className="text-sm text-ink-100 tabular-nums">{value}</div>
     </div>
   );

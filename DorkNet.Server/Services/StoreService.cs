@@ -110,48 +110,50 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         // debugging a bad catalog row.
         config.GetValue("Store:MaxWatchGiftDrops", 0);
 
+    /// <summary>Sample rows from before the catalogue came from the game. The
+    /// client has no item behind them, so it never lists them.</summary>
+    private static readonly (string Slug, string Name, string Desc, string Category, long Price, string Image, string Storefront)[] StarterItems =
+    {
+        // Hats / heads
+        ("dorknet-cap-classic",   "Classic Cap",         "A simple cap. Comfortable, unremarkable.",                  "head",       150,  "store_classic_cap.png", "main"),
+        ("dorknet-bowler-hat",    "Bowler Hat",          "Tipped at a jaunty angle. Goes with everything.",           "head",       400,  "store_bowler_hat.png",  "main"),
+        ("dorknet-witch-hat",     "Witch Hat",           "Pointy. Definitely magical.",                               "head",       650,  "store_witch_hat.png",   "main"),
+        // Torso
+        ("dorknet-tee-server",    "Server Crew Tee",     "Sworn to defend the JWT secret.",                           "torso",      300,  "store_tee_server.png",  "main"),
+        ("dorknet-hoodie-cyber",  "Cyber Hoodie",        "Glowing accents. Optimised for late-night coding.",         "torso",      900,  "store_hoodie_cyber.png","main"),
+        ("dorknet-jacket-bomber", "Bomber Jacket",       "Sleek, bomber-style — for laser tag and lurking.",          "torso",      850,  "store_jacket_bomber.png","main"),
+        // Legs
+        ("dorknet-jeans-classic", "Blue Jeans",          "Standard issue. Goes with anything.",                        "legs",       200,  "store_jeans.png",       "main"),
+        ("dorknet-cargo-pants",   "Cargo Pants",         "Lots of pockets — for inventions, snacks, secrets.",         "legs",       450,  "store_cargo_pants.png", "main"),
+        // Feet
+        ("dorknet-sneakers",      "Sneakers",            "Soft soles. Quiet on the dorm floor.",                       "feet",       250,  "store_sneakers.png",    "main"),
+        ("dorknet-boots-combat",  "Combat Boots",        "Polished. Heavy. Great for stomping.",                       "feet",       550,  "store_boots_combat.png","main"),
+        // Accessories
+        ("dorknet-shades",        "Sunglasses",          "Maximum chill. Slightly inappropriate indoors.",             "accessory",  300,  "store_shades.png",      "main"),
+        ("dorknet-watch-rgb",     "RGB Smartwatch",      "Glowing wrist accessory. Cycles through every colour.",      "accessory",  700,  "store_watch_rgb.png",   "main"),
+        ("dorknet-cape-velvet",   "Velvet Cape",         "Floor-length. Suitable for entering a room dramatically.",   "accessory",  1200, "store_cape_velvet.png", "main"),
+        // Hair
+        ("dorknet-hair-mohawk",   "Mohawk",              "Sharp. Loud. Possibly aerodynamic.",                         "hair",       800,  "store_hair_mohawk.png", "main"),
+        ("dorknet-hair-flowing",  "Flowing Locks",       "Long. Glossy. Definitely waving in some imaginary breeze.",   "hair",       650,  "store_hair_flowing.png","main"),
+        // Face
+        ("dorknet-face-grin",     "Permanent Grin",      "A confident, slightly unsettling smile.",                    "face",       350,  "store_face_grin.png",   "main"),
+        ("dorknet-face-monocle",  "Monocle & Mustache",  "Distinguished. Possibly inherited.",                         "face",       550,  "store_face_monocle.png","main"),
+        // Consumables
+        ("dorknet-firework",      "Firework",            "One-shot launch. Spectacular. Not edible.",                  "consumable", 50,   "store_firework.png",    "main"),
+        ("dorknet-pizza-slice",   "Pizza Slice",         "Looks great on the watch. Also restores 5 imaginary HP.",    "consumable", 25,   "store_pizza.png",       "main"),
+        // Room templates
+        ("dorknet-template-cozy", "Cozy Cabin Template", "A wood-cabin starter for new rooms — fireplace included.",   "roomtemplate", 1500, "store_template_cozy.png", "main"),
+        // Limited-time items in the gift drop storefront
+        ("dorknet-gift-mystery1", "Mystery Box (Tier 1)","Contains a randomised cosmetic. Open with caution.",         "consumable", 100,  "store_mystery_t1.png",  "giftdrop:1"),
+        ("dorknet-gift-mystery2", "Mystery Box (Tier 2)","A heftier mystery box. More chance of rare drops.",          "consumable", 500,  "store_mystery_t2.png",  "giftdrop:1"),
+        ("dorknet-gift-aura",     "Golden Aura",         "Limited-time aura cosmetic — radiates while you're nearby.","accessory",  2500, "store_gift_aura.png",   "giftdrop:2"),
+    };
+
     /// <summary>Idempotent seed of a starter catalog so the store is
     /// non-empty on first boot. Only inserts items whose Slug isn't
     /// already in the DB; safe to call repeatedly.</summary>
     public async Task SeedAsync()
     {
-        var defaults = new (string Slug, string Name, string Desc, string Category, long Price, string Image, string Storefront)[]
-        {
-            // Hats / heads
-            ("dorknet-cap-classic",   "Classic Cap",         "A simple cap. Comfortable, unremarkable.",                  "head",       150,  "store_classic_cap.png", "main"),
-            ("dorknet-bowler-hat",    "Bowler Hat",          "Tipped at a jaunty angle. Goes with everything.",           "head",       400,  "store_bowler_hat.png",  "main"),
-            ("dorknet-witch-hat",     "Witch Hat",           "Pointy. Definitely magical.",                               "head",       650,  "store_witch_hat.png",   "main"),
-            // Torso
-            ("dorknet-tee-server",    "Server Crew Tee",     "Sworn to defend the JWT secret.",                           "torso",      300,  "store_tee_server.png",  "main"),
-            ("dorknet-hoodie-cyber",  "Cyber Hoodie",        "Glowing accents. Optimised for late-night coding.",         "torso",      900,  "store_hoodie_cyber.png","main"),
-            ("dorknet-jacket-bomber", "Bomber Jacket",       "Sleek, bomber-style — for laser tag and lurking.",          "torso",      850,  "store_jacket_bomber.png","main"),
-            // Legs
-            ("dorknet-jeans-classic", "Blue Jeans",          "Standard issue. Goes with anything.",                        "legs",       200,  "store_jeans.png",       "main"),
-            ("dorknet-cargo-pants",   "Cargo Pants",         "Lots of pockets — for inventions, snacks, secrets.",         "legs",       450,  "store_cargo_pants.png", "main"),
-            // Feet
-            ("dorknet-sneakers",      "Sneakers",            "Soft soles. Quiet on the dorm floor.",                       "feet",       250,  "store_sneakers.png",    "main"),
-            ("dorknet-boots-combat",  "Combat Boots",        "Polished. Heavy. Great for stomping.",                       "feet",       550,  "store_boots_combat.png","main"),
-            // Accessories
-            ("dorknet-shades",        "Sunglasses",          "Maximum chill. Slightly inappropriate indoors.",             "accessory",  300,  "store_shades.png",      "main"),
-            ("dorknet-watch-rgb",     "RGB Smartwatch",      "Glowing wrist accessory. Cycles through every colour.",      "accessory",  700,  "store_watch_rgb.png",   "main"),
-            ("dorknet-cape-velvet",   "Velvet Cape",         "Floor-length. Suitable for entering a room dramatically.",   "accessory",  1200, "store_cape_velvet.png", "main"),
-            // Hair
-            ("dorknet-hair-mohawk",   "Mohawk",              "Sharp. Loud. Possibly aerodynamic.",                         "hair",       800,  "store_hair_mohawk.png", "main"),
-            ("dorknet-hair-flowing",  "Flowing Locks",       "Long. Glossy. Definitely waving in some imaginary breeze.",   "hair",       650,  "store_hair_flowing.png","main"),
-            // Face
-            ("dorknet-face-grin",     "Permanent Grin",      "A confident, slightly unsettling smile.",                    "face",       350,  "store_face_grin.png",   "main"),
-            ("dorknet-face-monocle",  "Monocle & Mustache",  "Distinguished. Possibly inherited.",                         "face",       550,  "store_face_monocle.png","main"),
-            // Consumables
-            ("dorknet-firework",      "Firework",            "One-shot launch. Spectacular. Not edible.",                  "consumable", 50,   "store_firework.png",    "main"),
-            ("dorknet-pizza-slice",   "Pizza Slice",         "Looks great on the watch. Also restores 5 imaginary HP.",    "consumable", 25,   "store_pizza.png",       "main"),
-            // Room templates
-            ("dorknet-template-cozy", "Cozy Cabin Template", "A wood-cabin starter for new rooms — fireplace included.",   "roomtemplate", 1500, "store_template_cozy.png", "main"),
-            // Limited-time items in the gift drop storefront
-            ("dorknet-gift-mystery1", "Mystery Box (Tier 1)","Contains a randomised cosmetic. Open with caution.",         "consumable", 100,  "store_mystery_t1.png",  "giftdrop:1"),
-            ("dorknet-gift-mystery2", "Mystery Box (Tier 2)","A heftier mystery box. More chance of rare drops.",          "consumable", 500,  "store_mystery_t2.png",  "giftdrop:1"),
-            ("dorknet-gift-aura",     "Golden Aura",         "Limited-time aura cosmetic — radiates while you're nearby.","accessory",  2500, "store_gift_aura.png",   "giftdrop:2"),
-        };
-
         var existing = await db.StoreItems
             .Select(i => i.Slug)
             .ToListAsync();
@@ -225,7 +227,7 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         }
 
         var added = false;
-        foreach (var entry in defaults)
+        foreach (var entry in StarterItems)
         {
             if (existingSet.Contains(entry.Slug)) continue;
             db.StoreItems.Add(new StoreItemEntity
@@ -249,7 +251,6 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         await SeedEquipmentSkinsAsync(existingSet);
         await SeedClothingFromGameAsync(existingSet);
         await SeedColorVariantsAsync(existingSet);
-        await NormalizeStorePricesAsync();
     }
 
     private async Task SeedGameCatalogAdditionsAsync(HashSet<string> existingSlugs)
@@ -488,7 +489,7 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
                     ? "Equipment skin."
                     : entry.tooltip,
                 Category = "weapon",
-                Price = entry.price > 0 ? entry.price : StoreItemPrice,
+                Price = StoreItemPrice,
                 CurrencyType = 2,
                 ImageName = entry.image_name,
                 Storefront = storefront,
@@ -640,13 +641,6 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         _ => "accessory",
     };
 
-    private async Task NormalizeStorePricesAsync()
-    {
-        await db.StoreItems
-            .Where(i => i.Price != StoreItemPrice)
-            .ExecuteUpdateAsync(s => s.SetProperty(i => i.Price, StoreItemPrice));
-    }
-
     /// <summary>
     /// Seed the storefront from
     /// <see cref="DorkNet.Server.Controllers.API.Avatar.V4.AvatarItemsController.Catalog"/>
@@ -671,25 +665,6 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
     {
         var catalog = DorkNet.Server.Controllers.API.Avatar.V4.AvatarItemsController.Catalog;
         if (catalog.Count == 0) return;
-
-        // Backfill prices on existing wardrobe rows that were seeded
-        // with the previous Price=0 default — store UI shows "0
-        // tokens" on every tile otherwise. Idempotent: only updates
-        // rows whose price is still 0.
-        var stalePriceRows = await db.StoreItems
-            .Where(i => i.Slug.StartsWith("wardrobe-") && i.Price == 0)
-            .Select(i => new { i.Id, i.Slug })
-            .ToListAsync();
-        if (stalePriceRows.Count > 0)
-        {
-            foreach (var r in stalePriceRows)
-            {
-                var guid = r.Slug.Substring("wardrobe-".Length);
-                await db.StoreItems
-                    .Where(s => s.Id == r.Id)
-                    .ExecuteUpdateAsync(s => s.SetProperty(p => p.Price, StoreItemPrice));
-            }
-        }
 
         var added = false;
         foreach (var (guid, dto) in catalog)
@@ -1055,7 +1030,26 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         };
     }
 
-    private static bool IsRenderableGiftDrop(StoreItemEntity item)
+    /// <summary>Whether the seed puts this row back when it is missing, so an
+    /// admin can hide it but not delete it for good.</summary>
+    public static bool IsBuiltIn(string slug) =>
+        StarterItems.Any(i => string.Equals(i.Slug, slug, StringComparison.OrdinalIgnoreCase))
+        || TryGetConsumableItemDesc(slug, out _)
+        || TryGetEquipmentPayload(slug, out _, out _)
+        || TryGetAvatarItemPayload(slug, out _, out _);
+
+    /// <summary>What the colours of one item share, and this row's colour
+    /// (null for an item without colours).</summary>
+    public static (string Group, string? Color) VariantOf(string slug)
+    {
+        if (_variantCatalog.Value.TryGetValue(slug, out var variant))
+            return (WardrobePrefix + variant.item_guid.ToLowerInvariant(), variant.color);
+        return (slug.ToLowerInvariant(), null);
+    }
+
+    /// <summary>Whether the game can show this row: it draws shop tiles from
+    /// its own items, so a row it has no item for never appears.</summary>
+    public static bool IsRenderableGiftDrop(StoreItemEntity item)
     {
         if (TryGetHairDyePayload(item.Slug, out _)) return true;
         if (TryGetConsumableItemDesc(item.Slug, out _)) return true;

@@ -95,7 +95,7 @@ public class AdminController(
             p.LastSeenAt,
             p.CreatedAt,
             p.Level,
-            p.XP,
+            Xp = p.XP,
             p.ProfileImageName,
             Online = playerPresence.IsRecentlyActive(p.Id),
         }));
@@ -135,7 +135,7 @@ public class AdminController(
             p.LastSeenAt,
             p.CreatedAt,
             p.Level,
-            p.XP,
+            Xp = p.XP,
             p.ProfileImageName,
             Online = playerPresence.IsRecentlyActive(p.Id),
             Balances = balances,
@@ -411,7 +411,10 @@ public class AdminController(
                 r.IsAGRoom,
                 r.IsDormRoom,
                 r.CreatorPlayerId,
+                CreatorName = db.Players.Where(p => p.Id == r.CreatorPlayerId)
+                    .Select(p => p.DisplayName != "" ? p.DisplayName : p.Username).FirstOrDefault(),
                 r.State,
+                r.VisitCount,
                 BlobCount = db.RoomDataBlobs.Count(b => b.RoomId == r.Id),
             })
             .ToListAsync();
@@ -2520,12 +2523,12 @@ public class AdminController(
             .ToDictionary(x => x.PlayerId, x => x.Room!);
 
         var roomIds = currentRoomsByPlayer.Values.Select(r => r.RoomId).Distinct().ToList();
-        var roomNames = roomIds.Count == 0
-            ? new Dictionary<long, string>()
+        var roomsById = roomIds.Count == 0
+            ? null
             : await db.Rooms
                 .Where(r => roomIds.Contains(r.Id))
-                .Select(r => new { r.Id, r.Name })
-                .ToDictionaryAsync(r => r.Id, r => r.Name);
+                .Select(r => new { r.Id, r.Name, r.ImageName })
+                .ToDictionaryAsync(r => r.Id);
 
         var onlinePlayers = await db.Players
             .Where(p => onlineSet.Contains(p.Id))
@@ -2550,7 +2553,7 @@ public class AdminController(
         var onlinePlayerCards = onlinePlayers.Select(p =>
         {
             currentRoomsByPlayer.TryGetValue(p.Id, out var room);
-            roomNames.TryGetValue(room?.RoomId ?? 0, out var roomName);
+            var details = roomsById?.GetValueOrDefault(room?.RoomId ?? 0);
             return new
             {
                 p.Id,
@@ -2568,7 +2571,8 @@ public class AdminController(
                 CurrentRoom = room is null ? null : new
                 {
                     room.RoomId,
-                    Name = roomName ?? room.Name,
+                    Name = details?.Name ?? room.Name,
+                    ImageName = details?.ImageName,
                     room.SubRoomId,
                     // String — int64 past JS's 2^53 safe range (see the
                     // /instances comment).
@@ -2892,7 +2896,7 @@ public class AdminController(
     public async Task<ActionResult> GrantCurrency(long id, [FromBody] CurrencyRequest body)
     {
         var newBalance = await level.GrantCurrencyAsync(
-            id, body.CurrencyType, body.Amount, body.Reason ?? "admin_grant");
+            id, body.CurrencyType, body.Amount, body.Reason ?? "admin_grant", isPurchase: false);
         await LogAsync("grant_currency", "player", id,
             $"type={body.CurrencyType} amount={body.Amount}");
         await db.SaveChangesAsync();
@@ -2936,7 +2940,7 @@ public class AdminController(
         // redundant blank-account push ("Orphan player account (0)").
         await notifications.AccountChanged(p);
 
-        return Ok(new { p.Id, p.Level, p.XP });
+        return Ok(new { p.Id, p.Level, Xp = p.XP });
     }
 
     /// <summary>Insert one <see cref="CheerEntity"/> row per cheer Type
@@ -3158,12 +3162,13 @@ public class AdminController(
     public sealed record SendGiftRequest(
         string? AvatarItemGuid,
         int? AvatarItemType,    // 0 = Outfit, 1 = HairDye (per RecNet.Avatars+AvatarItemType)
-        int? CurrencyType,      // 1 = Tokens, 2 = Coins (0 = none)
+        int? CurrencyType,      // 1 = Laser Tag tickets, 2 = Tokens (0 = none)
         int? Currency,
         int? Xp,
         int? Level,
         string? Message,
-        int? Rarity);           // 0 Common, 10 Uncommon, 20 Rare, 30 Epic, 50 Legendary
+        int? Rarity,            // 0 Common, 10 Uncommon, 20 Rare, 30 Epic, 50 Legendary
+        Guid? RequestId = null); // the same id again answers with the gift already sent
 
     /// <summary>POST <c>api/admin/v1/players/{id}/gift</c> — drop a
     /// <see cref="GiftPackageEntity"/> into the recipient's gift inbox.
@@ -3183,6 +3188,7 @@ public class AdminController(
     {
         var recipient = await db.Players.FirstOrDefaultAsync(p => p.Id == id);
         if (recipient is null) return NotFound();
+        if (await SentGiftAsync(id, body.RequestId) is { } sent) return sent;
 
         var hasItem     = !string.IsNullOrWhiteSpace(body.AvatarItemGuid);
         var hasCurrency = body.CurrencyType is int ct && ct > 0 && body.Currency is int c && c > 0;
@@ -3245,13 +3251,21 @@ public class AdminController(
             PackageMaterial = string.Empty,
             IsValid = true,
             SupportsCurrentPlatform = true,
+            RequestId = body.RequestId,
         };
         db.GiftPackages.Add(gift);
         await LogAsync("send_gift", "player", id,
             $"item={(hasItem ? gift.AvatarItemDescOrHairDyeDesc : "-")} " +
             $"currency={(hasCurrency ? $"{gift.CurrencyType}×{gift.Currency}" : "-")} " +
             $"xp={gift.Xp} level={gift.Level}");
-        await db.SaveChangesAsync();
+        try { await db.SaveChangesAsync(); }
+        catch (DbUpdateException) when (body.RequestId is not null)
+        {
+            // The first try was still running and got there before this one.
+            db.ChangeTracker.Clear();
+            if (await SentGiftAsync(id, body.RequestId) is { } already) return already;
+            throw;
+        }
 
         // GiftPackageReceivedImmediate (31), NOT GiftPackageReceived (30).
         // GiftManager.OnGiftPackageReceivedEvent (GiftManager.txt:501) takes
@@ -3266,6 +3280,15 @@ public class AdminController(
             DorkNet.Server.Controllers.API.Avatar.V2.AvatarGiftsController.ToWire(gift));
 
         return Ok(new { gift.Id, gift.RecipientPlayerId });
+    }
+
+    private async Task<ActionResult?> SentGiftAsync(long recipientId, Guid? requestId)
+    {
+        if (requestId is null) return null;
+        var gift = await db.GiftPackages.AsNoTracking()
+            .Where(g => g.RecipientPlayerId == recipientId && g.RequestId == requestId)
+            .Select(g => new { g.Id, g.RecipientPlayerId }).FirstOrDefaultAsync();
+        return gift is null ? null : Ok(gift);
     }
 
     /// <summary>Pad a bare avatar item GUID with three empty default
@@ -3435,6 +3458,23 @@ public class AdminController(
             });
         }
 
+        // When the player who has been here longest came in. Not the first join
+        // on record: public instance ids are used again after a room empties.
+        var instanceIds = grouped.Keys.ToList();
+        var joins = await db.PlayerActivity
+            .Where(a => a.Kind == PlayerActivityEntity.Room
+                && instanceIds.Contains(a.InstanceId) && onlineIds.Contains(a.PlayerId))
+            .GroupBy(a => new { a.InstanceId, a.PlayerId })
+            .Select(g => new { g.Key.InstanceId, g.Key.PlayerId, At = g.Max(a => a.At) })
+            .ToListAsync();
+        foreach (var (instanceId, group) in grouped)
+        {
+            var here = group.Participants.Select(p => p.Id).ToHashSet();
+            var first = joins.Where(j => j.InstanceId == instanceId && here.Contains(j.PlayerId))
+                .Min(j => (DateTime?)j.At);
+            if (first is DateTime at) group.Since = DateTime.SpecifyKind(at, DateTimeKind.Utc);
+        }
+
         return Ok(grouped.Values
             .OrderByDescending(g => g.Participants.Count)
             .ThenBy(g => g.RoomName));
@@ -3454,6 +3494,9 @@ public class AdminController(
         public string Location { get; set; } = "";
         public int MaxCapacity { get; set; }
         public bool IsPrivate { get; set; }
+        /// <summary>When the player here longest came in; null until that
+        /// join has been saved.</summary>
+        public DateTime? Since { get; set; }
         public List<InstanceParticipant> Participants { get; set; } = new();
     }
 
