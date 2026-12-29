@@ -43,82 +43,107 @@ internal static class QuestTeamSize
 {
     private const BindingFlags BF = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
 
-    // 2023 spawn path (verified in the March-2023 ISIL): the spawn driver
-    // HCPLAILIHEL reads the team-player index from the roster entry
-    // (GameTeamManager/BNBIBPFPJPJ.JPIHHGBLLNG()) and passes it straight into
-    // the KMPAOJGOOCH spawn-point filter. December's intermediate helpers are
-    // gone from this path — the out-param resolver is inlined (zero call
-    // sites), and GetTeamPlayerIndex is only called by Charades/RecRally, so
-    // normalizing it would touch non-quest games. The KMPAOJGOOCH index
-    // argument is the single choke point: normalize it in a prefix and keep
-    // the empty-filter relax postfix as the backstop.
-    public static bool TryPatchSpawnIndexNormalizers(HarmonyLib.Harmony harmony)
-    {
-        return TryPatchRequiredSpawnIndexNormalizer(harmony);
-    }
+    // ── 2023 spawn path (March-2023 ISIL) ───────────────────────────────────
+    // GameSpawnManager.HCPLAILIHEL picks a player's spawn point. Only the
+    // master calls it (MasterRespawnPlayer / RpcMasterRequestPlayerRespawn),
+    // so this half of the fix is host-side too. It reads the
+    // player's team and team-player index from the roster entry
+    // (GameTeamManager.APPIMMDJDGL → BNBIBPFPJPJ.OJKKEHPBIHD / .JPIHHGBLLNG)
+    // and hands them to the filter
+    //   KMPAOJGOOCH(IReadOnlyList<GameSpawnPoint> source, KHEIDCNDMDM team,
+    //               NBCOFGIKKHM index, EGGHLCBFBBC tag, bool useTag,
+    //               bool spectator, HNNPBGDBEIE mode, List<GameSpawnPoint> output)
+    // which clears `output`, then keeps each point that passes ALL of:
+    //   • the point's own active/state check (pre-game lobby vs playing),
+    //   • SupportsGameMode(mode),
+    //   • spectator flag == spectator,
+    //   • team    == -1 or point.team  (@0x8C) == -1 or point.team  == team,
+    //   • index   == -1 or point.index (@0x90) == -1 or point.index == index,
+    //   • the custom tag (@0x94) when useTag is set.
+    // If the output is empty, HCPLAILIHEL logs "Filtered out all possible
+    // spawn points for player … due to spawn point requirement tests. Falling
+    // back to arbitrary spawn point." and picks from the RAW source list —
+    // which still holds the pre-game lobby points.
+    //
+    // RRO quest maps only carry start points for index 0-3. With the team cap
+    // raised, player 5+ gets INDEX_4+, every quest start point fails the index
+    // test, and the arbitrary fallback can drop them back in the lobby when
+    // the quest starts. (The earlier backstop copied the raw source into the
+    // output, which had the same lobby problem.)
+    //
+    // FIX: POSTFIX the filter. When the output came back empty for an index
+    // ≥ 4, run the client's own filter again with ANY_INDEX (-1). That skips
+    // ONLY the index test — state, game mode, spectator, team and tag still
+    // apply — so the extra players get the real quest start points and the
+    // normal overlap pass/selection mode carries on from there.
+    private const int AnyIndex = -1;           // NBCOFGIKKHM.ANY_INDEX
+    private const int BakedQuestSpawnSlots = 4; // INDEX_0 … INDEX_3
+    private const int SpawnIndexArg = 2;
+    private const int SpawnOutputArg = 7;
 
-    private static bool TryPatchRequiredSpawnIndexNormalizer(HarmonyLib.Harmony harmony)
+    [ThreadStatic] private static bool _refiltering;
+    private static MethodInfo? _spawnFilter;
+    private static Type? _spawnIndexType;
+    private static bool _spawnFilterResolved;
+
+    // POSTFIX on GameSpawnManager.KMPAOJGOOCH. `__args` (boxed, by position)
+    // is used instead of named/indexed parameters: the obfuscated names are
+    // unreliable in the generated interop metadata and the index argument is
+    // an interop enum.
+    public static void RefilterExtraPlayerSpawn_Postfix(object __instance, object[] __args)
     {
+        if (_refiltering) return;
         try
         {
-            var spawnType = Mod.ResolveType("GameSpawnManager");
-            var indexType = Mod.ResolveType("NBCOFGIKKHM");
-            if (spawnType is null || indexType is null)
-            {
-                Mod.Log.Warning("[patch-miss] GameSpawnManager.KMPAOJGOOCH index normalizer: type not found");
-                return false;
-            }
+            if (Mod.Cfg.QuestMaxTeamSize <= BakedQuestSpawnSlots) return;
+            if (__instance is null || __args is null || __args.Length <= SpawnOutputArg) return;
 
-            var target = AccessTools.Method(spawnType, "KMPAOJGOOCH");
-            if (target is null)
-            {
-                Mod.Log.Warning("[patch-miss] GameSpawnManager.KMPAOJGOOCH index normalizer");
-                return false;
-            }
+            var output = __args[SpawnOutputArg];
+            if (output is null || Count(output) > 0) return;
 
-            var patch = typeof(QuestTeamSize)
-                .GetMethod(nameof(NormalizeRequiredSpawnIndex_Prefix), BindingFlags.Public | BindingFlags.Static)!
-                .MakeGenericMethod(indexType);
-            harmony.Patch(target, prefix: new HarmonyMethod(patch));
-            return true;
+            var index = Convert.ToInt32(__args[SpawnIndexArg]);
+            if (index < BakedQuestSpawnSlots) return;
+
+            if (!ResolveSpawnFilter()) return;
+
+            var retry = (object[])__args.Clone();
+            retry[SpawnIndexArg] = Enum.ToObject(_spawnIndexType!, AnyIndex);
+            _refiltering = true;
+            try { _spawnFilter!.Invoke(__instance, retry); }
+            finally { _refiltering = false; }
+
+            var found = Count(output);
+            Mod.Log.Msg(found > 0
+                ? $"[questsize] spawn index {index} matched no quest spawn point; re-filtered with ANY_INDEX -> {found} point(s)"
+                : $"[questsize] spawn index {index} matched no quest spawn point and ANY_INDEX found none either (game falls back to an arbitrary point)");
         }
         catch (Exception ex)
         {
-            Mod.Log.Error($"[patch-fail] GameSpawnManager.KMPAOJGOOCH index normalizer: {ex.Message}");
+            Mod.Log.Warning($"[questsize] spawn re-filter failed: {ex.Message}");
+        }
+    }
+
+    private static bool ResolveSpawnFilter()
+    {
+        if (_spawnFilterResolved) return _spawnFilter is not null && _spawnIndexType is not null;
+        _spawnFilterResolved = true;
+        var spawnType = Mod.ResolveType("GameSpawnManager");
+        _spawnIndexType = Mod.ResolveType("NBCOFGIKKHM");
+        _spawnFilter = spawnType is null ? null : AccessTools.Method(spawnType, "KMPAOJGOOCH");
+        if (_spawnFilter is null || _spawnIndexType is null || !_spawnIndexType.IsEnum)
+        {
+            Mod.Log.Warning("[questsize] spawn re-filter unavailable: GameSpawnManager.KMPAOJGOOCH / NBCOFGIKKHM not found");
+            _spawnFilter = null;
             return false;
         }
-    }
-
-    // PREFIX on GameSpawnManager.KMPAOJGOOCH(..., NBCOFGIKKHM index, ...).
-    // The RRO quest scenes only have spawn points for indexes 0-3. After
-    // raising the quest team cap, players 5+ legitimately receive INDEX_4+,
-    // but those values cannot match any baked quest spawn point. Normalize
-    // just the index the spawn-point filter compares against; the actual team
-    // roster/cap remains raised.
-    public static void NormalizeRequiredSpawnIndex_Prefix<T>(ref T __2) where T : struct
-    {
-        try
-        {
-            if (Mod.Cfg.QuestMaxTeamSize <= 4) return;
-
-            var value = Convert.ToInt32(__2);
-            if (!TryNormalizeIndex(value, out var normalized)) return;
-
-            __2 = (T)Enum.ToObject(typeof(T), normalized);
-        }
-        catch (Exception ex)
-        {
-            Mod.Log.Warning($"[questsize] required spawn index normalize failed: {ex.Message}");
-        }
-    }
-
-    private static bool TryNormalizeIndex(int value, out int normalized)
-    {
-        normalized = value % 4;
-        return value >= 4;
+        return true;
     }
 
     // PREFIX on GameConfigurationAsset.FIFOMGAOOHH()  (asset → protobuf builder).
+    // Logs every config it sees once (name + team sizes) so a test session
+    // shows whether the quest's config name matched the allowlist.
+    private static readonly HashSet<string> _loggedConfigs = new();
+
     public static void Build_Prefix(object __instance)
     {
         try
@@ -127,62 +152,37 @@ internal static class QuestTeamSize
             if (target <= 0 || __instance is null) return;
 
             var name = GetMember(__instance, "Name") as string ?? "";
-            if (!IsAllowed(name)) return;
-
             var arr = GetMember(__instance, "TeamConfigurations");
             int len = ArrLen(arr);
-            if (len <= 0) return;
+            var before = new List<int>(len);
+            for (int i = 0; i < len; i++) before.Add(ReadInt(ArrItem(arr, i), "MaxTeamSize"));
 
+            var allowed = IsAllowed(name);
             int bumped = 0;
-            for (int i = 0; i < len; i++)
+            if (allowed)
             {
-                var elem = ArrItem(arr, i);     // boxed TeamConfiguration struct (copy)
-                if (elem is null) continue;
-                int cur = ReadInt(elem, "MaxTeamSize");
-                if (cur > 0 && cur < target &&
-                    WriteInt(elem, "MaxTeamSize", target) &&
-                    SetArrItem(arr!, i, elem))   // write the mutated struct back
-                    bumped++;
+                for (int i = 0; i < len; i++)
+                {
+                    var elem = ArrItem(arr, i);     // boxed TeamConfiguration struct (copy)
+                    if (elem is null) continue;
+                    int cur = ReadInt(elem, "MaxTeamSize");
+                    if (cur > 0 && cur < target &&
+                        WriteInt(elem, "MaxTeamSize", target) &&
+                        SetArrItem(arr!, i, elem))   // write the mutated struct back
+                        bumped++;
+                }
+            }
+
+            var key = $"{name}|{string.Join(",", before)}";
+            if (_loggedConfigs.Add(key))
+            {
+                var outcome = !allowed ? "not in QuestMaxTeamSizeRooms, left alone"
+                    : bumped > 0 ? $"bumped {bumped} team(s) to {target}"
+                    : "allowlisted, nothing below target";
+                Mod.Log.Msg($"[questsize] config '{name}' teams=[{string.Join(",", before)}]: {outcome}");
             }
         }
         catch (Exception ex) { Mod.Log.Warning($"[questsize] build prefix failed: {ex.Message}"); }
-    }
-
-    // POSTFIX on GameSpawnManager.KMPAOJGOOCH(..., outputList). That method
-    // filters spawn points by state/game-mode/spectator/team/team-player-index/
-    // custom-tag before the spawn selector runs. The RRO quest prefabs only
-    // have indexed start points for players 0-3; once we raise the team size,
-    // player index 4+ can filter every point out before the built-in overlap
-    // fallback has a chance to help.
-    //
-    // The caller (2023: HCPLAILIHEL) runs this filter, then if output.Count
-    // is still 0 it logs "due to spawn point requirement tests" and falls back
-    // to the unfiltered source list as an arbitrary spawn set. Filling the
-    // output list here keeps the normal overlap pass and spawn-selection mode
-    // alive instead of taking that bad arbitrary fallback.
-    //
-    // Harmony binds __0 and __7 by argument position: source list and output
-    // list. The obfuscated parameter names are not reliable in MelonLoader's
-    // generated IL2CPP metadata, which is why this intentionally avoids them.
-    // If the filtered output is empty, copy the already-selected candidate
-    // scene spawn list back into the output so extra players reuse baked quest
-    // spawn points instead of being left out in the void.
-    public static void RelaxEmptySpawnFilter_Postfix(object __0, object __7)
-    {
-        try
-        {
-            if (Mod.Cfg.QuestMaxTeamSize <= 4) return;
-            if (Count(__7) > 0) return;
-
-            var sourceCount = Count(__0);
-            if (sourceCount <= 0) return;
-
-            CopyListItems(__0, __7);
-        }
-        catch (Exception ex)
-        {
-            Mod.Log.Warning($"[questsize] spawn filter relax failed: {ex.Message}");
-        }
     }
 
     // ── allowlist matching (normalize: lowercase-alnum, strip filler) ──────
@@ -283,37 +283,4 @@ internal static class QuestTeamSize
         }
         return false;
     }
-
-    private static int CopyListItems(object? src, object? dst)
-    {
-        if (src is null || dst is null) return 0;
-
-        MethodInfo? add = null;
-        foreach (var method in dst.GetType().GetMethods())
-        {
-            if (method.Name != "Add") continue;
-            if (method.GetParameters().Length != 1) continue;
-            add = method;
-            break;
-        }
-        if (add is null) return 0;
-
-        var n = ArrLen(src);
-        var copied = 0;
-        for (var i = 0; i < n; i++)
-        {
-            var item = ArrItem(src, i);
-            if (item is null) continue;
-            try
-            {
-                add.Invoke(dst, new[] { item });
-                copied++;
-            }
-            catch { }
-        }
-        return copied;
-    }
-
-    private static string TypeName(object? value) =>
-        value?.GetType().FullName ?? "<null>";
 }

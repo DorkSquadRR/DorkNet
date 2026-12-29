@@ -228,9 +228,11 @@ public class Mod : MelonMod
             // Host-authoritative: the quest host must run the mod. See QuestTeamSize.
             TryPatchByName("RecRoom.Core.GameManagement.GameConfigurationAsset", "FIFOMGAOOHH",
                            prefix: nameof(QuestTeamSize.Build_Prefix));
-            QuestTeamSize.TryPatchSpawnIndexNormalizers(HarmonyInstance);
+            // Players 5+ get a team-player index (4+) that no baked quest
+            // start point carries; re-run the spawn filter with ANY_INDEX so
+            // they spawn in the quest instead of falling back to the lobby.
             TryPatchByName("GameSpawnManager", "KMPAOJGOOCH",
-                           postfix: nameof(QuestTeamSize.RelaxEmptySpawnFilter_Postfix));
+                           postfix: nameof(QuestTeamSize.RefilterExtraPlayerSpawn_Postfix));
         }
 
         // Title-screen auto-login: with no remembered account, open the
