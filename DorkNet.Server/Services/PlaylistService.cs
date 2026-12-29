@@ -28,12 +28,9 @@ public class PlaylistService(DorkNetDbContext db)
         IQueryable<PlaylistEntity> q = db.Playlists;
         if (!string.IsNullOrWhiteSpace(tag))
         {
-            var bareTag = tag.TrimStart('#').Trim();
+            var bareTag = RoomService.TagName(tag);
             if (bareTag.Length > 0)
-            {
-                var needle = $"%{bareTag}%";
-                q = q.Where(p => EF.Functions.Like(p.TagsCsv, needle));
-            }
+                q = q.Where(p => p.TagsCsv.ToLower().Contains(bareTag));
         }
         // Score is computed client-side after pulling rows because
         // EF's SQLite provider can't translate ordering expressions
@@ -66,10 +63,12 @@ public class PlaylistService(DorkNetDbContext db)
     public async Task<List<PlaylistEntity>> SearchAsync(string query, int take = 24)
     {
         if (string.IsNullOrWhiteSpace(query)) return new();
-        var needle = $"%{query}%";
+        var tagOnly = query.TrimStart().StartsWith('#');
+        var needle = tagOnly ? RoomService.TagName(query.Trim()) : query.Trim().ToLowerInvariant();
+        if (needle.Length == 0) return new();
         return await db.Playlists
-            .Where(p => EF.Functions.Like(p.Name, needle)
-                     || EF.Functions.Like(p.TagsCsv, needle))
+            .Where(p => p.TagsCsv.ToLower().Contains(needle)
+                     || (!tagOnly && p.Name.ToLower().Contains(needle)))
             .OrderByDescending(p => p.CheerCount)
             .Take(take)
             .ToListAsync();
@@ -328,9 +327,9 @@ public class PlaylistService(DorkNetDbContext db)
             var memberRooms = new List<long>();
             foreach (var lookupTag in entry.RoomLookupTags)
             {
-                var needle = $"%{lookupTag}%";
+                var needle = RoomService.TagName(lookupTag);
                 var ids = await db.Rooms
-                    .Where(r => !r.IsDormRoom && !r.HiddenFromBrowse && EF.Functions.Like(r.TagsCsv, needle))
+                    .Where(r => !r.IsDormRoom && !r.HiddenFromBrowse && r.TagsCsv.ToLower().Contains(needle))
                     .OrderByDescending(r => r.HotScore)
                     .Select(r => r.Id)
                     .Take(5)

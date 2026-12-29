@@ -450,10 +450,17 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
     public async Task<PlayerEntity?> GetByDeviceAsync(string? deviceId)
     {
         if (string.IsNullOrWhiteSpace(deviceId)) return null;
-        return await db.Players
-            .Include(p => p.Avatar)
-            .FirstOrDefaultAsync(p => p.DeviceId == deviceId);
+        return await LastUsedOnDevice(deviceId);
     }
+
+    /// <summary>One device can have several accounts; the one that was used
+    /// last is the one it gets back.</summary>
+    private Task<PlayerEntity?> LastUsedOnDevice(string deviceId) =>
+        db.Players
+            .Include(p => p.Avatar)
+            .Where(p => p.DeviceId == deviceId)
+            .OrderByDescending(p => p.LastSeenAt).ThenByDescending(p => p.CreatedAt)
+            .FirstOrDefaultAsync();
 
     /// <summary>
     /// Look up an existing account by deviceId, or create a new one if no
@@ -488,9 +495,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
                 : $"synthetic-{Guid.NewGuid():N}";
         }
 
-        var existing = await db.Players
-            .Include(p => p.Avatar)
-            .FirstOrDefaultAsync(p => p.DeviceId == deviceId);
+        var existing = await LastUsedOnDevice(deviceId);
 
         if (existing is not null)
         {
