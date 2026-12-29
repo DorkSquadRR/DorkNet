@@ -90,6 +90,7 @@ internal static unsafe class SteamVrLoading
 
     internal sealed class Bindings : WatchUi
     {
+        private static object? _screen, _bar;
         private readonly Type _manager, _texture;
         private readonly MethodInfo _setLogo, _setBar, _loadPixels, _apply, _getPixels, _setPixels, _width;
 
@@ -113,6 +114,17 @@ internal static unsafe class SteamVrLoading
             if (GetComponent.Invoke(ComponentGameObject.Invoke(anyManager, null), new[] { Il2CppTypeOf(_manager) }) is not { } found || IsNull(found)) return false;
             var manager = As(found, _manager);
 
+            // Once for each sign-in: the second time with the same pictures.
+            if (_screen is null || IsNull(_screen)) _screen = Screen();
+            if (_bar is null || IsNull(_bar)) _bar = Made(Side, Bar());
+            _setLogo.Invoke(manager, new[] { As(_screen, _texture) });
+            _setBar.Invoke(manager, new[] { As(_bar, _texture) });
+            return true;
+        }
+
+        /// <summary>The logo with room around it.</summary>
+        private object Screen()
+        {
             var logo = NewTexture.Invoke(new[] { 2, 2, Enum.ToObject(TextureFormat, Rgba32), false });
             LoadImage.Invoke(null, new[] { logo, Game.Bytes(TitleLogo.Png()) });
             var width = (int)_width.Invoke(logo, null)!;
@@ -121,11 +133,7 @@ internal static unsafe class SteamVrLoading
             _setPixels.Invoke(screen, new[] { (size - width) / 2, (size - width) / 2, width, width, _getPixels.Invoke(logo, null) });
             _apply.Invoke(screen, new object[] { false, false });
             Destroy.Invoke(null, new[] { logo });
-
-            var bar = Made(Side, Bar());
-            _setLogo.Invoke(manager, new[] { As(screen, _texture) });
-            _setBar.Invoke(manager, new[] { As(bar, _texture) });
-            return true;
+            return screen;
         }
 
         private const int Rgba32 = 4;
@@ -135,6 +143,7 @@ internal static unsafe class SteamVrLoading
             var texture = NewTexture.Invoke(new[] { size, size, Enum.ToObject(TextureFormat, Rgba32), false });
             fixed (byte* p = pixels) _loadPixels.Invoke(texture, new object[] { (IntPtr)p, pixels.Length });
             _apply.Invoke(texture, new object[] { false, false });
+            Keep(texture);
             return texture;
         }
     }

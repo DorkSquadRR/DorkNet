@@ -1,8 +1,12 @@
-// DorkNet's logo in place of Rec Room's on the title pages: choosing an
-// account, loading, connection errors, updates. All of them (21, counting the
-// upright ones) show one sprite, in a square image, so we look for it by name
-// in each title page the game opens.
-// (2023-03-21, UI bundles: RecRoomLogo_Sprite, "Title..." page prefabs)
+// DorkNet's logo in place of Rec Room's on the title pages (choosing an
+// account, loading, connection errors, updates) and on the screen between
+// rooms. The title pages (21, counting the upright ones) all show one sprite,
+// in a square image, so we look for it by name in each one the game opens. The
+// screen between rooms is made once, with two layouts: tips with pictures,
+// whose logo has a shadow drawn in, and text only. The game shows and hides
+// their logos but never sets another sprite.
+// (2023-03-21, UI bundles: RecRoomLogo_Sprite, "Title..." page prefabs;
+// (Startup) prefab: [LoadingScreen]; LoadingScreen.recroomLogo)
 //
 // dorknet-logo.png is the website's dorknet.svg, cropped to a square.
 using System;
@@ -14,7 +18,8 @@ namespace DorkNet.ClientMod;
 
 internal static class TitleLogo
 {
-    private const string Theirs = "RecRoomLogo_Sprite", Ours = "dorknet-logo.png";
+    private const string Ours = "dorknet-logo.png";
+    private static readonly string[] Theirs = { "RecRoomLogo_Sprite", "RecRoomLogo_Sprite_Shadow" };
     private const string TitlePart = "Page - Place Windowed Page Here"; // what every title page has
 
     private static Pictures? _ui;
@@ -22,9 +27,22 @@ internal static class TitleLogo
 
     /// <summary>Harmony postfix on RRUI.PageWrapper.Initialize(contents,
     /// parent, route).</summary>
-    public static void TitleOpened_Postfix(object __0)
+    public static void TitleOpened_Postfix(object __0) => Change(__0, ui =>
     {
-        if (_off || __0 is null) return;
+        var page = ui.GameObjectTransform.Invoke(__0, null)!;
+        return ui.Children(page).Any(c => ui.Name(c) == TitlePart) ? page : null;
+    });
+
+    /// <summary>Harmony postfix on LoadingScreen.Awake(): the screen between
+    /// rooms.</summary>
+    public static void LoadingScreenReady_Postfix(object __instance) =>
+        Change(__instance, ui => ui.ComponentTransform.Invoke(__instance, null));
+
+    /// <summary>Changes the logos below what <paramref name="find"/>
+    /// returns.</summary>
+    private static void Change(object? opened, Func<Pictures, object?> find)
+    {
+        if (_off || opened is null) return;
         try
         {
             var ui = _ui ??= new Pictures(Mod.ResolveType);
@@ -34,9 +52,7 @@ internal static class TitleLogo
                 Mod.Log.Warning($"[logo] off: this game version lacks {string.Join(", ", ui.Missing)}");
                 return;
             }
-            var page = ui.GameObjectTransform.Invoke(__0, null)!;
-            if (!ui.Children(page).Any(c => ui.Name(c) == TitlePart)) return;
-            if (ui.Replace(page, Theirs)) Mod.Log.Msg($"[logo] DorkNet's logo is on {ui.Name(page)}");
+            if (find(ui) is { } page && ui.Replace(page, Theirs)) Mod.Log.Msg($"[logo] DorkNet's logo is on {ui.Name(page)}");
         }
         catch (Exception ex)
         {
@@ -70,14 +86,16 @@ internal static class TitleLogo
             _width = M(T("UnityEngine.Texture"), "get_width");
         }
 
-        /// <summary>Puts the logo in the images that show this sprite.</summary>
-        public bool Replace(object page, string sprite)
+        /// <summary>Puts the logo in the images that show one of these
+        /// sprites.</summary>
+        public bool Replace(object page, string[] sprites)
         {
             var found = false;
             foreach (var image in PartsBelow(page, _image))
             {
-                if (_sprite.Invoke(image, null) is not { } shown || IsNull(shown) || _spriteName.Invoke(shown, null) as string != sprite) continue;
-                _setSprite.Invoke(image, new[] { _logo ??= Load() });
+                if (_sprite.Invoke(image, null) is not { } shown || IsNull(shown) || !sprites.Contains(_spriteName.Invoke(shown, null) as string)) continue;
+                if (_logo is null || IsNull(_logo)) _logo = Load();
+                _setSprite.Invoke(image, new[] { _logo });
                 found = true;
             }
             return found;

@@ -479,8 +479,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
     {
         private const int Light = 0, Dark = 1, DorkNet = 2, DorkNetLight = 3, // as in Options, and as saved
             SigningIn = -1,
-            PlayersOwn = 0, // settings of the account; 1 is those of this PC
-            KeepLoaded = 32; // HideFlags.DontUnloadUnusedAsset
+            PlayersOwn = 0; // settings of the account; 1 is those of this PC
 
         private static readonly Rgba UnusableTool = Rgba.Parse("c3cbdc99");
 
@@ -497,7 +496,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             ["tiler"] = ("tilerPaletteItems", "tilerPaletteType", "tilerPalette"),
         };
 
-        private readonly MethodInfo _config, _light, _setLight, _setDark, _clone, _keep, _settings, _loaded, _saved, _setTheme, _colorKeys, _setColorKeys, _find, _listeners, _repaint, _animated, _setAnimated;
+        private readonly MethodInfo _config, _light, _setLight, _setDark, _clone, _settings, _loaded, _saved, _setTheme, _colorKeys, _setColorKeys, _find, _listeners, _repaint, _animated, _setAnimated;
         private readonly Type _paletteType, _rootType, _keysType, _depthType;
         private readonly ConstructorInfo _newKey;
         private readonly FieldInfo[] _states;
@@ -514,7 +513,6 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             _paletteType = T("RRUI.Theme.Palette");
             var unityObject = T("UnityEngine.Object");
             _clone = M(unityObject, "Instantiate", "Object");
-            _keep = M(unityObject, "set_hideFlags", "HideFlags");
             var themes = T("BPBNFJELBCA");
             _settings = M(themes, "FNEOMKIMIBE");
             _loaded = M(T("GCIJEEDBMMC"), "OGMHHBCJNCJ", "CGPBNGPAHJH");
@@ -565,7 +563,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             LightenUnusableTools(_darkPalette);
             LightenUnusableTools(_dorkNetPalette);
             _dorkNetLightPalette = Made(light, dorkNetLight);
-            _keep.Invoke(light, new[] { Value(_keep, KeepLoaded) }); // the game may lose sight of it for a while
+            Keep(light); // the game may lose sight of it for a while
             _lightPalette = light;
             Prepare(Light);
             return true;
@@ -574,7 +572,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
         private object Made(object light, List<Style> styles)
         {
             var palette = As(_clone.Invoke(null, new[] { light })!, _paletteType);
-            _keep.Invoke(palette, new[] { Value(_keep, KeepLoaded) });
+            Keep(palette);
             foreach (var style in styles) Apply(palette, style);
             return palette;
         }

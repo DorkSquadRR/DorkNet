@@ -189,7 +189,7 @@ public class Mod : MelonMod
         public static bool   DarkMode = true;
 
         // DorkNet's logo in place of Rec Room's on the title, login and
-        // loading pages, and with the light theme's colours on the loading
+        // loading pages and the screen between rooms, and with the light theme's colours on the loading
         // screen SteamVR shows. See TitleLogo and SteamVrLoading.
         public static bool   DorkNetLogo = true;
     }
@@ -309,6 +309,7 @@ public class Mod : MelonMod
         if (Cfg.DorkNetLogo)
         {
             TryPatchByName("RRUI.PageWrapper", "Initialize", postfix: nameof(TitleLogo.TitleOpened_Postfix));
+            TryPatchByName("LoadingScreen", "Awake", postfix: nameof(TitleLogo.LoadingScreenReady_Postfix));
             TryPatchByName("RecRoom.Platforms.VRDeviceManager", "Awake", postfix: nameof(SteamVrLoading.HeadsetsReady_Postfix));
             TryPatchByName("Valve.VR.SteamVR_Skybox", "SetOverride", prefix: nameof(SteamVrLoading.Backdrop_Prefix));
         }
