@@ -645,16 +645,21 @@ internal sealed class WatchUi : Plex.Bindings
     public bool Held(object slider) => _held.Invoke(slider, null) is true;
     public void SliderUsable(object slider, bool usable) => _interactable.Invoke(slider, new object[] { usable });
 
-    public object Field(object node, string hint)
+    public object Field(object node)
     {
         // The VR keyboard drops every letter past the limit, and takes the
         // usual 0 for "none" literally.
-        const int limit = 64;
+        const int limit = 200; // an address can be long
         var field = PartBelow(node, _fieldType);
         _fieldLimit.Invoke(field, new object[] { limit });
         _setFieldText.Invoke(field, new object[] { "" });
-        if (_fieldHint.Invoke(field, null) is { } placeholder) _setText.Invoke(As(placeholder, _textType), new object[] { hint });
         return field;
+    }
+
+    /// <summary>What an empty field says.</summary>
+    public void FieldHint(object field, string hint)
+    {
+        if (_fieldHint.Invoke(field, null) is { } placeholder) _setText.Invoke(As(placeholder, _textType), new object[] { hint });
     }
 
     public string FieldText(object field) => _fieldText.Invoke(field, null) as string ?? "";

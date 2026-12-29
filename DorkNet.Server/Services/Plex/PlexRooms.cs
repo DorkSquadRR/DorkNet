@@ -21,7 +21,9 @@ public sealed record PlexViewing(long Title, string State, double Position, doub
 /// <summary>A title waiting its turn in a room.</summary>
 /// <param name="By">Who added it.</param>
 /// <param name="Suggested">Not in the queue until an owner takes it.</param>
-public sealed record PlexQueued(string Id, long Title, long By, bool Suggested);
+/// <param name="Video">A YouTube video's id, with its <paramref name="Name"/>;
+/// null for a Plex title.</param>
+public sealed record PlexQueued(string Id, long Title, long By, bool Suggested, string? Video = null, string? Name = null);
 
 /// <summary>The outcome of a subtitle search.</summary>
 public sealed record PlexFound(string Language, IReadOnlyList<PlexFoundSubtitles> Subtitles);
@@ -102,6 +104,12 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
     /// <summary>False when it wasn't stored.</summary>
     public bool SetOpenToAll(string instance, bool open) =>
         Edit<string>(OpenKey(instance), _ => open ? "open" : null, PlexLinks.Lifetime);
+
+    /// <summary>What a YouTube video is called, as the owner's game that
+    /// started it says: this server doesn't ask YouTube.</summary>
+    public string? Name(string instance, PlexLink link) => Get<string>(NameKey(instance, link.Title));
+
+    public void SetName(string instance, long title, string name) => Put(NameKey(instance, title), name, PlexLinks.Lifetime);
 
     /// <summary>What the last subtitle search in an instance found for a
     /// title. Plex knows these only for a while.</summary>
@@ -225,6 +233,7 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
     private static string RecordingKey(string instance, long title) => $"plex-recording:{title}:{instance}";
     private static string OpenKey(string instance) => $"plex-open:{instance}";
     private static string AddingKey(string instance, PlexLink link) => $"plex-adding:{link.Title}:{link.Kbps}:{instance}";
+    private static string NameKey(string instance, long title) => $"plex-name:{title}:{instance}";
     private static string FoundKey(string instance, long title) => $"plex-found:{title}:{instance}";
     private static string ReportKey(long playerId) => $"plex-viewer:{playerId}";
 

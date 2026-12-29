@@ -11,10 +11,12 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace DorkNet.ClientMod;
@@ -25,13 +27,15 @@ internal sealed unsafe class MpvPlayer : IDisposable
     private const int Alignment = 64;
     private const double SeekTimeoutSeconds = 20;
     private const double EnoughSeconds = 8; // loaded ahead before a room starts
+    private const double CutShortSeconds = 10; // before the end, for one that stopped too early
     private const ulong SeekReply = 1;
+    private const string Apart = "1"; // the sound track, when it's a file of its own
 
     private static readonly object LibraryLock = new();
     private static IntPtr _library;
 
     private readonly Action<string> _log;
-    private readonly string _url, _secret; // the secret is what mustn't be logged
+    private volatile string _secret = ""; // what mustn't be logged
     private readonly IntPtr _mpv;
     private readonly IntPtr _render;
     private readonly AutoResetEvent _wake = new(false);
@@ -42,6 +46,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
     // Written by the event thread.
     private volatile bool _loaded, _ended, _buffering, _seeking, _allRead;
     private volatile string? _error;
+    private bool _soundApart; // in a file of its own
     private double _position, _duration, _containerRate, _measuredRate, _ahead;
     private long _videoHeight;
     private volatile (string Type, int Id, int Place)[] _tracks = Array.Empty<(string, int, int)>();
@@ -68,16 +73,19 @@ internal sealed unsafe class MpvPlayer : IDisposable
             NativeLibrary.SetDllImportResolver(typeof(MpvPlayer).Assembly,
                 (name, _, _) => name == Native.Library ? library : IntPtr.Zero);
             var version = Native.mpv_client_api_version();
-            if (version >> 16 != 2) throw new InvalidOperationException($"libmpv has interface {version >> 16}.{version & 0xFFFF}, 2.x is needed");
+            // From mpv 0.38 on "loadfile" takes a place in the playlist, as Open uses it.
+            if (version >> 16 != 2 || (version & 0xFFFF) < 3)
+                throw new InvalidOperationException($"libmpv has interface {version >> 16}.{version & 0xFFFF}; 2.3 or a later 2.x is needed (mpv 0.38)");
             _library = library;
         }
     }
 
-    /// <summary>Starts loading, paused. <paramref name="log"/> may be called
-    /// from any thread, and never gets to see the address.</summary>
-    public MpvPlayer(string url, bool verifyTls, Action<string> log)
+    /// <summary>Paused, and without a video until <see cref="Open"/>. A
+    /// <see cref="Drawing"/> shows already. <paramref name="log"/> may be
+    /// called from any thread, and never gets to see an address.</summary>
+    public MpvPlayer(bool verifyTls, Action<string> log)
     {
-        (_url, _secret, _log) = (url, url.Split('?')[0], log);
+        _log = log;
         _mpv = Native.mpv_create();
         if (_mpv == IntPtr.Zero) throw new InvalidOperationException("mpv didn't start");
         try
@@ -143,7 +151,27 @@ internal sealed unsafe class MpvPlayer : IDisposable
         // A black picture until the first one is there, for Drawing. Not an
         // option above: it needs the renderer.
         Command(0, "set", "force-window", "immediate");
-        Command(0, "loadfile", url);
+    }
+
+    /// <summary>Starts loading a video. Once for each player.</summary>
+    /// <param name="sound">Where its sound is, when that's a file of its own.</param>
+    /// <param name="agent">The browser to ask as.</param>
+    /// <param name="part">Asks for this many bytes at a time, for servers that
+    /// send a whole file slowly.</param>
+    public void Open(string url, string? sound = null, string? agent = null, int part = 0)
+    {
+        (_secret, _soundApart) = (url.Split('?')[0], sound is not null);
+        if (agent is not null) Command(0, "set", "user-agent", agent);
+        if (part > 0)
+        {
+            // Depending on the build, one or the other does the downloading.
+            Command(0, "set", "stream-lavf-o", FormattableString.Invariant($"request_size={part}"));
+            Command(0, "set", "curl-max-request-size", part.ToString(CultureInfo.InvariantCulture));
+        }
+        // "%n%" says how long a value is, whatever is in it. The sound has to be
+        // picked: with autoload-files off, mpv doesn't take one from another file.
+        if (sound is null) Command(0, "loadfile", url);
+        else Command(0, "loadfile", url, "replace", "-1", $"aid={Apart},audio-files-append=%{Encoding.UTF8.GetByteCount(sound)}%{sound}");
     }
 
     /// <summary>The file is open, and its length and frame rate are known.</summary>
@@ -151,6 +179,8 @@ internal sealed unsafe class MpvPlayer : IDisposable
     /// <summary>Why it can't be played, or null.</summary>
     public string? Error => _error;
     public bool Ended => _ended;
+    /// <summary>It ended long before its end: the rest didn't come.</summary>
+    public bool CutShort => _loaded && _ended && !Seeking && Duration > 0 && Position < Duration - CutShortSeconds;
     public bool Buffering => _buffering;
 
     /// <summary>Enough is loaded from here on to play without stopping
@@ -254,7 +284,7 @@ internal sealed unsafe class MpvPlayer : IDisposable
     public void Sound(int? place)
     {
         if (place is int p) Select("audio", "aid", p);
-        else Command(0, "set", "aid", "auto");
+        else Command(0, "set", "aid", _soundApart ? Apart : "auto");
     }
 
     private void Select(string type, string property, int place)
@@ -426,6 +456,11 @@ internal sealed unsafe class MpvPlayer : IDisposable
                 Ask("duration", ref _duration);
                 Ask("container-fps", ref _containerRate);
                 _tracks = ReadTracks();
+                // It plays on without, and only says so in its log.
+                if (_soundApart && !_tracks.Any(t => t.Type == "audio")) _error ??= "its sound didn't open";
+                double playing = 0;
+                Ask("current-tracks/audio/id", ref playing);
+                if (_soundApart && playing == 0) _log("no sound is playing"); // no sound device, for one
                 _loaded = true;
                 break;
             case Native.EventCommandReply when e->Error < 0:
@@ -476,7 +511,13 @@ internal sealed unsafe class MpvPlayer : IDisposable
 
     /// <summary>The address opens the video for whoever has it, so it stays
     /// out of the log.</summary>
-    private string Clean(string text) => text.Replace(_secret, "<video>", StringComparison.OrdinalIgnoreCase);
+    private string Clean(string text)
+    {
+        text = AnyAddress.Replace(text, "<address>"); // all of it: YouTube's has the player's own address further on
+        return _secret is { Length: > 0 } secret ? text.Replace(secret, "<video>", StringComparison.OrdinalIgnoreCase) : text;
+    }
+
+    private static readonly Regex AnyAddress = new(@"https?://\S+", RegexOptions.CultureInvariant);
 
     private static string Text(IntPtr utf8) => Marshal.PtrToStringUTF8(utf8) ?? "";
 

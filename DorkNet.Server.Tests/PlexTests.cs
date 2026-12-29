@@ -621,7 +621,7 @@ public sealed partial class PlexTests
         using var fake = new FakePlex();
         using var factory = new DorkNetServerFactory();
         using var app = Host(factory, fake);
-        var cinema = await Cinema.OpenAsync(app, factory, fake);
+        var cinema = await Cinema.OpenAsync(app, factory);
         var (owner, guest) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: false));
         async Task<string[]> Continue(Viewer v) =>
             [.. (await v.Get("continue")).GetProperty("Items").EnumerateArray().Select(i => $"{i.GetProperty("Title").GetString()}: {i.GetProperty("Detail").GetString()}")];
@@ -662,7 +662,7 @@ public sealed partial class PlexTests
         using var fake = new FakePlex();
         using var factory = new DorkNetServerFactory();
         using var app = Host(factory, fake);
-        var cinema = await Cinema.OpenAsync(app, factory, fake);
+        var cinema = await Cinema.OpenAsync(app, factory);
         var (owner, guest) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: false));
         async Task<string[]> History(Viewer v) =>
             [.. (await v.Get("history")).GetProperty("Items").EnumerateArray().Select(i => $"{i.GetProperty("Title").GetString()}: {i.GetProperty("Detail").GetString()}")];
@@ -688,7 +688,7 @@ public sealed partial class PlexTests
         using var fake = new FakePlex();
         using var factory = new DorkNetServerFactory();
         using var app = Host(factory, fake);
-        var cinema = await Cinema.OpenAsync(app, factory, fake);
+        var cinema = await Cinema.OpenAsync(app, factory);
         var (owner, guest) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: false));
         var elsewhere = await cinema.EnterAsync(owner: false, instance: "there");
         var link = cinema.Links.Create(ConvertedMovie + 1);
@@ -726,7 +726,7 @@ public sealed partial class PlexTests
         using var factory = new DorkNetServerFactory();
         var clock = new Clock { Now = DateTimeOffset.UtcNow };
         using var app = Host(factory, fake, clock);
-        var cinema = await Cinema.OpenAsync(app, factory, fake);
+        var cinema = await Cinema.OpenAsync(app, factory);
         var (owner, second) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: true, instance: "there"));
         var link = cinema.Links.Create(DirectMovie);
         Task<HttpStatusCode> Search(string language) => owner.Status("room/subtitles/search", new { VideoUrl = link, Language = language });
@@ -831,7 +831,7 @@ public sealed partial class PlexTests
         using var fake = new FakePlex();
         using var factory = new DorkNetServerFactory();
         using var app = Host(factory, fake);
-        var cinema = await Cinema.OpenAsync(app, factory, fake);
+        var cinema = await Cinema.OpenAsync(app, factory);
         var (owner, second, guest) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: false));
         var pilot = cinema.Links.Create(new PlexLink(FakePlex.Episode, 0, DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds()));
         const string following = "A Show · S1 E2 · Second";
@@ -878,7 +878,7 @@ public sealed partial class PlexTests
         using var fake = new FakePlex();
         using var factory = new DorkNetServerFactory();
         using var app = Host(factory, fake);
-        var cinema = await Cinema.OpenAsync(app, factory, fake);
+        var cinema = await Cinema.OpenAsync(app, factory);
         var (owner, guest) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: false));
         async Task<string> Add(Viewer v, long title) => (await v.Post("room/queue", new { Title = title })).GetProperty("Result").GetString()!;
         async Task<List<JsonElement>> Queue() => [.. (await owner.Post("room/view", new { })).GetProperty("Queue").EnumerateArray()];
@@ -929,6 +929,129 @@ public sealed partial class PlexTests
         Assert.Empty(await Queue());
     }
 
+    // ── YouTube ──────────────────────────────────────────────────────────
+
+    private const string Clip = "dQw4w9WgXcQ", OtherClip = "-_kE-bpKQzA";
+
+    [Theory]
+    [InlineData(Clip, true)]
+    [InlineData(OtherClip, true)]
+    [InlineData("dQw4w9WgXcR", false)] // its last character has bits to spare
+    [InlineData("dQw4w9WgXc", false)]
+    [InlineData("dQw4w9WgXcQQ", false)]
+    [InlineData("dQw4w9 gXcQ", false)]
+    [InlineData("../../../ab", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void Only_youtube_ids_get_a_link(string? id, bool valid)
+    {
+        var clock = new Clock();
+        var links = new PlexLinks(Config(), clock);
+        var link = links.CreateVideo(id);
+        Assert.Equal(valid, link is not null);
+        if (link is null) return;
+
+        Assert.Matches($@"^youtube/{id}-\d+-[0-9a-f]{{20}}\.mp4$", link);
+        Assert.Equal(id, links.Open(link)!.Value.Video);
+        Assert.Null(links.Open(link.Replace(id!, "AAAAAAAAAAA")));
+        Assert.Null(links.Open(link.Replace("youtube/", "plex/")));
+        Assert.Null(links.Open(links.Create(DirectMovie).Replace("plex/", "youtube/")));
+        clock.Now += PlexLinks.Lifetime;
+        Assert.Null(links.Open(link));
+        Assert.Equal(id, links.Open(link, allowExpired: true)!.Value.Video);
+    }
+
+    [Fact]
+    public async Task Owners_play_youtube_videos_without_a_plex_server()
+    {
+        using var factory = new DorkNetServerFactory();
+        using var app = factory.WithWebHostBuilder(_ => { });
+        var cinema = await Cinema.OpenAsync(app, factory);
+        var (owner, guest) = (await cinema.EnterAsync(owner: true), await cinema.EnterAsync(owner: false));
+        async Task Turn(bool off)
+        {
+            using var scope = app.Services.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<ServerSettingsService>().SetYouTubeDisabledAsync(off);
+        }
+
+        var status = await guest.Get("status");
+        Assert.Equal((false, true), (status.GetProperty("Enabled").GetBoolean(), status.GetProperty("YouTube").GetBoolean()));
+        Assert.Equal(HttpStatusCode.Forbidden, await guest.Status("room/youtube", new { Video = Clip, Name = "A" }));
+        Assert.Equal(HttpStatusCode.Forbidden, await guest.Status("room/queue", new { Video = Clip, Name = "A" }));
+        Assert.Equal(HttpStatusCode.BadRequest, await owner.Status("room/youtube", new { Video = "nothing", Name = "A" }));
+        Assert.Equal(HttpStatusCode.NotFound, await owner.Status("room/queue", new { Title = DirectMovie }));
+
+        var play = await owner.Post("room/youtube", new { Video = Clip, Name = " A  song\n· live " + new string('x', 200) });
+        var link = play.GetProperty("Url").GetString()!;
+        var name = play.GetProperty("Title").GetString()!;
+        Assert.StartsWith("A song · live xxx", name);
+        Assert.Equal(120, name.Length);
+        Assert.Equal(name, (await guest.Post("nowplaying", new { VideoUrl = link })).GetProperty("Title").GetString());
+
+        // Everyone sees who watches it; there's nothing to pick.
+        Assert.Null(await owner.Report(link, "playing", 100));
+        await guest.Report(link, "failed", 0);
+        var view = await guest.Post("room/view", new { VideoUrl = link });
+        Assert.Equal(["failed", "playing"], view.GetProperty("Players").EnumerateArray().Select(p => p.GetProperty("State").GetString()).Order());
+        foreach (var none in new[] { "Subtitles", "Sounds", "Qualities", "Queue" }) Assert.Equal(0, view.GetProperty(none).GetArrayLength());
+        Assert.Equal(HttpStatusCode.NotFound, await owner.Status("room/quality", new { VideoUrl = link, Kbps = 0 }));
+        Assert.Equal(HttpStatusCode.NotFound, await owner.Status("room/choose", new { VideoUrl = link, Kind = "sound", Track = (long?)null }));
+        // Nobody waits for the one who can't play it.
+        var ready = await owner.Post("room/ready", new { VideoUrl = link });
+        Assert.Equal((2, 1, 1), (ready.GetProperty("Players").GetInt32(), ready.GetProperty("Watching").GetInt32(), ready.GetProperty("Ready").GetInt32()));
+
+        Assert.Equal("added", (await owner.Post("room/queue", new { Video = OtherClip, Name = "Next one" })).GetProperty("Result").GetString());
+        Assert.Equal("there", (await owner.Post("room/queue", new { Video = OtherClip, Name = "Again" })).GetProperty("Result").GetString());
+        Assert.Equal("Next one", await guest.Report(link, "playing", 1310));
+
+        // While it's off, nothing new starts.
+        await Turn(off: true);
+        Assert.Equal(HttpStatusCode.NotFound, (await guest.Client.GetAsync(guest.Api + "status")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, await owner.Status("room/youtube", new { Video = Clip, Name = "A" }));
+        await Turn(off: false);
+
+        var next = await owner.Next(link);
+        Assert.Equal(OtherClip, cinema.Links.Open(next)!.Value.Video);
+        Assert.Equal("Next one", (await guest.Post("nowplaying", new { VideoUrl = next })).GetProperty("Title").GetString());
+        Assert.Equal(0, (await owner.Post("room/view", new { VideoUrl = next })).GetProperty("Queue").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Titles_and_youtube_videos_share_a_queue()
+    {
+        using var fake = new FakePlex();
+        using var factory = new DorkNetServerFactory();
+        using var app = Host(factory, fake);
+        var cinema = await Cinema.OpenAsync(app, factory);
+        var owner = await cinema.EnterAsync(owner: true);
+        await owner.Post("room/queue", new { Video = Clip, Name = "A song" });
+        await owner.Post("room/queue", new { Title = DirectMovie });
+        async Task<IEnumerable<string?>> Queue() =>
+            (await owner.Post("room/view", new { })).GetProperty("Queue").EnumerateArray().Select(q => q.GetProperty("Title").GetString()).ToList();
+        async Task Turn(bool off)
+        {
+            using var scope = app.Services.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<ServerSettingsService>().SetYouTubeDisabledAsync(off);
+        }
+
+        Assert.Equal(["A song", "Direct File"], await Queue());
+        await Turn(off: true);
+        Assert.Equal(["Direct File"], await Queue());
+        Assert.Equal(HttpStatusCode.Forbidden, await owner.Status("room/youtube", new { Video = Clip, Name = "A" }));
+        await Turn(off: false);
+
+        var first = await owner.Next("", now: true);
+        Assert.Equal(Clip, cinema.Links.Open(first)!.Value.Video);
+        Assert.Equal(DirectMovie, cinema.Links.Read(await owner.Next(first!)));
+        Assert.Empty(await Queue());
+        // A video leaves nothing in the library's history.
+        await owner.Report(first!, "playing", 600);
+        Assert.Equal(0, (await owner.Get("history")).GetProperty("Total").GetInt32());
+        Assert.DoesNotContain(fake.Requests, r => r.Contains(NumberOf(Clip)));
+    }
+
+    private static string NumberOf(string id) => YouTubeId.Number(id)!.Value.ToString();
+
     [Fact]
     public void The_next_link_is_given_again_when_nobody_used_it()
     {
@@ -953,7 +1076,7 @@ public sealed partial class PlexTests
     {
         public PlexLinks Links => app.Services.GetRequiredService<PlexLinks>();
 
-        public static async Task<Cinema> OpenAsync(WebApplicationFactory<Program> app, DorkNetServerFactory factory, FakePlex fake)
+        public static async Task<Cinema> OpenAsync(WebApplicationFactory<Program> app, DorkNetServerFactory factory)
         {
             using var scope = app.Services.CreateScope();
             var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();

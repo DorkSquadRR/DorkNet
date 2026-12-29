@@ -3611,6 +3611,9 @@ namespace DorkNet.Server.Migrations
                         .HasColumnType("TEXT")
                         .HasDefaultValue("");
 
+                    b.Property<bool>("YouTubeDisabled")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("Id");
 
                     b.ToTable("ServerSettings");
