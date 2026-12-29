@@ -294,7 +294,10 @@ verified against the binary before the change, and the full test suite passes.
 | `api/externalfriendinvite/v1/get*referrers` | objects where the client reads a bare id array | bare Int32 array |
 | `GET account/search` | bound `query`; client sends `name` — always empty | accepts both |
 | `PUT account/me/birthday` | POST-only (405) | PUT added |
-| `DELETE cachedlogin/current` | GET-only (405) | DELETE added |
+| `DELETE cachedlogin/current` | GET-only (405); later an object, and nothing was forgotten | forgets every device of the account and answers a bare `true`; `false` for an account without a password, which could never be opened again |
+| `connect/token` `cached_login` grant, `POST api/platformlogin/cached/{id}` | opened any account by its number | only from a device the account was used on (`DeviceId` or `PlayerDevices`); the platform id counts only for an account with no password that is not admin or developer. Refusal: `connect/token` 400 `invalid_grant` + `account creation blocked: ` + the text to show; the older route a bare 401 |
+| `GET platformid/{id}` | the platform id of anyone | empty for somebody else's account that its platform id alone would open |
+| `DELETE api/platformlogin/cached` | cleared any account, without a login | one's own only |
 | `PUT api/players/v4/current/contact` | GET-only (405) | PUT added |
 | `PUT roominstance/{id}/markprivate` | POST-only (405) | PUT added |
 | `PUT roominstance/{id}/roomCode` | 405, and custom codes were discarded | PUT added; codes persist |
@@ -466,7 +469,7 @@ FLAGGED NON-ROUTE / PREFIX LITERALS
 | POST (2) | `api/sanitize/v1` | raw JSON body produced by UnityEngine.JsonUtility.ToJson(HPKNELJLNOJ/PurifyStringRequest). JsonUtility serializes FIELD names; those field names are not present as literals in the  | bare JSON string — the purified text (continuation is System.Action`1<String>, wrapped client-side into HPKNELJLNOJ/KKMLDOEOADJ(Boolean, String)) |
 | POST (2) | `api/sanitize/v1/isPure` | raw JSON body from JsonUtility.ToJson(HPKNELJLNOJ/IsStringPureRequest) — four fields set at :481-489 (two reference fields + two int/bool fields). Field names UNKNOWN (JsonUtility  | PJLCFFHLNAE object: {"IsPure": Boolean} (also "isPure"/"ispure") |
 | GET (0) | `api/versioncheck/v4` | query params: "v" (client version, from PAPLNIPKAMG version field), "p" (platform, Int32), "pid" (Int32) | HABAPHJMBEO/BFEAELMKAKM object: {"VersionStatus": Int32 (enum PHOGEIPMHOK), "UpdateNotificationStage": Int32 (enum MEHPMLBHDOJ)} — also versionStatus/versionstatus, updateNotificationStage/updatenotificationstage |
-| DELETE (4) | `cachedlogin/current` | none | response body deserialized through the generic FDKKOPAPDGF path but discarded by the caller (method returns LDGADANDBIO, a value-less promise) — treat as "status only" |
+| DELETE (4) | `cachedlogin/current` | none | bare boolean; `false` rejects the promise ("Unlink" fails) |
 | GET (0) | `cachedlogin/forplatformid/{0}/{1}` | {0} = platform as Int32 (enum HHJIBNMLOAC converted to int before boxing), {1} = platformId (String) | JSON array of LBNJFPOLCDL/MDGJJCFGJNF: {Platform: Int32 (enum HHJIBNMLOAC), PlatformId: String, AccountId: Int32, LastLoginTime: DateTime (non-nullable), RequirePassword: Boolean, RefreshToken: String} — each key also in |
 | POST (2) | `cachedlogin/forplatformids` | repeated form field "id" (String) — one entry per platform id | JSON array of LBNJFPOLCDL/MDGJJCFGJNF (same shape as cachedlogin/forplatformid); mapped client-side into List<BLOJAFNJPJI> |
 | POST (2) | `cachedlogin/migrate` | form fields: "legacyPlatformId" (String), "newPlatformId" (String) | body ignored (KDOPJCNKOOK); status only |
@@ -541,13 +544,9 @@ No route with an 'accounts/' + 'receives' segment exists anywhere in DorkNet.Ser
 
 **Fix.** Add GET /accounts/{accountId:long}/receives/{category} (category as an opaque {category} string segment — the enum member name is not recoverable, do NOT constrain it) returning Content("true","application/json"), in PlatformNotificationsController or AccountsController.
 
-##### `DELETE cachedlogin/current` — VERB_MISMATCH (degraded)
+##### `DELETE cachedlogin/current` — FIXED
 
-Client sign-out / 'forget this account' sends DELETE /cachedlogin/current (LBNJFPOLCDL.txt:4190, verb 4); server registers only [HttpGet] → 405 and the forget-account promise rejects.
-
-Handler: `DorkNet.Server\Controllers\Auth\AuthController.cs:328`
-
-**Fix.** Add [HttpDelete("/cachedlogin/current")] — resolve the bearer's player, clear its LastPlatform/LastPlatformId (so GetCachedLoginsAsync stops returning it), return 200.
+"Unlink" in the settings and on the title screen. See the table at the top for the answer.
 
 ##### `POST cachedlogin/forplatformids` — SHAPE_MISMATCH (degraded)
 

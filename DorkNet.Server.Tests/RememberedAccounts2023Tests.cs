@@ -1,0 +1,201 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using DorkNet.Server.Data;
+using DorkNet.Server.Data.Entities;
+using DorkNet.Server.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace DorkNet.Server.Tests;
+
+/// <summary>Which accounts open without a password on the title screen
+/// (<c>grant_type=cached_login</c>), and how they are forgotten again.</summary>
+public sealed class RememberedAccounts2023Tests(DorkNetServerFactory factory) : IClassFixture<DorkNetServerFactory>
+{
+    private readonly string _device = $"remembered-{Guid.NewGuid():N}";
+    private readonly string _platformId = $"{Random.Shared.NextInt64(10_000_000_000, 99_999_999_999)}";
+
+    /// <summary>Account numbers are public, so a remembered account must not
+    /// open for whoever names one.</summary>
+    [Fact]
+    public async Task A_remembered_account_opens_only_where_it_was_used()
+    {
+        using var client = Client();
+        var (id, _) = await CreateAsync(client, _platformId);
+        Assert.Equal(HttpStatusCode.OK, (await RememberedAsync(client, id, _platformId, _device)).StatusCode);
+
+        foreach (var platformId in new[] { "", "0", "1", "76561190000000000" })
+        {
+            using var refused = await RememberedAsync(client, id, platformId, "another-device");
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+            using var json = JsonDocument.Parse(await refused.Content.ReadAsStringAsync());
+            Assert.Equal("invalid_grant", json.RootElement.GetProperty("error").GetString());
+            using var old = await client.PostAsync($"/api/platformlogin/cached/{id}", new FormUrlEncodedContent(
+                new Dictionary<string, string> { ["platformId"] = platformId, ["deviceId"] = "another-device" }));
+            Assert.Equal(HttpStatusCode.Unauthorized, old.StatusCode);
+        }
+
+        // A new device with the same platform account, while there is no
+        // password to ask for. Once there is one, that device asks for it too.
+        Assert.Equal(HttpStatusCode.OK, (await RememberedAsync(client, id, _platformId, "second-device")).StatusCode);
+        await ChangeAsync(id, p => p.PasswordHash = BCrypt.Net.BCrypt.HashPassword("a-password", 4));
+        Assert.Equal(HttpStatusCode.BadRequest, (await RememberedAsync(client, id, _platformId, "second-device")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await RememberedAsync(client, id, "1", _device)).StatusCode);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_platform_id_alone_does_not_open_a_staff_account(bool admin)
+    {
+        using var client = Client();
+        var (id, _) = await CreateAsync(client, _platformId);
+        await ChangeAsync(id, p => { p.IsAdmin = admin; p.IsDeveloper = !admin; });
+        Assert.Equal(HttpStatusCode.BadRequest, (await RememberedAsync(client, id, _platformId, "another-device")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await RememberedAsync(client, id, _platformId, _device)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Nobody_else_is_told_a_platform_id_that_opens_the_account()
+    {
+        using var client = Client();
+        var (id, token) = await CreateAsync(client, _platformId);
+        using var other = await TestPlayer.SignInAsync(factory);
+        Assert.Equal($"\"{_platformId}\"", await GetAsync(client, token, $"/platformid/{id}"));
+        Assert.Equal("", (await other.GetAsync("accounts", $"platformid/{id}")).Body.GetString());
+
+        await ChangeAsync(id, p => p.PasswordHash = "set");
+        Assert.Equal(_platformId, (await other.GetAsync("accounts", $"platformid/{id}")).Body.GetString());
+    }
+
+    [Fact]
+    public async Task Unlinking_forgets_the_account_unless_it_would_be_lost()
+    {
+        using var client = Client();
+        var (id, token) = await CreateAsync(client, _platformId);
+        Assert.Equal("false", await UnlinkAsync(client, token));
+        Assert.Equal(HttpStatusCode.OK, (await RememberedAsync(client, id, _platformId, _device)).StatusCode);
+
+        var name = await ChangeAsync(id, p => p.PasswordHash = BCrypt.Net.BCrypt.HashPassword("a-password", 4));
+        Assert.Equal("true", await UnlinkAsync(client, token));
+        Assert.Equal("[]", await client.GetStringAsync($"/cachedlogin/forplatformid/0/{_platformId}"));
+        Assert.Equal(HttpStatusCode.BadRequest, (await RememberedAsync(client, id, _platformId, _device)).StatusCode);
+
+        // The next start makes a new account; with the password the old one is
+        // this device's account again.
+        Assert.NotEqual(id, (await CreateAsync(client, "1")).Id);
+        using (var back = await PasswordAsync(client, name))
+            Assert.Equal(HttpStatusCode.OK, back.StatusCode);
+        var (again, _) = await CreateAsync(client, "1");
+        Assert.Equal(id, again);
+    }
+
+    [Fact]
+    public async Task Nobody_else_can_make_the_server_forget_an_account()
+    {
+        using var client = Client();
+        var (id, _) = await CreateAsync(client, _platformId);
+        await ChangeAsync(id, p => p.PasswordHash = "set");
+        using var other = await TestPlayer.SignInAsync(factory);
+        Assert.Equal(HttpStatusCode.Unauthorized,
+            (await client.DeleteAsync($"/api/platformlogin/cached?accountId={id}")).StatusCode);
+        Assert.Equal(403, (await other.FormAsync(HttpMethod.Delete, "api", $"api/platformlogin/cached?accountId={id}")).Status);
+        Assert.Equal(HttpStatusCode.OK, (await RememberedAsync(client, id, _platformId, _device)).StatusCode);
+    }
+
+    /// <summary>A headset without its own Meta app has no remembered accounts:
+    /// its device id alone says which account it gets.</summary>
+    [Fact]
+    public async Task A_second_device_gets_the_account_it_logged_in_to()
+    {
+        using var client = Client();
+        var (id, _) = await CreateAsync(client, _platformId, _device + "-first");
+        var name = await ChangeAsync(id, p => p.PasswordHash = BCrypt.Net.BCrypt.HashPassword("a-password", 4));
+        var (owner, _) = await CreateAsync(client, "1");
+        Assert.NotEqual(id, owner);
+        Assert.Equal(HttpStatusCode.OK, (await PasswordAsync(client, name)).StatusCode);
+        Assert.Equal(id, (await CreateAsync(client, "1")).Id);
+
+        // The owner plays elsewhere meanwhile: that says nothing about this device.
+        await ChangeAsync(owner, p => p.LastSeenAt = DateTime.UtcNow.AddMinutes(5));
+        Assert.Equal(id, (await CreateAsync(client, "1")).Id);
+    }
+
+    private static Task<HttpResponseMessage> RememberedAsync(HttpClient client, long id, string platformId, string device) =>
+        client.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = "cached_login", ["account_id"] = $"{id}", ["client_id"] = "recroom",
+            ["platform"] = "0", ["platform_id"] = platformId, ["device_id"] = device,
+        }));
+
+    [Fact]
+    public async Task Accounts_from_before_get_their_own_device_recorded_once()
+    {
+        using var client = Client();
+        var (id, _) = await CreateAsync(client, "1");
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+        var players = scope.ServiceProvider.GetRequiredService<PlayerService>();
+        await db.PlayerDevices.Where(d => d.PlayerId == id).ExecuteDeleteAsync();
+
+        await players.BackfillCreationDevicesAsync();
+        await players.BackfillCreationDevicesAsync();
+
+        Assert.Equal(_device, (await db.PlayerDevices.SingleAsync(d => d.PlayerId == id)).DeviceId);
+    }
+
+    private async Task<string> ChangeAsync(long id, Action<PlayerEntity> change)
+    {
+        await using var scope = factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+        var player = await db.Players.SingleAsync(p => p.Id == id);
+        change(player);
+        await db.SaveChangesAsync();
+        return player.Username;
+    }
+
+    private static Task<string> UnlinkAsync(HttpClient client, string token) =>
+        SendAsync(client, token, HttpMethod.Delete, "/cachedlogin/current");
+
+    private static Task<string> GetAsync(HttpClient client, string token, string path) =>
+        SendAsync(client, token, HttpMethod.Get, path);
+
+    private static async Task<string> SendAsync(HttpClient client, string token, HttpMethod method, string path)
+    {
+        using var request = new HttpRequestMessage(method, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var response = await client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync();
+    }
+
+    private Task<HttpResponseMessage> PasswordAsync(HttpClient client, string name) =>
+        client.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = "password", ["username"] = name, ["password"] = "a-password", ["client_id"] = "recroom",
+            ["platform"] = "0", ["platform_id"] = _platformId, ["device_id"] = _device,
+        }));
+
+    /// <summary>What a device sends at its first start: it gets its account.</summary>
+    private async Task<(long Id, string Token)> CreateAsync(HttpClient client, string platformId, string? device = null)
+    {
+        using var response = await client.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["grant_type"] = "create_account", ["client_id"] = "recroom",
+            ["platform"] = "0", ["platform_id"] = platformId, ["device_id"] = device ?? _device,
+        }));
+        response.EnsureSuccessStatusCode();
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var token = json.RootElement.GetProperty("access_token").GetString()!;
+        await using var scope = factory.Services.CreateAsyncScope();
+        return (scope.ServiceProvider.GetRequiredService<AuthService>().ValidateToken(token)!.Value, token);
+    }
+
+    private HttpClient Client()
+    {
+        var client = factory.CreateClient(new() { AllowAutoRedirect = false });
+        client.BaseAddress = new Uri($"http://auth.{factory.ApexDomain}");
+        return client;
+    }
+}

@@ -186,6 +186,10 @@ public static class DatabaseBootstrap
         // state new accounts get. Idempotent.
         await playerService.BackfillStarterWalletsAsync();
 
+        // Which device an account was last used on, for accounts from before
+        // that was recorded.
+        await playerService.BackfillCreationDevicesAsync();
+
         // Backfill the per-player dorm room + DormStateEntity for any
         // legacy account that signed in via a path that didn't run
         // EnsurePersonalDormAsync. Without these rows the watch's

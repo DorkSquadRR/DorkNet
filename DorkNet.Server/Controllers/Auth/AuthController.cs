@@ -118,6 +118,13 @@ public class AuthController(
             if (picked is null)
                 return Unauthorized(new { error = "invalid_grant", error_description = "unknown account_id" });
 
+            if (!await playerService.MayOpenRememberedAsync(picked, effPlatformId, effDeviceId))
+            {
+                logger.LogWarning("[auth] cached_login for {PlayerId} refused: not a device it was used on", pickedId);
+                // Above 400 the client does not read the reason.
+                return BadRequest(new { error = "invalid_grant", error_description = UnknownDevice });
+            }
+
             // Orphan cleanup: if the watch just created a brand-new
             // account on account/create as part of its boot probe, but
             // the user actually picked a different cached account here,
@@ -137,6 +144,7 @@ public class AuthController(
 
             await TryAwardLoginXpAsync(picked.Id);
             await playerService.TagPlatformAsync(picked.Id, platform, effPlatformId);
+            await playerService.DeviceUsedAsync(picked.Id, effDeviceId);
             var (acc1, refr1) = authService.GenerateTokenPair(picked.Id);
             return TokenOk(acc1, refr1);
         }
@@ -162,6 +170,7 @@ public class AuthController(
             var approver = await playerService.GetByIdAsync(approverId);
             if (approver is null) return BadRequest(new { error = "invalid_grant" });
             await TryAwardLoginXpAsync(approver.Id);
+            await playerService.RememberDeviceAsync(approver.Id, effDeviceId, platform);
             var (accD, refrD) = authService.GenerateTokenPair(approver.Id);
             return TokenOk(accD, refrD);
         }
@@ -186,6 +195,7 @@ public class AuthController(
                 return BadRequest(new { error = "invalid_grant", error_description = "invalid login_token" });
             db.PlayerSettings.Remove(row);
             await db.SaveChangesAsync();
+            await playerService.RememberDeviceAsync(tokenAccountId, effDeviceId, platform);
             var (accL, refrL) = authService.GenerateTokenPair(tokenAccountId);
             return TokenOk(accL, refrL);
         }
@@ -231,6 +241,7 @@ public class AuthController(
             // finds this account — without this the watch's "remembered
             // accounts" prompt would stay empty after a manual sign-in.
             await playerService.TagPlatformAsync(byName.Id, platform, effPlatformId);
+            await playerService.RememberDeviceAsync(byName.Id, effDeviceId, platform);
             await TryAwardLoginXpAsync(byName.Id);
             var pair = authService.GenerateTokenPair(byName.Id);
             return TokenOk(pair.AccessToken, pair.RefreshToken);
@@ -274,6 +285,11 @@ public class AuthController(
 
         return TokenOk(access, refresh);
     }
+
+    // The client shows what follows "account creation blocked: " as it is
+    // (LBNJFPOLCDL.OOMKEBAJBGC), whatever it is about.
+    private const string UnknownDevice =
+        "account creation blocked: This account is new on this device. Log in with your username and password.";
 
     [HttpGet("/connect/userinfo")]
     public async Task<IActionResult> UserInfo()
@@ -376,9 +392,21 @@ public class AuthController(
         return Ok(results);
     }
 
-    // Sign-out / "forget this account" sends DELETE (LBNJFPOLCDL.txt:4190,
-    // verb 4); GET-only returned 405 and the forget-account promise rejected.
+    /// <summary>"Unlink" in the settings and on the title screen
+    /// (LBNJFPOLCDL.txt:4190, verb 4). The client reads a bare boolean and shows
+    /// an error for false, which is the answer for an account without a
+    /// password: it could never be opened again.</summary>
     [HttpDelete("/cachedlogin/current")]
+    public async Task<IActionResult> ForgetCurrentCachedLogin()
+    {
+        var auth = Request.Headers.Authorization.ToString();
+        if (!auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            || authService.ValidateToken(auth["Bearer ".Length..].Trim()) is not long playerId
+            || await playerService.GetByIdAsync(playerId) is not { } player)
+            return Unauthorized();
+        return Ok(await playerService.ForgetDevicesAsync(player));
+    }
+
     [HttpGet("/cachedlogin/current")]
     public async Task<IActionResult> CurrentCachedLogin()
     {

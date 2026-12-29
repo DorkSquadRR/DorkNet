@@ -611,6 +611,15 @@ hand it to the player, and they redeem it on the site's **`/join`** page —
 which creates their account bound to the device their game client
 reported, so the next launch logs straight in.
 
+### Remembered accounts
+
+The title screen opens an account without asking when it was used on that device
+before. On a new device the account wants its username and password. An account
+without a password also opens for the same Steam or Meta user on a new device,
+unless it is an admin or developer account, so set a password on accounts that
+matter. **Unlink account** in the settings makes the server forget all devices; it needs
+a password on the account, because nothing else would open it afterwards.
+
 ### Website and admin sign-in
 
 Optionally, players sign in to the website (and admins to the admin panel)
