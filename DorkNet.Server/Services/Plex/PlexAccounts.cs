@@ -292,11 +292,20 @@ public sealed partial class PlexAccounts(
     /// <summary>Throws <see cref="DbUpdateConcurrencyException"/> when the
     /// row was changed since it was read: asking Plex takes a while, and what
     /// it said may be about a server that isn't in use any more.</summary>
+    /// <summary>At most what the audit log keeps, without half a character.</summary>
+    public static string Shortened(string reason)
+    {
+        if (reason.Length <= MaxReason) return reason;
+        var end = MaxReason - 1;
+        if (char.IsHighSurrogate(reason[end - 1])) end--;
+        return reason[..end] + "…";
+    }
+
     /// <param name="reason">Empty for all libraries, or for no watcher.</param>
     private async Task SaveAsync(PlexAccountEntity? row, long adminId, string action, string reason, CancellationToken ct)
     {
         if (row is not null) row.UpdatedAt = DateTime.UtcNow;
-        db.AdminActions.Add(new AdminActionEntity { AdminPlayerId = adminId, Action = action, TargetType = "system", TargetId = 0, Reason = reason.Length > MaxReason ? reason[..(MaxReason - 1)] + "…" : reason });
+        db.AdminActions.Add(new AdminActionEntity { AdminPlayerId = adminId, Action = action, TargetType = "system", TargetId = 0, Reason = Shortened(reason) });
         await db.SaveChangesAsync(ct);
         await connections.ReloadAsync(ct);
     }

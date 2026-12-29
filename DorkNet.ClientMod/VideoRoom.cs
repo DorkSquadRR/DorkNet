@@ -134,6 +134,7 @@ internal static class VideoRoom
     {
         if (HoldOf(gadget) is not { } h) return;
         Holds.Remove(h);
+        h.Paused = false; // nor by a pause that is still on its way
         if (!b.IsNull(h.Gadget)) Plex.SetPlayback(b, h.Gadget, 2);
     }
 
@@ -163,8 +164,9 @@ internal static class VideoRoom
             (h.Still, h.Changed) = (true, now);
             Plex.Take(b, h.Gadget, () =>
             {
-                // Taking it can last: by now someone may have picked another video.
-                if (!Holds.Contains(h) || Plex.VideoUrl(b, h.Gadget) != h.Url) return;
+                // Taking it can last: by now someone may have picked another
+                // video, or everyone is ready. One to leave paused still has to be.
+                if (Plex.VideoUrl(b, h.Gadget) != h.Url || !Holds.Contains(h) && (!h.Paused || Waiting(h.Gadget))) return;
                 Plex.PutPlayback(b, h.Gadget, 1);
                 // Back to the first picture, for anyone who was quick to start.
                 if (b.Controls.Invoke(h.Gadget, null) is { } controls) b.SetFrame.Invoke(controls, new object[] { h.Frame });

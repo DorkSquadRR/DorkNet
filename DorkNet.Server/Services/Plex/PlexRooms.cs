@@ -246,6 +246,25 @@ public sealed class PlexRooms(PlayerPresenceService presence, TimeProvider time,
     public void Saved(long playerId, string library, long title, double position, bool watched) =>
         _local.Set(SavedKey(playerId, library, title), (position, watched), new MemoryCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(10) });
 
+    private readonly SemaphoreSlim[] _saving = Enumerable.Range(0, 64).Select(_ => new SemaphoreSlim(1)).ToArray();
+
+    /// <summary>Stores a viewer's place if it <see cref="Moved"/>. One at a
+    /// time for each viewer, so that what's remembered as saved is what was
+    /// stored last.</summary>
+    /// <param name="save">Whether that counts as watched; null when it
+    /// couldn't be stored.</param>
+    public async Task SavePlaceAsync(long playerId, string library, long title, double position, bool watched, Func<Task<bool?>> save, CancellationToken ct)
+    {
+        if (!Moved(playerId, library, title, position, watched)) return;
+        var turn = _saving[(int)((ulong)playerId % (ulong)_saving.Length)];
+        await turn.WaitAsync(ct);
+        try
+        {
+            if (Moved(playerId, library, title, position, watched) && await save() is { } seen) Saved(playerId, library, title, position, seen);
+        }
+        finally { turn.Release(); }
+    }
+
     private static string SavedKey(long playerId, string library, long title) => $"plex-saved:{playerId}:{library}:{title}";
 
     private sealed record Recording(string State, DateTimeOffset At);

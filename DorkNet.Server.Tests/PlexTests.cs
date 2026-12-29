@@ -1164,6 +1164,40 @@ public sealed partial class PlexTests
         Assert.False(rooms.Moved(1, "a", 7, 120, watched: true));
     }
 
+    [Fact]
+    public async Task What_is_remembered_as_saved_was_stored_last()
+    {
+        using var rooms = new PlexRooms(null!, TimeProvider.System, NullLogger<PlexRooms>.Instance);
+        var (stored, slow) = (new List<int>(), new TaskCompletionSource());
+        Task Save(int position, Task until) => rooms.SavePlaceAsync(1, "a", 7, position, watched: false, async () =>
+        {
+            stored.Add(position);
+            await until;
+            return false;
+        }, default);
+
+        var first = Save(100, slow.Task);
+        var second = Save(200, Task.CompletedTask);
+        Assert.Equal([100], stored); // the second waits
+        slow.SetResult();
+        await Task.WhenAll(first, second);
+        await Save(100, Task.CompletedTask); // back, and paused there
+        Assert.Equal([100, 200, 100], stored);
+
+        // Nothing is remembered of a place that couldn't be stored.
+        await rooms.SavePlaceAsync(1, "a", 8, 100, watched: false, () => Task.FromResult<bool?>(null), default);
+        Assert.True(rooms.Moved(1, "a", 8, 100, watched: false));
+    }
+
+    [Fact]
+    public void A_long_audit_reason_is_cut_between_characters()
+    {
+        var most = new string('a', 512);
+        Assert.Equal(most, PlexAccounts.Shortened(most));
+        Assert.Equal(most[..511] + "…", PlexAccounts.Shortened(most + "a"));
+        Assert.Equal(most[..510] + "…", PlexAccounts.Shortened(most[..510] + "😀b"));
+    }
+
     /// <summary>A room with people in it who may use the library.</summary>
     private sealed class Cinema(WebApplicationFactory<Program> app, string apex, long roomId)
     {

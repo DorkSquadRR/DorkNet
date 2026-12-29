@@ -120,9 +120,9 @@ public sealed class PlexRoomController(
         var library = plex.Library;
         var atEnd = length is > 0 and <= MaxSeconds && PlexHistory.IsWatched(TimeSpan.FromSeconds(length), position);
         // Not when an admin just picked another server: this may be of either.
-        if (!rooms.Moved(playerId, library, title, position, atEnd)
-            || await plex.GetItemAsync(title, ct) is not { } item || plex.Library != library) return;
-        rooms.Saved(playerId, library, title, position, await history.SaveAsync(playerId, library, item, position, ct));
+        await rooms.SavePlaceAsync(playerId, library, title, position, atEnd, async () =>
+            await plex.GetItemAsync(title, ct) is { } item && plex.Library == library
+                ? await history.SaveAsync(playerId, library, item, position, ct) : null, ct);
     }
 
     /// <summary>POST api/plex/v1/room/ready: how many players are in the
@@ -380,7 +380,8 @@ public sealed class PlexRoomController(
             || await plex.GetItemAsync(link.Title, ct) is not { } item) return NotFound();
         if (!rooms.Allow("add-subtitles", this.RequireCurrentPlayerId(), MaxAdded, TimeSpan.FromHours(1)))
             return StatusCode(StatusCodes.Status429TooManyRequests);
-        var before = await plex.SubtitleFilesAsync(link.Title, converted: link.Kbps > 0, ct);
+        // Of all versions: the room may change the quality before it's there.
+        var before = await plex.SubtitleFilesAsync(link.Title, converted: true, ct);
         await plex.DownloadSubtitlesAsync(item, found, ct);
         return rooms.SetAdding(instance, link, search.Language, before.Select(t => t.Id))
             ? Ok(new { Track = (long?)null }) : StatusCode(StatusCodes.Status503ServiceUnavailable);

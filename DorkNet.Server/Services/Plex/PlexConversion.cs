@@ -194,22 +194,12 @@ public sealed class PlexConversion
             {
                 _recent.Remove(part);
                 _recent.AddLast(part);
-                // Not one that's on its way: the next to ask would have it
-                // converted a second time. Nor the one asked for.
-                for (var node = _recent.First; node != _recent.Last && _recent.Count > RecentParts;)
-                {
-                    var (old, next) = (node!, node!.Next);
-                    if (!_parts.TryGetValue(old.Value, out var known) || known.IsCompleted)
-                    {
-                        _parts.Remove(old.Value);
-                        _recent.Remove(old);
-                    }
-                    node = next;
-                }
+                DropOld();
             }
             if (_parts.TryGetValue(part, out var loading) && !loading.IsFaulted && !loading.IsCanceled) return loading;
             // Not tied to the caller: another viewer may be waiting for it too.
             var task = Task.Run(async () => Build(part, await DemuxAsync(part, CancellationToken.None)));
+            _ = task.ContinueWith(_ => { lock (_lock) DropOld(); }, TaskScheduler.Default); // it couldn't be until now
             _ = task.ContinueWith(t =>
                 {
                     if (t.Exception!.GetBaseException() is not PlexConversionClosedException and var problem)
@@ -217,6 +207,23 @@ public sealed class PlexConversion
                 },
                 CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
             return _parts[part] = task;
+        }
+    }
+
+    /// <summary>Forgets the parts nobody asked for lately. Not one that's on
+    /// its way: the next to ask would have it converted a second time. Nor
+    /// the last one asked for. Under the lock.</summary>
+    private void DropOld()
+    {
+        for (var node = _recent.First; node != _recent.Last && _recent.Count > RecentParts;)
+        {
+            var (old, next) = (node!, node!.Next);
+            if (!_parts.TryGetValue(old.Value, out var known) || known.IsCompleted)
+            {
+                _parts.Remove(old.Value);
+                _recent.Remove(old);
+            }
+            node = next;
         }
     }
 
