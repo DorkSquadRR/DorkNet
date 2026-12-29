@@ -18,7 +18,7 @@ internal sealed class OldWatchUi : WatchUi
     private readonly MethodInfo _setKeyClick, _setBaseColor, _pressed, _pointedAt;
     private readonly MethodInfo _oldWholeSteps, _slid, _slideMoved, _slideLeft;
     private readonly MethodInfo _fontSize, _autoSize, _smallest, _largest, _align;
-    private readonly MethodInfo _cut, _setScale;
+    private readonly MethodInfo _cut, _setScale, _setPosition;
     private readonly ConstructorInfo _newKeyClick, _newSlid, _newSlide, _newVector3;
     private readonly Type _pageType, _homeType, _headerType, _keyType, _keyBase, _slider3dType, _handleType;
 
@@ -69,6 +69,7 @@ internal sealed class OldWatchUi : WatchUi
         _cut = M(_pictureType, "set_uvRect", "Rect");
         _setScale = M(T("UnityEngine.Transform"), "set_localScale", "Vector3");
         _newVector3 = C(T("UnityEngine.Vector3"), "Single", "Single", "Single");
+        _setPosition = M(_rectType, "set_anchoredPosition3D", "Vector3");
     }
 
     // ── The watch ─────────────────────────────────────────────────────────
@@ -167,6 +168,11 @@ internal sealed class OldWatchUi : WatchUi
         _cut.Invoke(PartBelow(node, _pictureType), new[] { _newRect.Invoke(new object[] { 0f, 0f, 1f, 1f }) });
 
     public void Scale(object node, float scale) => _setScale.Invoke(node, new[] { _newVector3.Invoke(new object[] { scale, scale, scale }) });
+
+    /// <summary>Puts what is on a button in front of its face, as far as the
+    /// button's own text. The face is solid: level with it, a picture flickers
+    /// or is hidden. Placing the node later keeps this.</summary>
+    public void InFront(object node) => _setPosition.Invoke(As(node, _rectType), new[] { _newVector3.Invoke(new object[] { 0f, 0f, -1f }) });
 
     public override object Picture(object node, byte[] image)
     {

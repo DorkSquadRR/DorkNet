@@ -60,6 +60,7 @@ internal static partial class VideoWatchPage
     private const int MaxWords = 64, PageSize = 60, MaxDownloads = 6, MaxKeptPictures = 200;
 
     private static WatchUi? _ui;
+    private static bool _triedEarly;
     private static object? _route;
     private static bool _off;
 
@@ -139,7 +140,7 @@ internal static partial class VideoWatchPage
 
     public static void Tick()
     {
-        if (_off || _ui is not { } ui) return;
+        if (_off || (_ui ?? EarlyUi()) is not { } ui) return;
         try
         {
             Pages.RemoveAll(p => !ui.Alive(p.Contents));
@@ -186,12 +187,27 @@ internal static partial class VideoWatchPage
         }
     }
 
-    private static WatchUi? Ui()
+    /// <summary>The old watch's pages don't come by PageOpened_Postfix, so
+    /// this can't wait for one of the new watch's.</summary>
+    private static WatchUi? EarlyUi()
+    {
+        if (_triedEarly) return null;
+        _triedEarly = true;
+        try { return Ui(early: true); }
+        catch (Exception ex) // the first page of the new watch tries again
+        {
+            Mod.Log.Warning($"[watch] not ready yet: {(ex.InnerException ?? ex).Message}");
+            return null;
+        }
+    }
+
+    private static WatchUi? Ui(bool early = false)
     {
         if (_ui is not null) return _ui;
         var ui = new WatchUi(Mod.ResolveType);
         if (ui.Missing.Count > 0)
         {
+            if (early) return null; // the game may still be loading its parts
             _off = true;
             Mod.Log.Warning($"[watch] off: this game version lacks {string.Join(", ", ui.Missing)}");
             return null;

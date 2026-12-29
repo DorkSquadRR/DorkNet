@@ -51,6 +51,8 @@ internal static partial class VideoWatchPage
         _lookAtOld = now + OldLookSeconds;
         try
         {
+            // The game takes the watch away between two looks, on the way to another room.
+            if (_oldPage is not null && !ui.Alive(_oldPage.Node)) DropOldPage();
             var watch = ui.OldWatch();
             if (watch is null)
             {
@@ -71,7 +73,6 @@ internal static partial class VideoWatchPage
             }
             var top = _old.Top(watch);
             _oldHome = top is not null && _old.IsHome(top) ? top : null;
-            if (_oldPage is not null && !_old.Alive(_oldPage.Node)) _oldPage = null; // the watch is another one now
             if (_oldPage is not null) _oldPage.Shown = top is not null && WatchUi.Same(top, _oldPage.Node);
             return _oldShown = _oldHome is not null || _oldPage is { Shown: true };
         }
@@ -80,6 +81,13 @@ internal static partial class VideoWatchPage
             OldFailed("looking at the watch", ex);
             return false;
         }
+    }
+
+    /// <summary>For a page that went with its watch: only its pictures are left.</summary>
+    private static void DropOldPage()
+    {
+        _oldPage?.Free();
+        _oldPage = null;
     }
 
     private static void UpdateOldWatch(float now)
@@ -103,7 +111,8 @@ internal static partial class VideoWatchPage
         if (_oldOff || _old is not { } ui || ui.OldWatch() is not { } watch) return false;
         try
         {
-            if (_oldPage is null || !ui.Alive(_oldPage.Node)) _oldPage = new OldPage(ui, watch);
+            if (_oldPage is not null && !ui.Alive(_oldPage.Node)) DropOldPage();
+            _oldPage ??= new OldPage(ui, watch);
             _oldPage.Open(watch);
             _lookAtOld = 0;
             return true;
@@ -138,6 +147,11 @@ internal static partial class VideoWatchPage
         try { what(); }
         catch (Exception ex) { OldFailed("handling a press", ex); }
     };
+
+    /// <summary>Like Ask, but an answer this can't read costs no more than
+    /// other mistakes here.</summary>
+    private static void OldAsk(WatchUi ui, string path, string? body, Action<JsonElement?> done) =>
+        Plex.Run(ui, path, body, answer => OldSafe(() => done(answer))());
 
     /// <summary>"Videos" among the buttons of the old home page.</summary>
     private sealed class OldHomeButton
@@ -252,6 +266,7 @@ internal static partial class VideoWatchPage
                 var made = ui.Duplicate(like, ui.Parent(text));
                 ui.Rename(made, name);
                 ui.PlaceBefore(made, text);
+                ui.InFront(made);
                 ui.Show(made, false);
             }
             Add(_picture, "Picture");
@@ -300,12 +315,21 @@ internal static partial class VideoWatchPage
             foreach (var part in _parts.Values) part.Frame?.Want(_ui, null);
         }
 
+        /// <summary>The same once the frames themselves are gone.</summary>
+        public void Free()
+        {
+            foreach (var part in _parts.Values) part.Frame?.Free(_ui);
+        }
+
         private Part Use(string id, object like, Box at)
         {
             if (!_parts.TryGetValue(id, out var part))
             {
                 part = _parts[id] = new Part { Node = _ui.Duplicate(like, _node) };
                 _ui.Rename(part.Node, id);
+                // On from the start: a text takes on the alignment it was copied
+                // with when it first shows, whatever it was given before.
+                _ui.Show(part.Node, part.Shown = true);
             }
             part.Used = true;
             if (at != part.At) Put(part.Node, part.At = at);
@@ -325,6 +349,8 @@ internal static partial class VideoWatchPage
                 part.Style = style;
                 _ui.Style(part.Node, size, align, shrink);
                 _ui.TextFit(part.Node, wrap);
+                // It may have been a text of one line in another view.
+                if (wrap) _ui.OwnHeight(part.Node);
             }
             if (part.Says != text) _ui.Text(part.Node, part.Says = text);
         }
@@ -424,7 +450,7 @@ internal static partial class VideoWatchPage
     /// <summary>What the server last said about the room and what's on.</summary>
     private sealed class OldRoom
     {
-        public readonly string Url;
+        public string Url; // changes with the quality
         public List<(string Name, string Detail, long? Id)> Subtitles = new(), Sounds = new(), Qualities = new();
         public long? Subtitle, Sound, Quality;
         public string? Adding; // the language of subtitles on their way
@@ -483,18 +509,21 @@ internal static partial class VideoWatchPage
         public OldPage(OldWatchUi ui, object watch)
         {
             _ui = ui;
-            Node = ui.NewPage(watch, "[DorkNetVideosScreen]", back => OldSafe(() =>
+            Node = ui.NewPage(watch, "[DorkNetVideosScreen]", back =>
             {
-                if (_trail.Count > 0) Turn(_trail.Pop());
-                else back();
-            })());
+                if (_off || _oldOff) back(); // the page does nothing any more; the way out stays
+                else OldSafe(() =>
+                {
+                    if (_trail.Count > 0) Turn(_trail.Pop());
+                    else back();
+                })();
+            });
             var area = ui.NewNode(Node, "Videos");
             ui.Wants(area, stretchX: 1, stretchY: 1);
             var events = ui.PagePrefab(watch, "EventsScreen");
             _board = new Board(ui, events, area);
             _fieldNode = ui.Copy(ui.Find(events, "SearchField/SearchInputField"), _board.Node, "Search", null,
                 "ValidatedButtonInputField", "DisabledAltRenderedObject", "AccountRestrictedVisibilityObject");
-            ui.Fill(ui.Find(_fieldNode, "2DPlane/BG")); // sticks out of its button there
             _field = ui.Field(_fieldNode);
             var last = ui.ReadTextSetting.Invoke(null, new object[] { LastLanguage, "" }) as string;
             _language = Array.FindIndex(Languages, l => l.Code == last);
@@ -542,6 +571,8 @@ internal static partial class VideoWatchPage
 
         private static bool Inside(string view) => view.StartsWith(Entry, StringComparison.Ordinal) || view.StartsWith(Clip, StringComparison.Ordinal);
         private static bool Room(string view) => view is Controls or OldQueue or OldPeople or OldSwitches || view.StartsWith("pick:", StringComparison.Ordinal);
+
+        public void Free() => _board.Free();
 
         /// <summary>After an error: away from the view that had it.</summary>
         public void StartOver()
@@ -653,7 +684,13 @@ internal static partial class VideoWatchPage
 
         private void Field(Box at, float now)
         {
-            if (at != _fieldAt) _board.Put(_fieldNode, _fieldAt = at);
+            // The field's frame sticks out this far on both sides.
+            const float frame = 30;
+            if (at != _fieldAt)
+            {
+                _fieldAt = at;
+                _board.Put(_fieldNode, at with { X = at.X + frame, W = at.W - 2 * frame });
+            }
             var hint = _view == Tube ? "Search YouTube or paste a link" : "Search films and shows";
             if (hint != _hint) _ui.FieldHint(_field, _hint = hint);
             var typed = _ui.FieldText(_field).Trim();
@@ -830,6 +867,9 @@ internal static partial class VideoWatchPage
         {
             if (!watching || !Room(_view) || _player is not { } player || _ui.IsNull(player)) return;
             var url = Plex.VideoUrl(_ui, player);
+            // Only another quality: what's shown stays until the server has
+            // answered, or half the page would go away for a moment.
+            if (_room.Url != url && _may == May && SameTitle(_room.Url, url)) (_room.Url, _askAt) = (url, 0);
             if (_room.Url != url || _may != May)
             {
                 // Another video: nothing about the last one holds.
@@ -846,11 +886,14 @@ internal static partial class VideoWatchPage
             if (now >= _askAt && !_asking) AskRoom(url);
         }
 
+        private static bool SameTitle(string one, string other) =>
+            IsTitle(one) && IsTitle(other) && one.Split('-')[0] == other.Split('-')[0];
+
         private void AskRoom(string url)
         {
             _asking = true;
             var changes = _changes;
-            Ask(_ui, "room/view", new JsonObject { ["VideoUrl"] = LinkOf(url) }.ToJsonString(), answer =>
+            OldAsk(_ui, "room/view", new JsonObject { ["VideoUrl"] = LinkOf(url) }.ToJsonString(), answer =>
             {
                 _asking = false;
                 // Not our room after all, or a server without this.
@@ -903,7 +946,7 @@ internal static partial class VideoWatchPage
         private void Change(string path, JsonObject body)
         {
             _changes++;
-            Ask(_ui, path, body.ToJsonString(), answer =>
+            OldAsk(_ui, path, body.ToJsonString(), answer =>
             {
                 if (answer is null) Say(_ui, "The server didn't take that. Try again.");
                 _changes++;
@@ -968,7 +1011,8 @@ internal static partial class VideoWatchPage
 
             var volume = rest with { H = 54 };
             _board.Word("volume", volume with { W = 230 }, "Your volume", 32);
-            var loud = _board.Slider("loudness", volume with { X = volume.X + 250, W = volume.W - 380 });
+            // The handle sticks out at the end of the bar.
+            var loud = _board.Slider("loudness", volume with { X = volume.X + 250, W = volume.W - 430 });
             _loudness ??= new Loudness(_ui, loud);
             _loudness.Update();
             _board.Word("percent", volume with { X = volume.Right - 110, W = 110 }, $"{VideoVolume.Own * 100:0} %", 32, OldWatchUi.Align.Right);
@@ -1152,7 +1196,7 @@ internal static partial class VideoWatchPage
             }
             (_found, _said) = (new(), $"Looking for {name} subtitles…");
             Enter(PickFound);
-            Ask(_ui, "room/subtitles/search", new JsonObject { ["VideoUrl"] = _room.Url, ["Language"] = code }.ToJsonString(), answer =>
+            OldAsk(_ui, "room/subtitles/search", new JsonObject { ["VideoUrl"] = _room.Url, ["Language"] = code }.ToJsonString(), answer =>
             {
                 if (search != _searches) return; // looking for others by now
                 if (answer is { } json)
@@ -1171,7 +1215,7 @@ internal static partial class VideoWatchPage
             (_room.Adding, _room.Problem, _keepPicks) = (Languages[_language].Name, "", Plex.Now(_ui) + KeepPickSeconds);
             _trail.Clear();
             Turn(Controls);
-            Ask(_ui, "room/subtitles/add", new JsonObject { ["VideoUrl"] = url, ["Id"] = id }.ToJsonString(), answer =>
+            OldAsk(_ui, "room/subtitles/add", new JsonObject { ["VideoUrl"] = url, ["Id"] = id }.ToJsonString(), answer =>
             {
                 if (url != _room.Url) return;
                 Answered();

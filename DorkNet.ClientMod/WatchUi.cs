@@ -65,8 +65,8 @@ internal class WatchUi : Plex.Bindings
     private readonly FieldInfo _x2, _y2;
     protected readonly Type _textType;
     protected Type _pictureType;
-    protected readonly Type _imageType;
-    private readonly Type _rectType, _screenTextType, _labelType, _buttonType, _toggleType, _fieldType, _behaviourType, _sliderType, _gameSliderType;
+    protected readonly Type _imageType, _rectType;
+    private readonly Type _screenTextType, _labelType, _buttonType, _toggleType, _fieldType, _behaviourType, _sliderType, _gameSliderType;
     private readonly Type _elementType, _rowType, _columnType, _groupType, _fitterType, _scrollType, _gameObjectType;
 
     // The watch's pages. A page's address (Uri) is a chain of Routes plus
@@ -606,6 +606,11 @@ internal class WatchUi : Plex.Bindings
         _overflow.Invoke(label, new[] { Value(_overflow, ellipsis) });
         if (!wrap) AnyHeight(node);
     }
+
+    /// <summary>Keeps a label's text within its box again, after
+    /// <see cref="AnyHeight"/>.</summary>
+    public void OwnHeight(object node) =>
+        _margin.Invoke(PartBelow(node, _textType), new[] { _newVector4.Invoke(new object[] { 0f, 0f, 0f, 0f }) });
 
     /// <summary>Lets a label of one line draw letters higher than its box. The
     /// game leaves out a text that doesn't fit its box, and the fonts it has

@@ -82,8 +82,8 @@ Resolve a table for another build locally with `build.py build --dump-cs`.
     `tools/patch_icon.py` (plus their tests, `tools/test_patch_*.py`, which
     every PC build runs first) and `tools/dorknet.ico` rebuild PC;
   - `DorkNet.Quest/` rebuilds Quest and the Steam Frame version, and so do the `DorkNet.ClientMod/`
-    files compiled into it (`MpvPlayer.cs`, `MpvScreens.cs`, `Plex.cs`,
-    `Spinner.cs`, `VideoLight.cs`, `VideoMirror.cs`, `VideoRoom.cs`,
+    files compiled into it (`MpvPlayer.cs`, `MpvScreens.cs`, `OldWatchUi.cs`, `Plex.cs`,
+    `Spinner.cs`, `VideoLight.cs`, `VideoMirror.cs`, `VideoOldWatchPage.cs`, `VideoRoom.cs`,
     `VideoVolume.cs`, `VideoWatchPage.cs`, `WatchUi.cs`, `YouTubeVideo.cs`);
   - Markdown files (`.md`, `.markdown`) never count; server, docs and CI-only pushes (including
     the `Jenkinsfile` and `ci/`) build nothing. Run those manually.
