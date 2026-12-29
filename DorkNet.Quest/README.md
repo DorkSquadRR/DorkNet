@@ -85,6 +85,7 @@ That's also what happens to a video mpv can't open.
   about a third of one core and 4K HEVC about half of one.
 - One Remote Video Player at a time, drawn at 720p. It holds while the headset
   has stopped the game.
+- The picture lights up the room with one light, where the PC mod uses four.
 - YouTube videos still play on PC only.
 - mpv is under the GNU GPL version 3 or later. Its license text and where to
   get the source are in the APK under `assets/mpv/`, from [`mpv/`](mpv/README.txt)
