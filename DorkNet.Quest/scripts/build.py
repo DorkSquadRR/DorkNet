@@ -209,7 +209,7 @@ def build_mod(dotnet: Path, ndk_bin_dir: Path, work: Path, ca_file: Path | None)
     """Compile mod/ into a native library with NativeAOT. It links with the
     `clang` it finds on PATH, which has to be the NDK's."""
     out = work / "mod"
-    env = dict(os.environ, PATH=os.pathsep.join((str(ndk_bin_dir), os.environ.get("PATH", ""))),
+    env = dict(os.environ, PATH=os.pathsep.join((str(ndk_bin_dir.resolve()), os.environ.get("PATH", ""))),
                DOTNET_ROOT=str(dotnet.resolve().parent), DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")
     run(dotnet, "publish", REPO / "mod" / "DorkNet.Quest.Mod.csproj", "-c", "Release", "-r", "linux-bionic-arm64",
         "--artifacts-path", work / "mod-obj", "-o", out, "-v", "quiet",

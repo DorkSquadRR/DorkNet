@@ -72,13 +72,15 @@ internal static unsafe class Entry
     private static void Frame() => Run("in a frame", static () =>
     {
         GameObject.Sweep();
-        if (Plex.Ready() is not { } b) return;
-        Web.Tick(Plex.Now(b));
-        Plex.Tick();
-        VideoWatchPage.Tick();
-        VideoVolume.Tick();
-        VideoRoom.Tick();
-        MpvScreens.Tick();
+        if (Plex.Ready() is { } b)
+        {
+            Web.Tick(Plex.Now(b));
+            Plex.Tick();
+            VideoWatchPage.Tick();
+            VideoVolume.Tick();
+            VideoRoom.Tick();
+        }
+        MpvScreens.Tick(); // a video that is on goes on without the rest
     });
 
     /// <summary>The game is about to send a BestHTTP.HTTPRequest.</summary>
