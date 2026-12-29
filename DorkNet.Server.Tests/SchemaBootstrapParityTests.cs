@@ -136,7 +136,8 @@ public sealed class SchemaBootstrapParityTests
             {
                 var table = m.Groups["table"].Value;
                 var column = m.Groups["column"].Value;
-                if (patchedTables.Contains(table)) continue;      // whole table is created by a patch
+                // Also when a patch creates the table: a database that got the
+                // table before the column keeps the old one.
                 if (patchedColumns.Contains($"{table}.{column}")) continue;
                 gaps.Add($"{table}.{column}  (added by {name})");
             }

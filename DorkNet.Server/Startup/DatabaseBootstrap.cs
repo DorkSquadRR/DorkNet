@@ -355,11 +355,23 @@ public static class DatabaseBootstrap
                       "UpdatedAt" TEXT NOT NULL
                   );
                   """,
-            // The server's id came later. SQLite has it from the migration,
-            // and no ADD COLUMN IF NOT EXISTS.
-            db.Database.IsNpgsql()
-                ? """ALTER TABLE "PlexProgress" ADD COLUMN IF NOT EXISTS "Library" character varying(128) NOT NULL DEFAULT '';"""
-                : "SELECT 1;",
+        };
+        foreach (var sql in statements)
+            await db.Database.ExecuteSqlRawAsync(sql);
+
+        // The server's id came later. SQLite has no ADD COLUMN IF NOT EXISTS,
+        // and doesn't get it from the migration either: those are only marked
+        // as applied on a database that already exists.
+        if (db.Database.IsNpgsql())
+            await db.Database.ExecuteSqlRawAsync(
+                @"ALTER TABLE ""PlexProgress"" ADD COLUMN IF NOT EXISTS ""Library"" character varying(128) NOT NULL DEFAULT '';");
+        else if (await db.Database.SqlQueryRaw<int>(
+                     @"SELECT COUNT(*) AS ""Value"" FROM pragma_table_info('PlexProgress') WHERE ""name"" = 'Library'").SingleAsync() == 0)
+            await db.Database.ExecuteSqlRawAsync(
+                @"ALTER TABLE ""PlexProgress"" ADD COLUMN ""Library"" TEXT NOT NULL DEFAULT '';");
+
+        statements =
+        [
             @"DROP INDEX IF EXISTS ""IX_PlexProgress_PlayerId_Title"";",
             @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_PlexProgress_PlayerId_Library_Title"" ON ""PlexProgress"" (""PlayerId"", ""Library"", ""Title"");",
             @"CREATE INDEX IF NOT EXISTS ""IX_PlexProgress_PlayerId_UpdatedAt"" ON ""PlexProgress"" (""PlayerId"", ""UpdatedAt"");",
@@ -402,7 +414,7 @@ public static class DatabaseBootstrap
                       "UpdatedAt" TEXT NOT NULL
                   );
                   """,
-        };
+        ];
         foreach (var sql in statements)
             await db.Database.ExecuteSqlRawAsync(sql);
     }
