@@ -435,9 +435,8 @@ set by admins.
 
 The game has an old watch, with 3D menus, and a new one. **Old or new watch**,
 at the top of the "Watch and home" tab, switches everything that belongs to one
-of them together. On the old watch, Home, People, Events, Notifications and
-Backpack are the old pages. Play, Store, Chat, Settings, profiles and room pages
-stay new, because this version of the game no longer has old ones.
+of them together. This version of the game has only a few of the old watch's
+pages left, so the mod brings back the rest; see below.
 
 Your choices are kept in `UserData\dorknet-tests.json` and nowhere else, so
 they apply to everyone who plays on that PC. If one breaks the watch, close the
@@ -465,6 +464,23 @@ Always on in the PC mod:
   list of rooms at the end of the welcome tour loads completely.
 - The game's texts say DorkNet instead of RecNet, in every language
   (`"DorkNetLogo": false` keeps RecNet).
+
+### The old watch's menus
+
+With the old watch, the mod shows its menus the way they looked in 2022, with
+what the 2023 game can do added to them: Home, Play and room pages, room settings
+and room shops, People, profiles and your own page, Chat, Clubs, Events, Store,
+Backpack, wardrobe, Photos, Create and your creations, Challenges, codes,
+Notifications, announcements, reporting and Settings. The few pages it has none
+for open as new ones, and so does a menu that keeps failing.
+
+What you buy in the old store comes in a gift box in front of you, as it used to:
+the item is yours once you open it, and an unopened box waits for you in the next
+room.
+
+The menus' texts are in English. Pick the old watch in **Settings → A/B tests →
+Watch and home**, or as the server's admin for everyone. PC only: on Quest the old
+watch has the video page, but not these menus.
 
 ### RRO quest team size (opt-in)
 

@@ -268,6 +268,9 @@ internal static partial class VideoWatchPage
         _player = Players.OrderBy(p => !_owns && Plex.Playback(ui, p) == 0).ThenBy(p => Vector3.Distance(places[p], head)).First();
     }
 
+    /// <summary>How many suggestions wait for the owner; null without a page to show.</summary>
+    internal static int? SuggestionsHere => AnythingToShow ? _suggestions : null;
+
     /// <summary>Whether the page would be of any use here.</summary>
     private static bool AnythingToShow => Players.Count > 0 && (_owns || _playing || Plex.Enabled);
 
@@ -870,10 +873,11 @@ internal static partial class VideoWatchPage
 
     private static readonly Dictionary<string, object> Icons = new(); // drawn once: they stay for good
 
-    /// <summary>A 64-pixel icon from its shape, with smooth edges.</summary>
+    /// <summary>The game's icon of that name, or one from this shape, with smooth edges.</summary>
     private static object Draw(WatchUi ui, string name, Func<double, double, bool> inside)
     {
         if (Icons.TryGetValue(name, out var known) && !ui.IsNull(known)) return known;
+        if (OldGameIcons.Cover(ui, name, 128) is { } copied) return Icons[name] = ui.NewIcon(copied, 128);
         const int size = 64, fine = 4;
         var coverage = new byte[size * size];
         for (var i = 0; i < coverage.Length; i++)

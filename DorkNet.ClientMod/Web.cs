@@ -12,9 +12,9 @@ internal static class Web
 {
     private static HttpClient? _http;
 
-    /// <summary>A body makes it a POST. <paramref name="done"/> gets the
+    /// <summary>A body makes it a POST; a picture needs no token. <paramref name="done"/> gets the
     /// status, or 0 with the problem, on any thread.</summary>
-    public static void Send(string url, string token, string? body, Action<int, byte[], string?> done)
+    public static void Send(string url, string? token, string? body, Action<int, byte[], string?> done)
     {
         var http = _http ??= Create();
         Task.Run(async () =>
@@ -23,7 +23,7 @@ internal static class Web
             try
             {
                 using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, url);
-                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                if (token is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
                 foreach (var (name, value) in AccessKey.For(request.RequestUri?.Scheme, request.RequestUri?.Host))
                     request.Headers.TryAddWithoutValidation(name, value);
                 if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");

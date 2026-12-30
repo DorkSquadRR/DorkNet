@@ -346,6 +346,12 @@ public class Mod : MelonMod
             {
                 TryPatchByName("AGUI.StackedUI.RRUIRootScreen", "ShowScreenAndGoToBackpack", prefix: nameof(SplitTests.Backpack_Prefix));
                 TryPatchByName("AGUI.StackedUI.RRUIRootScreen", "ShowScreenAndGoToBackpackOther", prefix: nameof(SplitTests.BackpackOther_Prefix));
+                OldMenusList.Register();
+                _oldMenusArmed = OldMenusInGame.Prepare((method, prefix) =>
+                {
+                    try { HarmonyInstance.Patch(method, new HarmonyMethod(GetPatchMethod(prefix))); }
+                    catch (Exception ex) { Log.Warning($"[menus] {method.Name} stays the game's own: {ex.Message}"); }
+                });
             }
         }
 
@@ -389,6 +395,7 @@ public class Mod : MelonMod
     private bool _recRoyaleNightArmed;
     private bool _darkModeArmed;
     private bool _splitTestsPageArmed;
+    private bool _oldMenusArmed;
     private bool _plexArmed;
     private bool _watchVideoPageArmed;
     private bool _mpvArmed;
@@ -581,6 +588,11 @@ public class Mod : MelonMod
     }
     public override void OnUpdate()
     {
+        if (_oldMenusArmed)
+        {
+            OldMenusInGame.Tick();
+            OldGiftBoxes.Tick();
+        }
         CodeJourneys.Tick();
         AnalyticsOff.Tick();
         if (_darkModeArmed) DarkMode.Tick();
@@ -847,7 +859,7 @@ public class Mod : MelonMod
     // The core + feature patch holder classes. Patches are named only by their
     // method, so no two of these may have one of the same name.
     private static readonly Type[] PatchHolders =
-        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(TitleLogo), typeof(DorkNetName), typeof(SteamVrLoading), typeof(SplitTests), typeof(AccessKey), typeof(SplitTestsPage), typeof(AnalyticsOff), typeof(CodeJourneys), typeof(RewardPicture), typeof(RoomBanImport), typeof(BanScreenText), typeof(DeviceMark), typeof(TourRooms) };
+        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(TitleLogo), typeof(DorkNetName), typeof(SteamVrLoading), typeof(SplitTests), typeof(AccessKey), typeof(SplitTestsPage), typeof(AnalyticsOff), typeof(CodeJourneys), typeof(RewardPicture), typeof(RoomBanImport), typeof(BanScreenText), typeof(DeviceMark), typeof(TourRooms), typeof(OldMenusInGame) };
     private MethodInfo GetPatchMethod(string name)
     {
         var found = PatchHolders.Select(h => h.GetMethod(name, BindingFlags.Public | BindingFlags.Static)).OfType<MethodInfo>().ToList();

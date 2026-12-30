@@ -44,6 +44,12 @@ internal static partial class YouTube
     public static void Picture(string _, bool _1, Action<byte[]?> done) => done(null);
 }
 
+/// <summary>The PC mod takes the game's own icons; here they are drawn.</summary>
+internal static class OldGameIcons
+{
+    public static byte[]? Cover(WatchUi _, string _1, int _2) => null;
+}
+
 /// <summary>Called by libdorknet.so on the game's main thread.
 /// Nothing may be thrown into it.</summary>
 internal static unsafe class Entry
