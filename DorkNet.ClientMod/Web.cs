@@ -24,6 +24,8 @@ internal static class Web
             {
                 using var request = new HttpRequestMessage(body is null ? HttpMethod.Get : HttpMethod.Post, url);
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                foreach (var (name, value) in AccessKey.For(request.RequestUri?.Scheme, request.RequestUri?.Host))
+                    request.Headers.TryAddWithoutValidation(name, value);
                 if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
                 using var response = await http.SendAsync(request).ConfigureAwait(false);
                 content = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);

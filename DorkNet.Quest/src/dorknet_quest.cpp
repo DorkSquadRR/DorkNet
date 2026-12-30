@@ -66,6 +66,8 @@ static char g_photon_chat[64]    = DN_PHOTON_CHAT;
 static char g_photon_server[128] = DN_PHOTON_SERVER;   // "" = Photon Cloud
 static int  g_photon_port        = DN_PHOTON_PORT;
 static char g_photon_region[16]  = DN_PHOTON_REGION;
+static char g_access_id[128]     = DN_ACCESS_CLIENT_ID;      // "" = no key; never log these two
+static char g_access_secret[160] = DN_ACCESS_CLIENT_SECRET;
 static bool g_tls_bypass         = DN_TLS_TRUST_BYPASS;
 static bool g_accept_images      = DN_ACCEPT_UNSIGNED_IMAGES;
 static bool g_auto_create_account = DN_AUTO_CREATE_ACCOUNT;
@@ -304,7 +306,41 @@ static bool hk_VideoLoad(void *self, void *method) {
 
 static void *(*orig_SendRequest)(void *request);
 
+// "api.example.com" for ServerHost "example.com" or "{service}.example.com".
+static bool is_our_host(const char *host) {
+    static const char kServiceToken[] = "{service}";
+    const char *token = strstr(g_server_host, kServiceToken);
+    char ending[sizeof(g_server_host) + 1];
+    if (token) snprintf(ending, sizeof(ending), "%s", token + sizeof(kServiceToken) - 1);
+    else snprintf(ending, sizeof(ending), ".%s", g_server_host);
+    size_t n = strlen(host), e = strlen(ending);
+    return e > 1 && n > e && strcasecmp(host + n - e, ending) == 0;
+}
+
+static void set_header(void *request, const char *name, const char *value) {
+    void *m = il2cpp_class_get_method_from_name(il2cpp_object_get_class(request), "SetHeader", 2);
+    if (!m) { LOGE("[access] HTTPRequest.SetHeader not found; the key can't be sent"); return; }
+    void *args[2] = {il2cpp_string_new(name), il2cpp_string_new(value)};
+    void *exc = nullptr;
+    il2cpp_runtime_invoke(m, request, args, &exc);
+    if (exc) LOGE("[access] the key could not be added");
+}
+
+// The key that opens a server behind Cloudflare Access, on every encrypted
+// request to it and to nobody else. ClientMod's AccessKey does it on PC.
+static void add_access_key(void *request) {
+    if (!g_access_id[0] || !g_access_secret[0]) return;
+    void *uri = *(void **)((char *)request + kUriFieldOffset);
+    char scheme[16], host[256];
+    invoke_str(uri, "get_Scheme", scheme, sizeof(scheme));
+    invoke_str(uri, "get_Host", host, sizeof(host));
+    if (strcasecmp(scheme, "https") != 0 || !is_our_host(host)) return;
+    set_header(request, "CF-Access-Client-Id", g_access_id);
+    set_header(request, "CF-Access-Client-Secret", g_access_secret);
+}
+
 static void *send_request(void *request) {
+    if (request) add_access_key(request);
     if (g_mod_running && request) mod_request(request);
     return orig_SendRequest(request);
 }
@@ -889,6 +925,7 @@ static void *init_thread(void *) {
                            g_photon_realtime, g_photon_voice, g_photon_chat,
                            g_photon_server, sizeof(g_photon_server), &g_photon_port,
                            g_photon_region, sizeof(g_photon_region),
+                           g_access_id, sizeof(g_access_id), g_access_secret, sizeof(g_access_secret),
                            &g_tls_bypass, &g_accept_images, &g_auto_create_account, &g_watch_page, &g_mpv, &g_log_http, &g_debug_http, &g_body_max);
 
     LOGI("DorkNet.Quest init: build %s/%s il2cpp @ 0x%lx; host-rewrite -> *.%s",
