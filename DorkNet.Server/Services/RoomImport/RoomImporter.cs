@@ -422,7 +422,7 @@ public sealed class RoomImporter(
         bool normalizeBlobs,
         bool replace)
     {
-        var roomId = 0L; // given below, where no other import can take the same one
+        long roomId; // given below, where no other import can take the same one
         // RoomDetails.json. Studio single-room dumps use room.json at
         // the room root; it is the same rooms.rec.net detail payload and
         // can be read through RoomDetailsDto directly.
@@ -745,6 +745,16 @@ public sealed class RoomImporter(
         var uniquePolaroidNames = allPolaroids.Select(a => a.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var uniqueAssetBundleNames = allAssetBundles.Select(a => a.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
+        // One import at a time from here, on every server: two that took the same
+        // number would write each other's files, and both would add a file they
+        // share. SQLite only lets one transaction in anyway.
+        await using var tx = await db.Database.BeginTransactionAsync();
+        if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(1146246988);");
+        var before = old?.Id ?? 0;
+        if (await db.Rooms.AnyAsync(r => r.Name == name && r.Id != before))
+            return new { name, ok = false, error = "duplicate_name", folder = roomFolder };
+        roomId = (await db.Rooms.Where(r => r.Id >= 1000).MaxAsync(r => (long?)r.Id) ?? 999) + 1;
+
         var existingHtrNames = new HashSet<string>(
             await db.RoomDataBlobs
                 .Where(b => uniqueHtrNames.Contains(b.BlobName))
@@ -788,17 +798,7 @@ public sealed class RoomImporter(
 
         var imageBlobName = string.Empty;
 
-        await using (var tx = await db.Database.BeginTransactionAsync())
         {
-            // One import at a time from here, on every server: two that took the
-            // same number would write each other's files. SQLite only lets one
-            // transaction in anyway.
-            if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(1146246988);");
-            var before = old?.Id ?? 0;
-            if (await db.Rooms.AnyAsync(r => r.Name == name && r.Id != before))
-                return new { name, ok = false, error = "duplicate_name", folder = roomFolder };
-            roomId = (await db.Rooms.Where(r => r.Id >= 1000).MaxAsync(r => (long?)r.Id) ?? 999) + 1;
-
             if (old is not null)
             {
                 await RemoveAsync(old, adminId);

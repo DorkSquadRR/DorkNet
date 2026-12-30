@@ -278,7 +278,7 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
             {
                 Export(zip, 5, name, Encoding.UTF8.GetBytes(name));
                 foreach (var folder in new[] { "Image", "Polaroids" })
-                    Entry(zip, $"Rooms/Room_5_{name}/SubRooms/Home/{folder}/{name}.jpg", [1]);
+                    Entry(zip, $"Rooms/Room_5_{name}/SubRooms/Home/{folder}/shared{_unique}.jpg", [1]);
             }
             using var form = new MultipartFormDataContent { { new ByteArrayContent(bytes.ToArray()), "archive", "room.zip" } };
             using var response = await admin.PostAsync("/api/admin/v1/rooms/zip-bulk-import", form);

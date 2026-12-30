@@ -91,7 +91,12 @@ public sealed class ArchiveScanner(ILogger<ArchiveScanner> log)
                 {
                     if (await RoomScan.ReadAsync(files, path, folder, stamp, ct) is { } room) found.Add(room);
                 }
-                catch (InvalidDataException) { problems.Add($"{path}, {folder}: damaged"); }
+                // One room nobody expected doesn't take the others in the zip with it.
+                catch (Exception e) when (e is not OperationCanceledException and not ArchiveException && !SftpSource.IsLost(e))
+                {
+                    log.LogWarning(e, "[room-archive] can't read {Folder} in {Path}", folder, path);
+                    problems.Add($"{path}, {folder}: damaged");
+                }
             }
             found.ForEach(Add);
             return [];
