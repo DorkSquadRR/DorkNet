@@ -167,9 +167,11 @@ public class MatchPlayerController(
             // The kick that comes with a ban is lost when the live connection
             // is down at that moment. The dorm in this answer does the same:
             // the client follows the server's room when the two differ.
-            log.LogInformation("[player-heartbeat] player={PlayerId} is banned from room={RoomId}; sending them to their dorm", playerId, room.RoomId);
-            joinTimeouts.Cancel(playerId, "banned");
-            presence.ClearRoom(playerId);
+            log.LogInformation("[player-heartbeat] player={PlayerId} is banned from room={RoomId}; taking them out", playerId, room.RoomId);
+            // Only what is about that room: on their way there they stay where
+            // they are, and by now they may be on their way somewhere else.
+            if (joinTimeouts.GetPending(playerId)?.TargetRoom.RoomId == room.RoomId) joinTimeouts.Cancel(playerId, "banned");
+            if (presence.GetRoom(playerId)?.RoomId == room.RoomId) presence.ClearRoom(playerId);
             room = await GetPresenceRoomForResponseAsync(playerId);
         }
         if (playerId != 0)

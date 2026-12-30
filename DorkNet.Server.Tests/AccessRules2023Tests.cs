@@ -75,13 +75,24 @@ public sealed class AccessRules2023Tests(DorkNetServerFactory factory) : IClassF
             await player.FormAsync(HttpMethod.Post, "match", $"roominstance/{instance}/reportjoinresult", ("result", 0));
         }
         Assert.Equal(room, await HereAsync(guest));
+        var here = factory.Services.GetRequiredService<PlayerPresenceService>().GetRoom(owner.Id);
 
         await BanAsync(owner, room, guest.Id, 0);
         Assert.True(await factory.DbAsync(async db =>
         {
-            var here = await HereAsync(guest);
-            return await db.Rooms.AnyAsync(r => r.Id == here && r.IsDormRoom && r.CreatorPlayerId == guest.Id);
+            var dorm = await HereAsync(guest);
+            return await db.Rooms.AnyAsync(r => r.Id == dorm && r.IsDormRoom && r.CreatorPlayerId == guest.Id);
         }));
+        Assert.Equal(room, await HereAsync(owner));
+
+        // Banned from where they are going: they stay where they are.
+        var next = await RoomAsync(guest.Id);
+        var (_, going) = await owner.FormAsync(HttpMethod.Post, "match", $"matchmake/room/{next}");
+        var target = JsonSerializer.Deserialize<RoomInstanceDto>(Prop(going, "roomInstance"), JsonSerializerOptions.Web)!;
+        factory.Services.GetRequiredService<PlayerPresenceService>().SetRoom(owner.Id, here!);
+        factory.Services.GetRequiredService<JoinTimeoutService>().MarkPending(owner.Id, target, deferPresenceCommit: true);
+        Assert.Equal(next, await HereAsync(owner));
+        await BanAsync(guest, next, owner.Id, 0);
         Assert.Equal(room, await HereAsync(owner));
 
         static async Task<long> HereAsync(TestPlayer player) =>
