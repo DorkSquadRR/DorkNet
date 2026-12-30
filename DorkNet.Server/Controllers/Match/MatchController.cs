@@ -487,7 +487,7 @@ public class MatchController(
     public async Task<ActionResult<GameSession>> GetSession(long sessionId)
     {
         var session = await sessionService.GetByIdAsync(sessionId);
-        if (session is null) return NotFound();
+        if (session is null || await entry.IsBannedAsync(session.RoomId, this.RequireCurrentPlayerId())) return NotFound();
         return Ok(session);
     }
 

@@ -549,12 +549,14 @@ public class RelationshipsController(
     [HttpGet("api/relationships/v1/addfriendwithcode")]
     public async Task<ActionResult> AddFriendWithCode([FromQuery] string? code, [FromForm] string? formCode)
     {
-        if (await db.FindActionLinkAsync(code ?? formCode) is not { IsUsable: true, Payload.CodeType: ActionLink.Friend } link
+        if (await db.FindActionLinkAsync(code ?? formCode) is not { Payload.CodeType: ActionLink.Friend } link
             || link.CreatorId == CurrentPlayerId)
             return Ok(EmptyRelationship(0));
 
-        await using (var transaction = await db.Database.BeginTransactionAsync())
+        // Asking again finishes what failed the first time, and is not another use.
+        if (!await db.HasUsedCodeOfAsync(CurrentPlayerId, link.CreatorId))
         {
+            await using var transaction = await db.Database.BeginTransactionAsync();
             if (!await db.TryUseAsync(link)) return Ok(EmptyRelationship(0));
             await db.RememberCodeOfAsync(CurrentPlayerId, link.CreatorId);
             await db.SaveChangesAsync();

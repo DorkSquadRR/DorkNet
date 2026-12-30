@@ -437,7 +437,7 @@ What the server no longer takes the game's word for:
 
 | Request | Rule |
 |---|---|
-| every way into a room | whoever is banned from it gets `errorCode` 55 (`BannedFromRoom`), however they come, and also when the ban came while the room was loading; the creator always gets in. Every stored row is a ban, whatever its `BanType`; a kick is not stored |
+| every way into a room | whoever is banned from it gets `errorCode` 55 (`BannedFromRoom`), however they come; the creator always gets in. The session requests of older builds answer `Result` 3 (`Banned`) or 404. When the ban came while the room was loading, `reportjoinresult` answers 200 as always and a kick follows; a kick that got lost is made up for by the next heartbeat, which answers with the dorm. Every stored row that hasn't run out is a ban, whatever its `BanType`; a kick is not stored |
 | `rooms/{id}/bans` | from Moderator up, and only players below oneself; who is inside is sent to their dorm |
 | `PUT rooms/{id}/creator` | the creator only, to an accepted co-owner, never a dorm |
 | `matchmake/chatinvite` | members of that chat, for 30 minutes, to whoever sent the invite |

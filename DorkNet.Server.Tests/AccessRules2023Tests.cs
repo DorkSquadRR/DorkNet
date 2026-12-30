@@ -59,6 +59,33 @@ public sealed class AccessRules2023Tests(DorkNetServerFactory factory) : IClassF
         Assert.Equal(404, (await guest.GetAsync("api", $"api/GameSessions/v2/{id}")).Status);
         Assert.Equal(banned, Prop((await guest.JsonAsync(HttpMethod.Post, "match", "v1/find", ask)).Body, "Result").GetInt32());
         Assert.Equal(banned, Prop((await guest.FormAsync(HttpMethod.Post, "match", $"v1/join/{id}")).Body, "Result").GetInt32());
+        Assert.Equal(404, (await guest.GetAsync("match", $"v1/session/{id}")).Status);
+    }
+
+    [Fact]
+    public async Task A_lost_kick_is_made_up_for_by_the_next_heartbeat()
+    {
+        using var owner = await TestPlayer.SignInAsync(factory);
+        using var guest = await TestPlayer.SignInAsync(factory);
+        var room = await RoomAsync(owner.Id);
+        foreach (var player in new[] { owner, guest })
+        {
+            var (_, joined) = await player.FormAsync(HttpMethod.Post, "match", $"matchmake/room/{room}");
+            var instance = Prop(Prop(joined, "roomInstance"), "roomInstanceId").GetInt64();
+            await player.FormAsync(HttpMethod.Post, "match", $"roominstance/{instance}/reportjoinresult", ("result", 0));
+        }
+        Assert.Equal(room, await HereAsync(guest));
+
+        await BanAsync(owner, room, guest.Id, 0);
+        Assert.True(await factory.DbAsync(async db =>
+        {
+            var here = await HereAsync(guest);
+            return await db.Rooms.AnyAsync(r => r.Id == here && r.IsDormRoom && r.CreatorPlayerId == guest.Id);
+        }));
+        Assert.Equal(room, await HereAsync(owner));
+
+        static async Task<long> HereAsync(TestPlayer player) =>
+            Prop(Prop((await player.FormAsync(HttpMethod.Post, "match", "player/heartbeat", ("LoginLock", ""))).Body, "roomInstance"), "roomId").GetInt64();
     }
 
     [Fact]
@@ -132,13 +159,19 @@ public sealed class AccessRules2023Tests(DorkNetServerFactory factory) : IClassF
             return await db.TryUseAsync((await db.FindActionLinkAsync($"BACK{maker.Id}"))!);
         }));
         Assert.Equal(3, await AddAsync(newcomer, $"BACK{maker.Id}"));
+        // The friendship got lost after the code was used: asking again brings it.
+        await factory.DbAsync(db => db.Relationships.Where(r => r.RequesterId == newcomer.Id || r.TargetId == newcomer.Id).ExecuteDeleteAsync());
+        Assert.Equal(3, await AddAsync(newcomer, $"BACK{maker.Id}"));
+        Assert.Equal(1, (await factory.DbAsync(db => db.FindActionLinkAsync($"BACK{maker.Id}")))!.Payload.Uses);
 
         // An unlimited one that has no room left to count is still renewed.
-        payload = new ActionLinkPayload { Uses = 9, ExpiresAt = DateTime.UtcNow.AddMinutes(5) };
+        payload = new ActionLinkPayload { Uses = 9, ExpiresAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 300).UtcDateTime };
         payload.Data = new string('x', ActionLink.ValueLimit - JsonSerializer.Serialize(payload).Length);
         await factory.AddAsync(new PlayerSettingEntity { PlayerId = maker.Id, Key = $"{ActionLink.KeyPrefix}LONG{maker.Id}", Value = JsonSerializer.Serialize(payload) });
         Assert.True(await factory.DbAsync(async db => await db.TryUseAsync((await db.FindActionLinkAsync($"LONG{maker.Id}"))!, renewHours: 5)));
-        Assert.True((await factory.DbAsync(db => db.FindActionLinkAsync($"LONG{maker.Id}")))!.Payload.ExpiresAt > DateTime.UtcNow.AddHours(4));
+        payload = (await factory.DbAsync(db => db.FindActionLinkAsync($"LONG{maker.Id}")))!.Payload;
+        Assert.Equal(9, payload.Uses);
+        Assert.True(payload.ExpiresAt > DateTime.UtcNow.AddHours(4));
 
         // One without an end doesn't get one.
         payload = new ActionLinkPayload { Uses = 9 };
@@ -151,7 +184,8 @@ public sealed class AccessRules2023Tests(DorkNetServerFactory factory) : IClassF
         payload = new ActionLinkPayload { MaxCount = 10, Uses = 9 };
         payload.Data = new string('x', ActionLink.ValueLimit - JsonSerializer.Serialize(payload).Length);
         await factory.AddAsync(new PlayerSettingEntity { PlayerId = maker.Id, Key = $"{ActionLink.KeyPrefix}FULL{maker.Id}", Value = JsonSerializer.Serialize(payload) });
-        Assert.Equal(0, await AddAsync(users[0], $"FULL{maker.Id}"));
+        using var late = await TestPlayer.SignInAsync(factory);
+        Assert.Equal(0, await AddAsync(late, $"FULL{maker.Id}"));
         Assert.Equal(400, (await maker.FormAsync(HttpMethod.Post, "link", "actionlink", ("data", payload.Data), ("validHours", "0"), ("maxCount", 10), ("codeType", 0))).Status);
         foreach (var user in users) user.Dispose();
 

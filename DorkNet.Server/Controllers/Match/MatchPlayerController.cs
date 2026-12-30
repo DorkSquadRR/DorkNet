@@ -24,6 +24,7 @@ public class MatchPlayerController(
     RoomService rooms,
     PrivateInstanceService privateInstances,
     JoinTimeoutService joinTimeouts,
+    RoomEntryService entry,
     PresenceBroadcastService presenceFanout,
     IConfiguration config,
     DorkNetDbContext db,
@@ -161,6 +162,16 @@ public class MatchPlayerController(
         // an HTTP 401 mid-heartbeat.
         var playerId = TryGetCurrentPlayerId();
         var room = await GetPresenceRoomForResponseAsync(playerId);
+        if (room is not null && await entry.ActiveBans(room.RoomId).AnyAsync(b => b.BannedPlayerId == playerId))
+        {
+            // The kick that comes with a ban is lost when the live connection
+            // is down at that moment. The dorm in this answer does the same:
+            // the client follows the server's room when the two differ.
+            log.LogInformation("[player-heartbeat] player={PlayerId} is banned from room={RoomId}; sending them to their dorm", playerId, room.RoomId);
+            joinTimeouts.Cancel(playerId, "banned");
+            presence.ClearRoom(playerId);
+            room = await GetPresenceRoomForResponseAsync(playerId);
+        }
         if (playerId != 0)
         {
             presence.MarkActive(playerId);
