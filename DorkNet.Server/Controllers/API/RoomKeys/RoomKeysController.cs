@@ -18,7 +18,6 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
     // Boot-sequence call — the 2020.12 client hits this with roomId=-1
     // before the user has authenticated. Class-level [Authorize] would
     // 401 and the client treats that as fatal, kicking back to LogoutScene.
-    [AllowAnonymous]
     [HttpGet("api/roomkeys/v1/room")]
     public async Task<IActionResult> ForRoom([FromQuery] long roomId)
     {

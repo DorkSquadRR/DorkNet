@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using DorkNet.Server.Services;
 
@@ -12,6 +13,7 @@ public class GameConfigurationsController(ServerSettingsService serverSettings) 
     // Legacy path we originally assumed
     [HttpGet("api/gameconfigurations/v1/all")]
     [HttpGet("api/gameconfigurations/v1")]
+    [AllowAnonymous]
     public async Task<ActionResult<IReadOnlyList<GameConfigurationSetting>>> GetAll()
         => Ok(await serverSettings.GetGameConfigurationsAsync());
 }

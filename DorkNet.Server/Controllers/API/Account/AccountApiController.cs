@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Models.Auth;
@@ -26,6 +27,7 @@ public class AccountApiController(
     [HttpPost("api/account/v1")]
     [HttpPost("api/account/v2/create")]
     [HttpPost("api/createaccount")]
+    [AllowAnonymous]
     public async Task<IActionResult> CreateAccount(
         [FromForm] int platform,
         [FromForm] string? platformId,
@@ -208,6 +210,7 @@ public class AccountApiController(
 
     [HttpGet("api/account/v1/namegen")]
     [HttpGet("api/account/v1/namegeneration")]
+    [AllowAnonymous]
     public IActionResult NameGen() => Ok(new
     {
         Nouns = new[] { "Player", "Hero", "Star", "Fox", "Wolf" },

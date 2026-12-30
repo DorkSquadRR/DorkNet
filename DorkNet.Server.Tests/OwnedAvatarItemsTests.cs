@@ -263,8 +263,8 @@ public sealed class OwnedAvatarItemsTests : IClassFixture<DorkNetServerFactory>
         // The client flags every defaultbaseavataritems row as a custom-
         // clothing template and leaves it out of the owned rebuild, so a
         // normal item listed here showed a price even when owned.
-        using var anonymous = ApiClient();
-        var rows = await GetJsonAsync(anonymous, "/api/avatar/v1/defaultbaseavataritems");
+        using var player = await ApiClient().SignedInAsync(_factory.ApexDomain);
+        var rows = await GetJsonAsync(player, "/api/avatar/v1/defaultbaseavataritems");
         var byDesc = rows.EnumerateArray().ToDictionary(
             r => r.GetProperty("AvatarItemDesc").GetString()!.Split(',')[0],
             r => r);
@@ -274,7 +274,7 @@ public sealed class OwnedAvatarItemsTests : IClassFixture<DorkNetServerFactory>
         Assert.All(byDesc.Values, r => Assert.True(r.GetProperty("IsBaseAvatarItem").GetBoolean()));
 
         // Templates aren't sold or listed as owned clothing.
-        var shop = await GetJsonAsync(anonymous, "/api/storefronts/v3/giftdropstore/3");
+        var shop = await GetJsonAsync(player, "/api/storefronts/v3/giftdropstore/3");
         var shopDescs = shop.GetProperty("StoreItems").EnumerateArray()
             .Select(r => r.GetProperty("GiftDrop").GetProperty("AvatarItemDesc").GetString() ?? "");
         Assert.DoesNotContain(shopDescs, d => byDesc.ContainsKey(d.Split(',')[0]));
@@ -284,7 +284,7 @@ public sealed class OwnedAvatarItemsTests : IClassFixture<DorkNetServerFactory>
                 .SetAllAvatarItemsOwnedEnabledAsync(true);
         try
         {
-            var owned = await GetJsonAsync(anonymous, "/api/avatar/v1/defaultunlocked");
+            var owned = await GetJsonAsync(player, "/api/avatar/v1/defaultunlocked");
             var ownedDescs = owned.EnumerateArray().Select(r => r.GetProperty("AvatarItemDesc").GetString()!.Split(',')[0]).ToList();
             Assert.DoesNotContain(ownedDescs, byDesc.ContainsKey);
             Assert.Contains("3c2ed30c-ca2a-4f9f-9bfa-ffe561c4a686", ownedDescs); // 80sHipHopJacket

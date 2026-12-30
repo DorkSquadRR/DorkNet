@@ -93,7 +93,10 @@ public static class MiddlewarePipelineExtensions
         // the validated principal (or is empty for anonymous calls). Bans are
         // enforced uniformly without each controller having to remember.
         app.UseMiddleware<BanCheckMiddleware>();
-        app.MapControllers();
+        // Every request needs a signed-in player, except those marked
+        // [AllowAnonymous]: what the game asks before it has signed in, what a
+        // web page or Photon asks, and pictures. OpenRequestsTests has the list.
+        app.MapControllers().RequireAuthorization();
 
         // SignalR hub on the notify.* subdomain — RequireHost prevents the
         // same path from being matched on api.* or other subdomains.

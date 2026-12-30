@@ -509,7 +509,6 @@ public class MatchController(
     /// false; and SubRoomId used the OrderIndex, which does not match the
     /// room details' wire ids.</para></summary>
     [HttpGet("/room/{roomId:long}/instances")]
-    [AllowAnonymous]
     public async Task<IActionResult> RoomInstances(long roomId)
     {
         var pid = this.CurrentPlayerId() ?? 0;

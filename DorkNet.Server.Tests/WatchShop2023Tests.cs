@@ -21,7 +21,7 @@ public sealed class WatchShop2023Tests : IClassFixture<DorkNetServerFactory>
     [Fact]
     public async Task Giftdropstore_rows_carry_singular_giftdrop_and_toptoday_ids_resolve()
     {
-        using var client = ApiClient();
+        using var client = await ApiClient().SignedInAsync(_factory.ApexDomain);
 
         var storefront = await GetJsonAsync(client, "/api/storefronts/v3/giftdropstore/3");
         var rows = storefront.GetProperty("StoreItems");
@@ -64,7 +64,7 @@ public sealed class WatchShop2023Tests : IClassFixture<DorkNetServerFactory>
     [Fact]
     public async Task Storefront_includes_food_consumables_with_literal_desc()
     {
-        using var client = ApiClient();
+        using var client = await ApiClient().SignedInAsync(_factory.ApexDomain);
         var storefront = await GetJsonAsync(client, "/api/storefronts/v3/giftdropstore/3");
         var rows = storefront.GetProperty("StoreItems");
 

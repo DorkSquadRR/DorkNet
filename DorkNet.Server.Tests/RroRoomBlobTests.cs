@@ -65,7 +65,7 @@ public sealed class RroRoomBlobTests : IClassFixture<DorkNetServerFactory>
         var synthetic = RoomService.SyntheticDefaultRoomDataBlobName(roomId);
         using var gameClient = Client("rooms", player);
         using var adminClient = Client("admin", admin);
-        using var cdnClient = Client("cdn");
+        using var cdnClient = await Client("cdn").SignedInAsync(_factory.ApexDomain);
 
         // ── before: baked scene only ────────────────────────────────────────
         var before = await GetJsonAsync(gameClient, $"/rooms/{roomId}");
@@ -228,7 +228,7 @@ public sealed class RroRoomBlobTests : IClassFixture<DorkNetServerFactory>
         }
 
         using var adminClient = Client("admin", admin);
-        using var cdnClient = Client("cdn");
+        using var cdnClient = await Client("cdn").SignedInAsync(_factory.ApexDomain);
         await PostJsonAsync(adminClient, $"/api/admin/v1/rooms/{roomId}/subrooms/0/blob/enable");
 
         var synthetic = RoomService.SyntheticDefaultRoomDataBlobName(roomId);
@@ -297,7 +297,7 @@ public sealed class RroRoomBlobTests : IClassFixture<DorkNetServerFactory>
 
         // … and the CDN serves it rewritten: 2 views, clamped header, our
         // activity id, the role overlay applied, no field 37 / output log.
-        using var cdnClient = Client("cdn");
+        using var cdnClient = await Client("cdn").SignedInAsync(_factory.ApexDomain);
         using var served = await cdnClient.GetAsync($"/room/{blobName}");
         Assert.True(served.IsSuccessStatusCode, $"cdn -> {(int)served.StatusCode}");
         var bytes = await served.Content.ReadAsByteArrayAsync();

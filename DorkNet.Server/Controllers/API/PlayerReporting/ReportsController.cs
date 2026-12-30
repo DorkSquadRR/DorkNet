@@ -26,7 +26,6 @@ namespace DorkNet.Server.Controllers.API.PlayerReporting;
 public class ReportsController(DorkNetDbContext db, ILogger<ReportsController> logger) : ControllerBase
 {
     [HttpGet("api/PlayerReporting/v1/voteToKickReasons")]
-    [AllowAnonymous]
     public IActionResult VoteToKickReasons() => Ok(new[]
     {
         // Ids are the client's own report categories (BDOGOIGCKMK).

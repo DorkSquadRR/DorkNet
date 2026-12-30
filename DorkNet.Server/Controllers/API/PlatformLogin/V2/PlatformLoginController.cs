@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Models.Auth;
@@ -38,6 +39,7 @@ public class PlatformLoginController(
     //   buildTimestamp, version. Bind permissively and ignore extras.
     [HttpPost("v2")]
     [HttpPost("v5")]
+    [AllowAnonymous]
     public async Task<ActionResult<LoginResponse>> Login(
         [FromForm(Name = "username")] string? Username,
         [FromForm(Name = "Name")] string? Name,
@@ -96,6 +98,7 @@ public class PlatformLoginController(
     [HttpGet("savedlogins")]
     [HttpGet("v1/cached")]
     [HttpGet("v2/cached")]
+    [AllowAnonymous]
     public async Task<IActionResult> GetCachedLogins(
         [FromQuery] int platform = 0,
         [FromQuery] string? platformId = null)
@@ -130,6 +133,7 @@ public class PlatformLoginController(
     // new access token. (Note: dump.cs Login.RefreshLoginResponse has only
     // "Token", not "AccessToken".)
     [HttpPost("refresh")]
+    [AllowAnonymous]
     public async Task<IActionResult> Refresh()
     {
         // Refresh requires a valid bearer (access OR refresh JWT); both are
@@ -153,6 +157,7 @@ public class PlatformLoginController(
     // Login.LoginToCachedAccount(int accountId) → POST api/platformlogin/cached/{accountId}
     // Returns the same Login.LoginResponse shape as the regular login.
     [HttpPost("cached/{accountId:long}")]
+    [AllowAnonymous]
     public async Task<IActionResult> LoginToCachedAccount(
         long accountId,
         [FromForm] int platform = 0,
@@ -218,6 +223,7 @@ public class PlatformLoginController(
     }
 
     [HttpPost("resetpassword")]
+    [AllowAnonymous]
     public IActionResult ResetPassword()
     {
         // Real password reset would email a token; on a private

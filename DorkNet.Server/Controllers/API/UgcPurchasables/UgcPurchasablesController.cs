@@ -18,7 +18,6 @@ public class UgcPurchasablesController(DorkNetDbContext db) : ControllerBase
     /// room join.</summary>
     [HttpGet("api/ugcPurchasables/v1/items/room/{roomId:long}")]
     [HttpGet("api/ugcPurchasables")]
-    [AllowAnonymous]
     // No explicit binding source: roomId comes from the route on the path form
     // above and from the query string on the bare route.
     public async Task<IActionResult> List(long roomId = 0)
@@ -105,7 +104,6 @@ public class UgcPurchasablesController(DorkNetDbContext db) : ControllerBase
 
     [HttpGet("api/ugcPurchasables/v1/items/bulk")]
     [HttpPost("api/ugcPurchasables/v1/items/bulk")]
-    [AllowAnonymous]
     public async Task<IActionResult> Bulk()
     {
         // The 2023 client posts {"RoomId":N,"Ids":[{"itemType":1,

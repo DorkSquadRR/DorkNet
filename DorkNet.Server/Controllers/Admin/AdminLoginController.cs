@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Server.Data;
@@ -29,6 +30,7 @@ public class AdminLoginController(
     public sealed record AdminLoginRequest(string Username, string Password);
 
     [HttpPost("login")]
+    [AllowAnonymous]
     public async Task<ActionResult> Login([FromBody] AdminLoginRequest body)
     {
         if (string.IsNullOrWhiteSpace(body.Username) || string.IsNullOrWhiteSpace(body.Password))
@@ -50,6 +52,7 @@ public class AdminLoginController(
     /// the external provider) for the same token pair <c>login</c> returns.
     /// Admin rights still come from the account's <c>IsAdmin</c>.</summary>
     [HttpGet("sso")]
+    [AllowAnonymous]
     public async Task<ActionResult> Sso()
     {
         var web = await HttpContext.AuthenticateAsync(ExternalSignIn.WebScheme);

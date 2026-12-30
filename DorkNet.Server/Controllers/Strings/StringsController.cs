@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace DorkNet.Server.Controllers.Strings;
@@ -31,5 +32,6 @@ public class StringsController : ControllerBase
     /// overrides, so the truthful answer is an empty JSON object for either query —
     /// the lookups then fall back to the bundled text. The path used to 404.</summary>
     [HttpGet("/strings")]
+    [AllowAnonymous]
     public IActionResult GetServerStrings() => Content("{}", "application/json");
 }

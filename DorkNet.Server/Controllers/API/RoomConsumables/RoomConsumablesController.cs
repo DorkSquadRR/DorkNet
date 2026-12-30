@@ -94,7 +94,6 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level) 
     /// <summary>GET <c>api/roomconsumables/v1/roomConsumable/room/{roomId}</c>
     /// — every consumable for sale in a room; the shop UI's catalog.</summary>
     [HttpGet("api/roomconsumables/v1/roomConsumable/room/{roomId:long}")]
-    [AllowAnonymous]
     public async Task<IActionResult> ListForRoom(long roomId)
     {
         var rows = await db.RoomConsumables
@@ -126,7 +125,6 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level) 
     /// <summary>GET <c>api/roomconsumables/v1/roomConsumable/{id}</c> —
     /// single consumable desc.</summary>
     [HttpGet("api/roomconsumables/v1/roomConsumable/{publicId:guid}")]
-    [AllowAnonymous]
     public async Task<IActionResult> GetOne(Guid publicId)
     {
         var item = await FindAsync(publicId);
