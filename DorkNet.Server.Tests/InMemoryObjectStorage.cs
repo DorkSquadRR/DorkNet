@@ -14,10 +14,13 @@ internal sealed class InMemoryObjectStorage : IObjectStorage
     /// <summary>Lets writes fail, like a storage server that is down.</summary>
     public bool Down { get; set; }
 
+    /// <summary>Lets the writes of some keys fail.</summary>
+    public Func<string, bool>? Refuses { get; set; }
+
     public Task<long> PutAsync(
         string bucket, string key, byte[] bytes, string contentType, CancellationToken ct = default)
     {
-        if (Down) throw new IOException("The storage is down.");
+        if (Down || Refuses?.Invoke(key) == true) throw new IOException("The storage is down.");
         _objects[$"{bucket}/{key}"] = bytes;
         return Task.FromResult((long)bytes.Length);
     }

@@ -17,11 +17,18 @@ const ITEM: Record<Job['items'][number]['state'], { kind: StatusKind; word: stri
   waiting: { kind: 'off', word: 'Waiting' }, working: { kind: 'warn', word: 'Working' }, done: { kind: 'ok', word: 'Imported' }, failed: { kind: 'bad', word: 'Not imported' },
 };
 
+// Worth looking at first; the server's order within each.
+const FIRST: Array<Job['items'][number]['state']> = ['working', 'failed', 'done', 'waiting'];
+const ROWS = 100;
+
 // What is running on the server, or how the last run ended.
 export function JobPanel({ job, onHide, onChanged }: { job: Job; onHide: () => void; onChanged: () => void }) {
   const toast = useToast();
   const [stopping, setStopping] = useState(false);
+  const [rows, setRows] = useState(ROWS);
   const running = job.state === 'running';
+  // An import can have thousands of rooms, and this is drawn again every few seconds.
+  const items = job.items.length > ROWS ? FIRST.flatMap(state => job.items.filter(i => i.state === state)) : job.items;
   const failed = job.items.filter(i => i.state === 'failed').length;
   const imported = job.items.filter(i => i.state === 'done').length;
 
@@ -55,7 +62,7 @@ export function JobPanel({ job, onHide, onChanged }: { job: Job; onHide: () => v
           <table className="data min-w-[560px]">
             <thead><tr><th>Room</th><th>Result</th><th>What happened</th></tr></thead>
             <tbody>
-              {job.items.map(i => (
+              {items.slice(0, rows).map(i => (
                 <tr key={i.id}>
                   <td className="align-top">{i.roomId ? <Link to={`/rooms/${i.roomId}`} className="font-bold hover:underline">{i.name}</Link> : i.name}</td>
                   <td className="whitespace-nowrap align-top"><Status kind={ITEM[i.state].kind}>{ITEM[i.state].word}</Status></td>
@@ -69,6 +76,9 @@ export function JobPanel({ job, onHide, onChanged }: { job: Job; onHide: () => v
               ))}
             </tbody>
           </table>
+          {items.length > rows && (
+            <button type="button" className="btn-ghost btn-sm m-2" onClick={() => setRows(rows + ROWS)}>Show more ({(items.length - rows).toLocaleString()} left)</button>
+          )}
         </div>
       )}
     </Panel>

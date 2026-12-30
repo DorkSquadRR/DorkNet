@@ -101,7 +101,7 @@ public sealed class RoomArchiveJobs(
         if (inventions.Count > 0) job.Items.Add(new RoomJobItem { Id = "inventions", Name = inventions.Count == 1 ? "1 invention" : $"{inventions.Count} inventions" });
         return StartAsync(job, async (_, ct) =>
         {
-            if (upload is not null) upload.Busy = true;
+            if (upload is not null && !upload.StartReading()) throw new ArchiveException("The upload isn't here any more. Send the zip again.");
             try
             {
                 using var source = await Task.Run(() => upload is null ? archive.Open() : new FolderSource(upload.Folder), ct);
@@ -217,7 +217,9 @@ public sealed class RoomArchiveJobs(
             stream, stream.Length, options.OwnerId, options.AdminId, ["-"], inventions.Select(i => i.Folder).ToList(), normalizeBlobs: false, options.Replace);
         var payload = JsonSerializer.SerializeToElement(outcome.Payload);
         if (!outcome.Success) throw new ArchiveException(Say(Text(payload, "error")));
-        item.Report = FailedInventions(payload).Select(i => $"Not imported: {i}").ToList();
+        var failed = FailedInventions(payload).ToList();
+        item.Report = failed.Select(i => $"Not imported: {i}").ToList();
+        if (failed.Count >= inventions.Count) throw new ArchiveException("None of them could be imported.");
     }
 
     private static IEnumerable<string> FailedInventions(JsonElement payload) => payload.GetProperty("inventions").EnumerateArray()
@@ -234,6 +236,7 @@ public sealed class RoomArchiveJobs(
     {
         "duplicate_name" => "A room with this name is already here.",
         "creator_not_found" => "That owner's account doesn't exist any more.",
+        RoomImporter.SaveDamaged => "The latest save of a sub-room is empty or damaged, so the room that is here was kept.",
         "no_resolvable_subrooms" or "empty_archive_no_manifests" => "It has no usable save.",
         "no_inv_blob" => "Its file is missing.",
         RoomImporter.StorageFailed => "The file storage didn't take its files, so nothing was changed.",
@@ -246,6 +249,8 @@ public sealed class RoomArchiveJobs(
     {
         if (!await _one.WaitAsync(0)) return false;
         var started = false;
+        RoomJob? before;
+        lock (_state) before = _job;
         try
         {
             if (redis is not null)
@@ -261,7 +266,24 @@ public sealed class RoomArchiveJobs(
             _running = Task.Run(() => RunAsync(job, work, stop));
             return true;
         }
-        finally { if (!started) _one.Release(); }
+        finally
+        {
+            if (!started)
+            {
+                // Nothing runs, so nothing may look like it does.
+                lock (_state) _job = before;
+                await UnlockAsync(job);
+                _one.Release();
+            }
+        }
+    }
+
+    /// <summary>Only takes away the lock of this job.</summary>
+    private async Task UnlockAsync(RoomJob job)
+    {
+        if (redis is null) return;
+        try { await redis.GetDatabase().LockReleaseAsync(LockKey, job.Id.ToString()); }
+        catch (Exception e) when (RedisFailed(e)) { log.LogWarning(e, "[room-archive] couldn't release the lock; it ends by itself"); }
     }
 
     private async Task RunAsync(RoomJob job, Func<RoomJob, CancellationToken, Task> work, CancellationTokenSource stop)
@@ -285,16 +307,13 @@ public sealed class RoomArchiveJobs(
             Update(job, j =>
             {
                 j.FinishedAt = DateTime.UtcNow;
-                foreach (var i in j.Items.Where(i => i.State is "waiting" or "working")) { i.State = "failed"; i.Note = "Stopped before it was imported."; }
+                EndItems(j, "Stopped before it was imported.");
             });
             await ended.CancelAsync();
             var ours = await sharing;
-            try
-            {
-                if (ours) await ShareAsync(job);
-                if (redis is not null) await redis.GetDatabase().LockReleaseAsync(LockKey, job.Id.ToString());
-            }
+            try { if (ours) await ShareAsync(job); }
             catch (Exception e) when (RedisFailed(e)) { log.LogWarning(e, "[room-archive] couldn't share the end of the job"); }
+            await UnlockAsync(job);
             _stop = null;
             stop.Dispose();
             _one.Release();
@@ -347,6 +366,15 @@ public sealed class RoomArchiveJobs(
         await redis.GetDatabase().StringSetAsync(JobKey, Snapshot(job), TimeSpan.FromDays(2));
     }
 
+    private static void EndItems(RoomJob job, string working)
+    {
+        foreach (var i in job.Items.Where(i => i.State is "waiting" or "working"))
+        {
+            i.Note = i.State == "working" ? working : "Stopped before it was imported.";
+            i.State = "failed";
+        }
+    }
+
     private void Update(RoomJob job, Action<RoomJob> change) { lock (_state) change(job); }
     private string Snapshot(RoomJob job) { lock (_state) return JsonSerializer.Serialize(job); }
 
@@ -364,6 +392,7 @@ public sealed class RoomArchiveJobs(
             // The server that ran it is gone.
             job.State = "failed";
             job.Error = "The server that ran this was restarted, or lost its connection to Redis.";
+            EndItems(job, "The server stopped while it was working on this one. Check whether the room is here.");
         }
         return job;
     }

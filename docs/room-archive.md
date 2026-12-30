@@ -17,7 +17,7 @@ inside a room is in [recroom-room-files.md](recroom-room-files.md).
 | `RoomArchive__Host`, `RoomArchive__Port` | the SFTP server; the port is 22 unless set |
 | `RoomArchive__Username` | the account |
 | `RoomArchive__HostKey` | the server's key, `SHA256:…`; several with commas. Required: without it, "Update the list" fails and says which key it saw |
-| `RoomArchive__Root` | the folder with the rooms. Nothing outside it is read |
+| `RoomArchive__Root` | the folder with the rooms. Nothing outside it is read. Without it, the folder the login starts in |
 | `RoomArchive__Path` | a folder on this machine **instead of** an SFTP server |
 | `RoomArchive__ConverterUrl` | the converter, such as `http://room-converter:8090` (section 4) |
 
@@ -114,7 +114,7 @@ gives you a copy.
           "problem": "…"                 // when its latest save can't be read
         }
       ],
-      "problem": "…",                    // when the room can't be read at all
+      "problem": "…",                    // when nothing of the room can be imported
       "stamp": "…"                       // changes when a file does
     }
   ],
@@ -135,6 +135,7 @@ its scenery, in that order. The others are under **Details**.
 | `scenery` | the Studio scenery was baked for a later Unity | converter |
 | `sceneryMissing` | the archive has no scenery file for it; the room opens without | nobody |
 | `baseScene` | a base room the client doesn't have; it gets the Maker Room | the import |
+| `saveDamaged` | the latest save of a sub-room is empty or damaged; that sub-room is left out | nobody |
 
 A room without the first three is imported as it is, so most older rooms need no
 converter. Without a converter, the others are refused with that reason.
@@ -150,6 +151,7 @@ The import of one room:
 3. The room is saved. With **Replace rooms that are already here**, the room of
    the same name is removed in the same step, so it stays if the import fails.
    A file that the object storage doesn't take is a failed import too.
+   Neither is a room replaced by one with a damaged save.
    Dorms and the rooms the server came with are never replaced.
 
 One scan or import runs at a time, also with several servers behind Redis. It

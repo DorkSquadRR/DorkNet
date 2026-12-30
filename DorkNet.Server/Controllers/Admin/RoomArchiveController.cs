@@ -195,8 +195,8 @@ public sealed class RoomArchiveController(
     /// <summary>Of several copies of a room: one that works, then the newest, then the most complete.</summary>
     private static readonly Comparer<ArchivedRoom> BetterFirst = Comparer<ArchivedRoom>.Create((a, b) =>
     {
-        static (bool, long, bool, bool, bool) Rank(ArchivedRoom r) => (
-            r.Problem is not null, -r.SubRooms.Select(s => s.LatestSave ?? 0L).DefaultIfEmpty().Max(), r.Needs.Contains(Need.SceneryMissing), r.NeedsConverter, r.InZip is not null);
+        static (bool, bool, long, bool, bool, bool) Rank(ArchivedRoom r) => (
+            r.Problem is not null, r.Needs.Contains(Need.SaveDamaged), -r.SubRooms.Select(s => s.LatestSave ?? 0L).DefaultIfEmpty().Max(), r.Needs.Contains(Need.SceneryMissing), r.NeedsConverter, r.InZip is not null);
         return Rank(a).CompareTo(Rank(b));
     });
 
@@ -219,9 +219,9 @@ public sealed class RoomArchiveController(
 
     private static bool Shows(Found found, string? show) => show switch
     {
-        "ready" => found.Room is { Problem: null, Needs.Count: 0 },
+        "ready" => found.Room is { Problem: null, NeedsConverter: false },
         "convert" => found.Room is { Problem: null, NeedsConverter: true },
-        "missing" => found.Room.Problem is not null || found.Room.Needs.Any(n => n is Need.SceneryMissing or Need.BaseScene),
+        "missing" => found.Room.Problem is not null || found.Room.Needs.Any(n => n is Need.SceneryMissing or Need.BaseScene or Need.SaveDamaged),
         "new" => found.HereId is null,
         "here" => found.HereId is not null,
         _ => true,
@@ -230,5 +230,6 @@ public sealed class RoomArchiveController(
     /// <summary>Rooms on this server by name, which is what an import would clash with.</summary>
     private async Task<Dictionary<string, string>> HereAsync(List<string> names, CancellationToken ct) =>
         (await db.Rooms.AsNoTracking().Where(r => names.Contains(r.Name)).Select(r => new { r.Id, r.Name }).ToListAsync(ct))
-            .ToDictionary(r => r.Name, r => r.Id.ToString());
+            // SQLite finds a name whatever its case, Postgres only the same one.
+            .ToDictionary(r => r.Name, r => r.Id.ToString(), db.Database.IsNpgsql() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
 }

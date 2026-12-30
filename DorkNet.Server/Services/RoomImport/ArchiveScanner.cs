@@ -10,11 +10,12 @@ public sealed class ArchiveScanner(ILogger<ArchiveScanner> log)
     private const int AtOnce = 12;
     private const int ZipsAtOnce = 4;
 
-    /// <param name="before">The last list: rooms whose files are the same are taken from it.</param>
+    /// <param name="before">The last list: rooms whose files are the same are
+    /// taken from it, unless it was made of another archive.</param>
     public async Task<ArchiveIndex> ScanAsync(
         IArchiveSource source, string place, ArchiveIndex? before, Action<int, string> progress, CancellationToken ct)
     {
-        var known = before is { Format: ArchiveIndex.CurrentFormat }
+        var known = before is { Format: ArchiveIndex.CurrentFormat } && before.Place == place
             ? before.Rooms.ToLookup(r => r.Path, StringComparer.Ordinal) : Array.Empty<ArchivedRoom>().ToLookup(r => r.Path);
         var rooms = new ConcurrentBag<ArchivedRoom>();
         var problems = new ConcurrentBag<string>();
@@ -62,8 +63,7 @@ public sealed class ArchiveScanner(ILogger<ArchiveScanner> log)
             if (items.Any(i => !i.IsFolder && (i.Name.Equals(RoomScan.StudioFile, StringComparison.OrdinalIgnoreCase)
                                                || i.Name.Equals(RoomScan.ExportFile, StringComparison.OrdinalIgnoreCase))))
             {
-                var (files, newest) = FolderFiles.List(source, path, ct);
-                var stamp = $"{files.Sizes.Count}-{files.Sizes.Values.Sum()}-{newest:yyyyMMddHHmmssfffffff}";
+                var (files, stamp) = FolderFiles.List(source, path, ct);
                 var same = known[path].FirstOrDefault(r => r.InZip is null && r.Stamp == stamp);
                 if ((same ?? await RoomScan.ReadAsync(files, path, null, stamp, ct)) is { } room) { Add(room); return []; }
             }
@@ -133,9 +133,11 @@ public sealed class ArchiveScanner(ILogger<ArchiveScanner> log)
                 // The import can only add scenery to a Studio folder.
                 if (room.Format != ArchivedRoom.Studio || sub.LatestSave is not { } latest) return sub with { Scenery = scenery };
                 var own = sub.SceneryFiles ?? [];
-                if (own.TryGetValue(latest, out var versions))
+                var found = elsewhere.TryGetValue(latest, out var other);
+                // Its own file, unless only the other one works without converting.
+                if (own.TryGetValue(latest, out var versions) && (!found || Rank(versions) <= Rank(other.Versions)))
                     scenery = scenery with { Save = latest, Version = Best(versions) };
-                else if (elsewhere.TryGetValue(latest, out var other))
+                else if (found)
                     scenery = scenery with { Save = latest, Version = Best(other.Versions), FromRoom = other.Room.Id, FromFolder = other.Sub.Folder };
                 else if (own.Keys.Where(s => s < latest).DefaultIfEmpty().Max() is > 0 and var older)
                     scenery = scenery with { Save = older, Version = Best(own[older]) };

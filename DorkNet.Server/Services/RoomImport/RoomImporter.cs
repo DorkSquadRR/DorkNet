@@ -91,6 +91,8 @@ public sealed class RoomImporter(
 
     /// <summary>The error of a room whose files couldn't be stored.</summary>
     public const string StorageFailed = "storage_failed";
+    public const string SaveDamaged = "damaged_save";
+    private const string DamagedNote = " (its latest save is empty or damaged)";
 
     private static string MimeFromName(string name) => Path.GetExtension(name).ToLowerInvariant() switch
     {
@@ -120,6 +122,9 @@ public sealed class RoomImporter(
         // read from either token so the import doesn't crash on the first
         // string-encoded ID.
         NumberHandling = JsonNumberHandling.AllowReadingFromString,
+        // The list of the archive takes these too.
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
     };
 
     // ── RoomDetails.json DTOs ──────────────────────────────────────────
@@ -412,6 +417,13 @@ public sealed class RoomImporter(
         await db.SaveChangesAsync();
     }
 
+    /// <summary>Until the transaction ends, imports on other servers wait here.
+    /// SQLite only lets one transaction in anyway.</summary>
+    private async Task OneAtATimeAsync()
+    {
+        if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(1146246988);");
+    }
+
     // ── Per-room import ───────────────────────────────────────────────
 
     private async Task<object> ImportRoomAsync(
@@ -492,6 +504,11 @@ public sealed class RoomImporter(
             }
 
             var blobBytes = await ReadAllAsync(blobEntry);
+            if (RoomBlobVersions.Damaged(blobBytes))
+            {
+                missingScenes.Add(sceneName + DamagedNote);
+                continue;
+            }
             // The normaliser still runs so we keep the parse-OK / parse-FAIL
             // log line — useful telemetry even when we're not persisting
             // its output. Per-import `normalizeBlobs` flag (defaulting
@@ -611,6 +628,9 @@ public sealed class RoomImporter(
                 htrAssets.Count, pvImages.Count, polaroids.Count);
         }
 
+        // A room that works isn't given up for one that has lost a part.
+        if (old is not null && missingScenes.Any(s => s.EndsWith(DamagedNote, StringComparison.Ordinal)))
+            return new { name, ok = false, error = SaveDamaged, missingScenes, folder = roomFolder };
         if (resolvedScenes.Count == 0)
             return new { name, ok = false, error = "no_resolvable_subrooms", missingScenes, folder = roomFolder };
 
@@ -746,9 +766,9 @@ public sealed class RoomImporter(
 
         // One import at a time from here, on every server: two that took the same
         // number would write each other's files, and both would add a file they
-        // share. SQLite only lets one transaction in anyway.
+        // share.
         await using var tx = await db.Database.BeginTransactionAsync();
-        if (db.Database.IsNpgsql()) await db.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(1146246988);");
+        await OneAtATimeAsync();
         var before = old?.Id ?? 0;
         if (await db.Rooms.AnyAsync(r => r.Name == name && r.Id != before))
             return new { name, ok = false, error = "duplicate_name", folder = roomFolder };
@@ -781,14 +801,16 @@ public sealed class RoomImporter(
 
         // History (SubRooms/<scene>/History/<DataBlob>.room) — pre-load
         // existing names so the de-dup HashSet covers prior imports + same
-        // hash referenced under multiple scenes.
+        // hash referenced under multiple scenes. The names of a room that is
+        // being replaced count too: its files have to be as they were if this
+        // import fails.
         var allHistoryNames = ordered
             .SelectMany(s => s.History.Select(h => h.DataBlob))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         var existingHistoryNames = new HashSet<string>(
             await db.RoomDataBlobs
-                .Where(b => allHistoryNames.Contains(b.BlobName) && (old == null || b.RoomId != old.Id))
+                .Where(b => allHistoryNames.Contains(b.BlobName))
                 .Select(b => b.BlobName).ToListAsync(),
             StringComparer.OrdinalIgnoreCase);
         var historyAlreadyInDbAtStart = existingHistoryNames.Count;
@@ -1180,6 +1202,11 @@ public sealed class RoomImporter(
             };
 
             var blobBytes = await ReadAllAsync(current.DataEntry);
+            if (RoomBlobVersions.Damaged(blobBytes))
+            {
+                missingScenes.Add(sceneName + DamagedNote);
+                continue;
+            }
             var norm = roomBlobNormalizer.Normalize(blobBytes);
             var persistedBytes = normalizeBlobs ? norm.Bytes : blobBytes;
 
@@ -1343,6 +1370,11 @@ public sealed class RoomImporter(
                 if (newer)
                 {
                     await using var update = await db.Database.BeginTransactionAsync();
+                    await OneAtATimeAsync();
+                    // Another import may have brought a newer one meanwhile.
+                    await db.Entry(taken).ReloadAsync();
+                    if (number <= taken.CurrentVersionNumber)
+                        return new { name, ok = true, alreadyHere = true, updated = false, inventionId = taken.Id, folder };
                     await AddVersionAsync(taken, number, blobBytes, creator);
                     taken.UpdatedAt = meta.ModifiedAt ?? DateTime.UtcNow;
                     db.AdminActions.Add(new AdminActionEntity

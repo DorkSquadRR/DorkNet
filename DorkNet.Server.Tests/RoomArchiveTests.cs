@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using StackExchange.Redis;
 
 namespace DorkNet.Server.Tests;
 
@@ -193,6 +194,198 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
     }
 
     [Fact]
+    public async Task A_replacement_that_fails_halfway_leaves_the_older_saves_as_they_were()
+    {
+        var name = Name("Halfway");
+        void Write(string older, string file)
+        {
+            Studio("room", 1, name, Blob());
+            File("room/Home__8/saves/104.json", Json(new { SubRoomDataSaveId = 104, SubRoomId = 8, DataBlob = name + ".room" }));
+            File("room/Home__8/saves/104__data.room", Blob(name: older));
+            File("room/photos/" + file, older);
+        }
+        Write("first", "main.jpg");
+        await using var server = Server();
+        using var admin = await AdminAsync(server);
+        await ScanAsync(admin);
+        var ids = (await IndexAsync(admin)).Rooms.Select(r => r.Id).ToArray();
+        var first = Item(await ImportAsync(admin, new { Ids = ids, OlderSaves = true }), 0, "done").GetProperty("RoomId").GetInt64();
+        var storage = (InMemoryObjectStorage)server.Services.GetRequiredService<IObjectStorage>();
+        async Task<byte[]?> OlderAsync(long room)
+        {
+            await using var scope = server.Services.CreateAsyncScope();
+            var save = await Db(scope).RoomDataBlobs.SingleAsync(b => b.RoomId == room && b.SubRoomId != null);
+            var (bucket, key) = BlobRouter.Route(save.BlobName);
+            return await storage.GetAsync(bucket, key);
+        }
+        Assert.Equal(Blob(name: "first"), await OlderAsync(first));
+
+        // The same save number with other bytes, and the picture can't be stored.
+        Write("second", "main.jpg");
+        await ScanAsync(admin);
+        storage.Refuses = key => key.Contains("image_room_");
+        var job = await ImportAsync(admin, new { Ids = ids, OlderSaves = true, Replace = true });
+        Assert.Contains("storage", Item(job, 0, "failed").GetProperty("Note").GetString());
+        Assert.Equal(Blob(name: "first"), await OlderAsync(first));
+
+        storage.Refuses = null;
+        job = await ImportAsync(admin, new { Ids = ids, OlderSaves = true, Replace = true });
+        Assert.Equal(Blob(name: "second"), await OlderAsync(Item(job, 0, "done").GetProperty("RoomId").GetInt64()));
+    }
+
+    [Fact]
+    public async Task A_damaged_save_is_left_out_and_never_replaces_a_room()
+    {
+        var name = Name("Damaged");
+        void Second(byte[] save) => File("room/Attic__9/saves/108__data.room", save);
+        Studio("room", 1, name, Blob());
+        Studio("empty", 2, Name("Empty"), []);
+        Second([]);
+        await using var server = Server();
+        using var admin = await AdminAsync(server);
+        await ScanAsync(admin);
+        var index = await IndexAsync(admin);
+        Assert.NotNull(index.Rooms.Single(r => r.Path == "empty").Problem);
+        var room = index.Rooms.Single(r => r.Path == "room");
+        Assert.Null(room.Problem);
+        Assert.Contains(Need.SaveDamaged, room.Needs);
+
+        var ids = new[] { room.Id };
+        var item = Item(await ImportAsync(admin, new { Ids = ids }), 0, "done");
+        Assert.Contains("Attic", item.GetProperty("Report")[0].GetString());
+        Second(Blob());
+        await ScanAsync(admin);
+        var whole = Item(await ImportAsync(admin, new { Ids = ids, Replace = true }), 0, "done").GetProperty("RoomId").GetInt64();
+
+        // Damaged after the list was made, so only the import can see it.
+        Second([0xFF, 0xFF]);
+        var job = await ImportAsync(admin, new { Ids = ids, Replace = true });
+        Assert.Contains("was kept", Item(job, 0, "failed").GetProperty("Note").GetString());
+        await using var scope = server.Services.CreateAsyncScope();
+        Assert.Equal(whole, (await Db(scope).Rooms.SingleAsync(r => r.Name == name)).Id);
+        Assert.Equal(2, await Db(scope).RoomScenes.CountAsync(s => s.RoomId == whole));
+    }
+
+    [Fact]
+    public async Task A_renamed_folder_is_noticed_and_another_archive_starts_a_new_list()
+    {
+        Studio("room", 1, Name("Moved"), Blob());
+        var room = Path.Join(_archive.FullName, "room");
+        using var source = new FolderSource(_archive.FullName);
+        var scanner = new ArchiveScanner(Microsoft.Extensions.Logging.Abstractions.NullLogger<ArchiveScanner>.Instance);
+        Task<ArchiveIndex> Scan(string place, ArchiveIndex? before) => scanner.ScanAsync(source, place, before, (_, _) => { }, default);
+        var first = await Scan("here", null);
+        Directory.Move(Path.Join(room, "Home__8"), Path.Join(room, "Hall__8"));
+        var second = await Scan("here", first);
+        Assert.Equal("Hall__8", second.Rooms[0].SubRooms[0].Folder);
+
+        // Nothing changed, so the last list is believed, but only here.
+        var renamed = second with { Rooms = [second.Rooms[0] with { Name = "From the list" }] };
+        Assert.Equal("From the list", (await Scan("here", renamed)).Rooms[0].Name);
+        Assert.Equal(Name("Moved"), (await Scan("elsewhere", renamed)).Rooms[0].Name);
+    }
+
+    [Fact]
+    public async Task Scenery_that_works_as_it_is_comes_before_converting()
+    {
+        Studio("later", 3, Name("Baked"), Blob(), Asset, "bundle_t0_v5.assetbundle");
+        Studio("copy", 3, Name("Baked"), Blob(), Asset, "bundle_t0_v1.assetbundle");
+        using var source = new FolderSource(_archive.FullName);
+        var index = await new ArchiveScanner(Microsoft.Extensions.Logging.Abstractions.NullLogger<ArchiveScanner>.Instance)
+            .ScanAsync(source, "", null, (_, _) => { }, default);
+        var later = index.Rooms.Single(r => r.Path == "later");
+        Assert.Empty(later.Needs);
+        Assert.Equal(index.Rooms.Single(r => r.Path == "copy").Id, later.SubRooms[0].Scenery!.FromRoom);
+        Assert.Null(index.Rooms.Single(r => r.Path == "copy").SubRooms[0].Scenery!.FromRoom);
+    }
+
+    [Fact]
+    public async Task A_room_at_the_top_with_other_letter_cases_and_comments_is_imported()
+    {
+        // What a server that tells cases apart would refuse is asked for as it is written.
+        Studio("", 1, Name("Top"), Blob());
+        var details = Path.Join(_archive.FullName, "room.json");
+        System.IO.File.WriteAllText(details, "// by hand\n" + System.IO.File.ReadAllText(details).TrimEnd('}') + ",}");
+        var opened = new List<string>();
+        using (var source = new CaseSource(new FolderSource(_archive.FullName), opened))
+        {
+            var (files, _) = FolderFiles.List(source, "", default);
+            await files.ReadAsync("ROOM.JSON", default);
+            await files.ReadAsync("home__8/Saves/109__DATA.room", default);
+        }
+        Assert.Equal(["room.json", "Home__8/saves/109__data.room"], opened);
+
+        await using var server = Server();
+        using var admin = await AdminAsync(server);
+        await ScanAsync(admin);
+        Item(await ImportAsync(admin, new { Ids = new[] { Assert.Single((await IndexAsync(admin)).Rooms).Id } }), 0, "done");
+    }
+
+    private sealed class CaseSource(IArchiveSource inner, List<string> opened) : IArchiveSource
+    {
+        public IReadOnlyList<ArchiveItem> List(string path) => inner.List(path);
+        public Stream OpenRead(string path) { opened.Add(path); return inner.OpenRead(path); }
+        public void Dispose() => inner.Dispose();
+    }
+
+    [Theory]
+    [InlineData("/", "/", "/", "/a/b")]
+    [InlineData("//", "/", "/", "/a/b")]
+    [InlineData("", "", ".", "a/b")]
+    [InlineData("rooms/", "rooms", "rooms", "rooms/a/b")]
+    [InlineData("/srv/rooms/", "/srv/rooms", "/srv/rooms", "/srv/rooms/a/b")]
+    public void The_root_of_the_server_is_not_the_folder_of_the_login(string set, string root, string top, string file)
+    {
+        var settings = new RoomArchiveSettings(new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["RoomArchive:Root"] = set }).Build());
+        Assert.Equal(root, settings.Root);
+        Assert.Equal(top, SftpSource.Under(settings.Root, ""));
+        Assert.Equal(file, SftpSource.Under(settings.Root, "a/b"));
+    }
+
+    [Fact]
+    public async Task A_job_that_could_not_start_is_not_shown_as_running()
+    {
+        var redis = System.Reflection.DispatchProxy.Create<IConnectionMultiplexer, BrokenRedis>();
+        var calls = (BrokenRedis)(object)redis;
+        var jobs = new RoomArchiveJobs(null!, null!, null!, null!, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<RoomArchiveJobs>.Instance, redis);
+        for (var i = 1; i <= 2; i++)
+        {
+            await Assert.ThrowsAsync<RedisTimeoutException>(jobs.ScanAsync);
+            Assert.Null(await jobs.CurrentAsync());
+            Assert.Equal(i, calls.Released.Count);
+        }
+        Assert.Equal(calls.Locked, calls.Released);
+    }
+
+    /// <summary>Gives out the lock, then can't store the job.</summary>
+    public class BrokenRedis : System.Reflection.DispatchProxy
+    {
+        public List<string> Locked { get; private set; } = [];
+        public List<string> Released { get; private set; } = [];
+
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+        {
+            switch (method!.Name)
+            {
+                case nameof(IConnectionMultiplexer.GetDatabase):
+                    var database = Create<IDatabase, BrokenRedis>();
+                    var same = (BrokenRedis)(object)database;
+                    (same.Locked, same.Released) = (Locked, Released);
+                    return database;
+                case nameof(IDatabase.StringSetAsync) when args![0]!.ToString()!.EndsWith(":lock"):
+                    Locked.Add(args[1]!.ToString()!);
+                    return Task.FromResult(true);
+                case nameof(IDatabase.StringSetAsync): return Task.FromException<bool>(new RedisTimeoutException("Too slow.", CommandStatus.Unknown));
+                case nameof(IDatabase.LockReleaseAsync): Released.Add(args![1]!.ToString()!); return Task.FromResult(true);
+                case nameof(IDatabase.KeyDeleteAsync): return Task.FromResult(true);
+                case nameof(IDatabase.StringGetAsync): return Task.FromResult(RedisValue.Null);
+                default: throw new NotSupportedException(method.Name);
+            }
+        }
+    }
+
+    [Fact]
     public async Task Older_scenery_comes_along_and_shared_saves_are_listed_in_every_sub_room()
     {
         var name = Name("Older");
@@ -264,6 +457,11 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
         upload.StopWriting();
         Assert.True(upload.StartReading());
         Assert.False(upload.StartWriting());
+        // Nor thrown away while it is read, nor read after that.
+        Assert.False(upload.Close());
+        upload.Busy = false;
+        Assert.True(upload.Close());
+        Assert.False(upload.StartReading());
     }
 
     [Fact]
@@ -276,7 +474,7 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
             using var bytes = new MemoryStream();
             using (var zip = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
             {
-                Export(zip, 5, name, Encoding.UTF8.GetBytes(name));
+                Export(zip, 5, name, Blob(name: name));
                 foreach (var folder in new[] { "Image", "Polaroids" })
                     Entry(zip, $"Rooms/Room_5_{name}/SubRooms/Home/{folder}/shared{_unique}.jpg", [1]);
             }
@@ -296,7 +494,7 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
             var id = report.GetProperty("roomId").GetInt64();
             var room = await Db(scope).Rooms.SingleAsync(r => r.Id == id);
             var (bucket, key) = BlobRouter.Route(room.CurrentDataBlobName);
-            Assert.Equal(room.Name, Encoding.UTF8.GetString((await storage.GetAsync(bucket, key))!));
+            Assert.Equal(Blob(name: room.Name), await storage.GetAsync(bucket, key));
         }
     }
 
@@ -551,7 +749,7 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
     }
 
     /// <summary>A save that only has its versions (docs/recroom-room-files.md).</summary>
-    private static byte[] Blob(int circuits = 26, int objects = 2)
+    private static byte[] Blob(int circuits = 26, int objects = 2, string? name = null)
     {
         using var bytes = new MemoryStream();
         using (var output = new CodedOutputStream(bytes, leaveOpen: true))
@@ -563,6 +761,11 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
             }
             output.WriteTag(30, WireFormat.WireType.Varint);
             output.WriteInt32(16);
+            if (name is not null)
+            {
+                output.WriteTag(1000, WireFormat.WireType.LengthDelimited);
+                output.WriteString(name);
+            }
         }
         return bytes.ToArray();
     }

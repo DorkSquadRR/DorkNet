@@ -1,6 +1,6 @@
 // Answers from RoomArchiveController, and the plain words for them.
 
-export type NeedKey = 'circuits' | 'objects' | 'scenery' | 'sceneryMissing' | 'baseScene';
+export type NeedKey = 'circuits' | 'objects' | 'scenery' | 'sceneryMissing' | 'baseScene' | 'saveDamaged';
 
 export interface ArchiveStatus {
   configured: boolean;
@@ -100,6 +100,7 @@ export const NEEDS: Record<NeedKey, { name: string; explain: string }> = {
   scenery: { name: 'Newer scenery', explain: 'The Studio scenery was made for a later Unity. The converter rebuilds it.' },
   sceneryMissing: { name: 'Scenery missing', explain: 'The archive doesn\'t have the Studio scenery of at least one sub-room. It opens without it.' },
   baseScene: { name: 'Different base room', explain: 'It was built on a base room this game doesn\'t have. It gets the Maker Room instead.' },
+  saveDamaged: { name: 'Damaged save', explain: 'The latest save of a sub-room is empty or damaged. That sub-room is left out, and a room that is already here isn\'t replaced.' },
 };
 
 const FOR_CONVERTER: readonly NeedKey[] = ['circuits', 'objects', 'scenery'];

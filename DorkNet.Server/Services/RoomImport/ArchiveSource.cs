@@ -106,8 +106,11 @@ public sealed class SftpSource : IArchiveSource
         catch { Give(connection); throw; }
     }
 
-    private string Full(string path) =>
-        ArchivePath.Checked(path).Length == 0 ? (_root.Length == 0 ? "." : _root) : _root.Length == 0 ? path : $"{_root}/{path}";
+    private string Full(string path) => Under(_root, ArchivePath.Checked(path));
+
+    public static string Under(string root, string path) => path.Length == 0
+        ? root.Length == 0 ? "." : root
+        : root == "/" ? "/" + path : ArchivePath.Join(root, path);
 
     private Connection Take()
     {

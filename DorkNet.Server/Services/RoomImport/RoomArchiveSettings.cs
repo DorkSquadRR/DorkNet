@@ -18,8 +18,16 @@ public sealed class RoomArchiveSettings(IConfiguration config)
     /// <summary>The server's key fingerprint, <c>SHA256:…</c>; several with commas.</summary>
     public string? HostKey => Text("HostKey");
 
-    /// <summary>The folder with the rooms. Nothing outside it is read.</summary>
-    public string Root => (Text("Root") ?? string.Empty).Replace('\\', '/').TrimEnd('/');
+    /// <summary>The folder with the rooms. Nothing outside it is read. Empty is
+    /// the folder the login starts in, which need not be <c>/</c>.</summary>
+    public string Root
+    {
+        get
+        {
+            var root = (Text("Root") ?? string.Empty).Replace('\\', '/');
+            return root.StartsWith('/') && root.Trim('/').Length == 0 ? "/" : root.TrimEnd('/');
+        }
+    }
 
     /// <summary>A folder on this machine instead of an SFTP server.</summary>
     public string? Folder => Text("Path");

@@ -13,6 +13,14 @@ public readonly record struct RoomBlobVersions(int Room, int Circuits, int Objec
     private const int ObjectsField = 29;
     private const int RoomField = 30;
 
+    /// <summary>Whether this can't be a save: it is empty, cut off or something else.</summary>
+    public static bool Damaged(byte[] blob)
+    {
+        if (blob.Length == 0) return true;
+        try { Read(blob); return false; }
+        catch (InvalidProtocolBufferException) { return true; }
+    }
+
     public static RoomBlobVersions Read(byte[] blob)
     {
         int room = 0, circuits = 0, objects = 0;

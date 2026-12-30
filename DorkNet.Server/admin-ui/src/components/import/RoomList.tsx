@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import { get } from '../../lib/api';
 import { clip, fileSize, shortDate } from '../../lib/format';
@@ -55,17 +55,23 @@ export function RoomList({ source, converter, busy, version, onStarted }: {
   const [details, setDetails] = useState<string | null>(null);
   const [importing, setImporting] = useState<Chosen[] | null>(null);
 
-  const change = (edit: (m: Map<string, Chosen>) => void) => setChosen(m => { const next = new Map(m); edit(next); return next; });
+  // "Choose all" can take a moment: what was clicked since then wins.
+  const changes = useRef(0);
+  const change = (edit: (m: Map<string, Chosen>) => void) => { changes.current++; setChosen(m => { const next = new Map(m); edit(next); return next; }); };
   const shown = data?.rooms ?? [];
   const usable = shown.filter(r => !r.problem);
   const allShown = usable.length > 0 && usable.every(r => chosen.has(r.id));
   const pick = (r: Pick<ListedRoom, 'id' | 'name' | 'needs' | 'hereId'>): Chosen => ({ id: r.id, name: r.name, needs: r.needs, here: !!r.hereId });
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
 
+  // The other list, or fewer rooms than before, may not have this page.
+  useEffect(() => { if (data && !stale && page > pages) set({ page: String(pages) }); });
+
   const chooseAll = async () => {
+    const at = ++changes.current;
     try {
       const all = await get<Array<Pick<ListedRoom, 'id' | 'name' | 'needs' | 'hereId'>>>(`/room-archive/rooms/all?${search}`);
-      change(m => all.forEach(r => m.set(r.id, pick(r))));
+      if (at === changes.current) change(m => all.forEach(r => m.set(r.id, pick(r))));
     } catch (e) { toast.push(`They weren't chosen: ${(e as Error).message}`, 'error'); }
   };
 
@@ -80,8 +86,8 @@ export function RoomList({ source, converter, busy, version, onStarted }: {
       </div>
       <div className="flex min-h-[46px] flex-wrap items-center gap-2 border-t border-ink-800 px-3 py-2 text-[13px] sm:px-3.5">
         <span className="text-ink-400">{chosen.size ? `${plural(chosen.size, 'room')} chosen` : 'Choose the rooms to import.'}</span>
-        {data && data.total > 0 && <button type="button" className="btn-ghost btn-sm" onClick={chooseAll}>Choose all {data.total.toLocaleString()}</button>}
-        {chosen.size > 0 && <button type="button" className="btn-ghost btn-sm" onClick={() => setChosen(new Map())}>Choose none</button>}
+        {data && data.total > 0 && <button type="button" className="btn-ghost btn-sm" disabled={stale} onClick={chooseAll}>Choose all {data.total.toLocaleString()}</button>}
+        {chosen.size > 0 && <button type="button" className="btn-ghost btn-sm" onClick={() => change(m => m.clear())}>Choose none</button>}
         {!!data?.inventions && <button type="button" className="btn-secondary btn-sm sm:ml-auto" disabled={busy} onClick={() => setImporting([])}>Only the inventions…</button>}
         <button type="button" className={`btn-primary btn-sm ${data?.inventions ? '' : 'sm:ml-auto'}`} disabled={busy || chosen.size === 0} onClick={() => setImporting([...chosen.values()])}>
           Import {chosen.size ? plural(chosen.size, 'room') : ''}…
@@ -145,7 +151,7 @@ export function RoomList({ source, converter, busy, version, onStarted }: {
       {importing && (
         <ImportDialog rooms={importing} inventions={data?.inventions ?? 0} source={source} converter={converter} busy={busy}
           onClose={() => setImporting(null)}
-          onStarted={() => { setImporting(null); setDetails(null); setChosen(new Map()); onStarted(); }} />
+          onStarted={() => { setImporting(null); setDetails(null); change(m => m.clear()); onStarted(); }} />
       )}
     </div>
   );

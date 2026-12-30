@@ -11,7 +11,8 @@ public static class RoomPackage
         Stream target, ArchivedRoom room, RoomFiles files, Func<string, RoomFiles?> other, bool olderSaves, CancellationToken ct)
     {
         using var zip = new ZipArchive(target, ZipArchiveMode.Create, leaveOpen: true);
-        var root = (room.Format == ArchivedRoom.Studio ? string.Empty : "Rooms/") + room.FolderName;
+        // A room at the top of the archive has no folder name; the import needs one.
+        var root = (room.Format == ArchivedRoom.Studio ? string.Empty : "Rooms/") + (room.FolderName.Length > 0 ? room.FolderName : "room");
         var written = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         async Task Copy(RoomFiles from, string name, string to)

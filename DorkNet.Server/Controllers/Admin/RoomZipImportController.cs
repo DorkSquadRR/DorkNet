@@ -72,7 +72,7 @@ public sealed class RoomZipImportController(RoomImporter importer, UploadedZips 
     [HttpDelete("zip-upload-abort/{id:guid}")]
     public IActionResult Abort(Guid id)
     {
-        if (uploads.Find(id, AdminId) is { Busy: false }) uploads.Drop(id);
+        if (uploads.Find(id, AdminId) is { } upload) uploads.DropUnused(upload);
         return Ok();
     }
 }

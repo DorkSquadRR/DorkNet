@@ -73,7 +73,10 @@ public static partial class RoomScan
         When(Need.Scenery, s => s.Scenery?.Version is { } v && v != StudioBundles.ClientVersion);
         When(Need.SceneryMissing, s => s.Scenery is { Version: null });
         When(Need.BaseScene, s => BaseScenes.ForClient(s.BaseScene) != s.BaseScene);
-        return room with { Needs = needs };
+        When(Need.SaveDamaged, s => s.Problem is not null);
+        // Nothing would be left to import.
+        var problem = room.Problem ?? (room.SubRooms.Count > 0 && room.SubRooms.All(s => s.Problem is not null) ? room.SubRooms[0].Problem : null);
+        return room with { Needs = needs, Problem = problem };
     }
 
     private static async Task<List<ArchivedSubRoom>> StudioSubRoomsAsync(RoomFiles files, List<JsonElement> listed, CancellationToken ct)

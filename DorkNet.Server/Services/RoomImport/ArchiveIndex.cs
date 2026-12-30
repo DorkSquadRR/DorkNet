@@ -92,6 +92,8 @@ public static class Need
     public const string SceneryMissing = "sceneryMissing";
     /// <summary>A base scene the client doesn't have; the import uses the Maker Room.</summary>
     public const string BaseScene = "baseScene";
+    /// <summary>A sub-room's latest save is empty or damaged; it is left out.</summary>
+    public const string SaveDamaged = "saveDamaged";
 
     public static bool ForConverter(string need) => need is Circuits or Objects or Scenery;
 }

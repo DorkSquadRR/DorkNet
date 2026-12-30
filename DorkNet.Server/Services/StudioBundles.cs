@@ -73,23 +73,27 @@ public static partial class StudioBundles
             ? assetId ?? string.Empty : string.Empty;
 
     /// <summary>The names worth storing for a sub-room: loadable ones, newest
-    /// save first, as many as fit the column.</summary>
+    /// save first, as many as fit the column. The newest of each platform
+    /// always fits: that is the one the room opens with.</summary>
     public static string ToCsv(IEnumerable<string> names)
     {
-        var csv = string.Empty;
-        foreach (var bundle in names
+        var all = names
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Select(Parse)
             .OfType<StudioBundleInfo>()
             .Where(b => b.Version == ClientVersion)
             .OrderByDescending(b => b.SaveId)
-            .ThenBy(b => b.Target))
+            .ThenBy(b => b.Target)
+            .ToList();
+        var kept = new HashSet<StudioBundleInfo>();
+        var length = -1; // no comma before the first
+        foreach (var bundle in all.DistinctBy(b => b.Target).Union(all))
         {
-            var next = csv.Length == 0 ? bundle.Filename : $"{csv},{bundle.Filename}";
-            if (next.Length > MaxCsvLength) break;
-            csv = next;
+            length += bundle.Filename.Length + 1;
+            if (length > MaxCsvLength) break;
+            kept.Add(bundle);
         }
-        return csv;
+        return string.Join(',', all.Where(kept.Contains).Select(b => b.Filename));
     }
 
     [GeneratedRegex(@"^(?<save>\d+)__bundle_t(?<target>\d+)(?:_v(?<version>\d+))?\.assetbundle$",

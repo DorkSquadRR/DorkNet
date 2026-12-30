@@ -97,6 +97,12 @@ public sealed class RoomImportStudioTests : IClassFixture<DorkNetServerFactory>
         Assert.InRange(csv.Length, 1, StudioBundles.MaxCsvLength);
         Assert.StartsWith("200000400__bundle_t0_v1.assetbundle,", csv);
         Assert.DoesNotContain("_v5", csv);
+
+        // Many for a headset don't push out the only one for a PC.
+        csv = StudioBundles.ToCsv(names.Select(n => n.Replace("_t0_", "_t2_")).Append("100000001__bundle_t0_v1.assetbundle"));
+        Assert.InRange(csv.Length, 1, StudioBundles.MaxCsvLength);
+        Assert.EndsWith(",100000001__bundle_t0_v1.assetbundle", csv);
+        Assert.StartsWith("200000400__bundle_t2_v1.assetbundle,", csv);
     }
 
     [Fact]

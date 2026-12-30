@@ -48,8 +48,14 @@ public sealed class RoomArchive(RoomArchiveSettings settings, IObjectStorage sto
     public async Task SaveAsync(ArchiveIndex index, CancellationToken ct)
     {
         await storage.PutAsync(Buckets.Content, ListKey, JsonSerializer.SerializeToUtf8Bytes(index, ArchiveIndex.Json), "application/json", ct);
-        _index = index;
-        _readAt = DateTime.UtcNow;
+        // A read that began before this would put the old list back.
+        await _reading.WaitAsync(CancellationToken.None);
+        try
+        {
+            _index = index;
+            _readAt = DateTime.UtcNow;
+        }
+        finally { _reading.Release(); }
     }
 }
 

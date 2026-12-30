@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace DorkNet.Server.Services.RoomImport;
 
@@ -18,16 +20,21 @@ public abstract class RoomFiles
     }
 }
 
-public sealed class FolderFiles(IArchiveSource source, string folder, IReadOnlyDictionary<string, long> sizes) : RoomFiles
+/// <param name="names">Every name as it is written in the folder: the server
+/// may tell <c>Saves</c> and <c>saves</c> apart.</param>
+public sealed class FolderFiles(
+    IArchiveSource source, string folder, IReadOnlyDictionary<string, long> sizes, IReadOnlyDictionary<string, string> names) : RoomFiles
 {
     public override IReadOnlyDictionary<string, long> Sizes => sizes;
-    public override Stream Open(string name) => source.OpenRead(ArchivePath.Join(folder, name));
+    public override Stream Open(string name) => source.OpenRead(ArchivePath.Join(folder, names.GetValueOrDefault(name, name)));
 
-    /// <summary>Lists the folder with everything below it.</summary>
-    public static (FolderFiles Files, DateTime Newest) List(IArchiveSource source, string folder, CancellationToken ct)
+    /// <summary>Lists the folder with everything below it. The stamp changes
+    /// when a file is added, removed, renamed or written.</summary>
+    public static (FolderFiles Files, string Stamp) List(IArchiveSource source, string folder, CancellationToken ct)
     {
         var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        var newest = DateTime.MinValue;
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var stamp = new SortedSet<string>(StringComparer.Ordinal);
         void Walk(string below, int depth)
         {
             ct.ThrowIfCancellationRequested();
@@ -36,11 +43,13 @@ public sealed class FolderFiles(IArchiveSource source, string folder, IReadOnlyD
                 var name = ArchivePath.Join(below, item.Name);
                 if (item.IsFolder) { if (depth < 6) Walk(name, depth + 1); continue; }
                 sizes[name] = item.Size;
-                if (item.Modified > newest) newest = item.Modified;
+                names[name] = name;
+                stamp.Add($"{name}|{item.Size}|{item.Modified.Ticks}");
             }
         }
         Walk(string.Empty, 0);
-        return (new FolderFiles(source, folder, sizes), newest);
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(string.Join('\n', stamp)));
+        return (new FolderFiles(source, folder, sizes, names), Convert.ToHexStringLower(hash)[..32]);
     }
 }
 

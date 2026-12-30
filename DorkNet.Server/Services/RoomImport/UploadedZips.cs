@@ -42,6 +42,7 @@ public sealed class UploadedZips : IDisposable
 
         private readonly Lock _writing = new();
         private int _writers;
+        private bool _closed;
 
         /// <summary>Before a piece is written. False once it is being read:
         /// what was read has to be what gets imported.</summary>
@@ -57,8 +58,12 @@ public sealed class UploadedZips : IDisposable
 
         public void StopWriting() { lock (_writing) _writers--; }
 
-        /// <summary>Marks it as busy. False while a piece is still coming in.</summary>
-        public bool StartReading() { lock (_writing) return _writers == 0 && (Busy = true); }
+        /// <summary>Marks it as busy. False while a piece is still coming in,
+        /// and once it is thrown away.</summary>
+        public bool StartReading() { lock (_writing) return _writers == 0 && !_closed && (Busy = true); }
+
+        /// <summary>Before it is thrown away. False while a job works with it.</summary>
+        public bool Close() { lock (_writing) return !Busy && (_closed = true); }
     }
 
     /// <summary>An invention that isn't part of a room in the zip.</summary>
@@ -95,7 +100,10 @@ public sealed class UploadedZips : IDisposable
             .OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    public void Drop(Guid id)
+    /// <summary>Throws it away, unless a job is working with it.</summary>
+    public void DropUnused(Upload upload) { if (upload.Close()) Drop(upload.Id); }
+
+    private void Drop(Guid id)
     {
         if (!_uploads.TryRemove(id, out var upload)) return;
         try { Directory.Delete(upload.Folder, recursive: true); }
@@ -105,7 +113,7 @@ public sealed class UploadedZips : IDisposable
     private void DropOld()
     {
         foreach (var u in _uploads.Values)
-            if (!u.Busy && DateTime.UtcNow - u.UsedAt > KeepFor) Drop(u.Id);
+            if (DateTime.UtcNow - u.UsedAt > KeepFor) DropUnused(u);
     }
 
     public void Dispose()

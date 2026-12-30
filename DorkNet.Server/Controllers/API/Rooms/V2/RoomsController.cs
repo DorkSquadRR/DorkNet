@@ -2099,7 +2099,8 @@ public class RoomsController(
                     s.StudioSubRoomDataSaveId ?? 0L,
                     unityAssetTarget,
                     unityAssetVersion);
-                var unityAsset = bakedAssets.FirstOrDefault();
+                // Without a platform in the request it has to be one a PC can load.
+                var unityAsset = unityAssetTarget is null && PlayableAssetId(s).Length == 0 ? null : bakedAssets.FirstOrDefault();
                 var unityAssetParent = BuildStudioUnityAsset(room, s, bakedAssets);
                 return (object)new
                 {
@@ -2112,7 +2113,7 @@ public class RoomsController(
                     SubRoomId = RoomSceneIds.ToWire(s.OrderIndex),
                     RoomId = room.Id,
                     Name = s.Name,
-                    UnityAssetId = bakedAssets.Length > 0 ? s.StudioUnityAssetId : string.Empty,
+                    UnityAssetId = unityAsset?.UnityAssetId ?? string.Empty,
                     UnityAsset = unityAsset?.Filename ?? string.Empty,
                     UnityAssetHash = string.Empty,
                     DataBlob = dataBlob,
