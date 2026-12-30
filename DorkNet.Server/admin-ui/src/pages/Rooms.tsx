@@ -67,7 +67,7 @@ export function Rooms() {
 
   return (
     <div>
-      <PageHeader title="All rooms" note={data && plural(data.length, 'room')} actions={<Link to="/import-room" className="btn-primary"><Upload /> Import a room</Link>} />
+      <PageHeader title="All rooms" note={data && plural(data.length, 'room')} actions={<Link to="/import-room" className="btn-primary"><Upload /> Import rooms</Link>} />
       {error && <LoadError what="the rooms" error={error} onRetry={refresh} className="mb-3.5" />}
       {live.error && <LoadError what="who is in which room" error={live.error} onRetry={live.refresh} className="mb-3.5" />}
       <div className="card overflow-hidden">

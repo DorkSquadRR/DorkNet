@@ -696,6 +696,14 @@ that. Check your provider's terms too: some plans restrict serving video.
 
 ---
 
+## Room archive
+
+Optional. Lets admins import rooms from a folder on an SFTP server. The settings
+are `RoomArchive__*`, and the login is a Docker secret or a mounted file under
+`/run/secrets/`: [room-archive.md](room-archive.md#1-connecting-it).
+
+---
+
 ## Photon Cloud
 
 Use your own Photon AppIds. Rec Room's original Photon AppIds reject
