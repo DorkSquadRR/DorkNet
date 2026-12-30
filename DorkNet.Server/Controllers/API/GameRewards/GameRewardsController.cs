@@ -105,9 +105,6 @@ public class GameRewardsController(
             await store.GrantItemAsync(pid, chosen.Id);
             row.GrantedItemId = chosen.Id;
         }
-        // Small token + XP kicker on top of the item, matching the
-        // post-activity "you also banked a little" feel.
-        await level.GrantCurrencyAsync(pid, 2, 25, $"gameReward:{row.Id}");
         await level.AwardXpAsync(pid, 25, $"gameReward:{row.Id}");
         await db.SaveChangesAsync();
         return Ok(new { Success = true, Error = string.Empty });

@@ -154,6 +154,31 @@ public sealed class AccessRules2023Tests(DorkNetServerFactory factory) : IClassF
         Assert.Equal(status == 200, await BalanceAsync(player, currency) > before);
     }
 
+    /// <summary>The page with the daily challenges shows 25 each and 150 for
+    /// all of them; what else a game reports is worth XP only.</summary>
+    [Theory]
+    [InlineData(10, 25)]
+    [InlineData(13, 150)]
+    [InlineData(14, 0)]
+    [InlineData(15, 0)]
+    [InlineData(4000, 0)]
+    [InlineData(300, 0)]
+    public async Task Only_the_daily_challenges_pay_tokens(int objective, int tokens)
+    {
+        using var player = await TestPlayer.SignInAsync(factory);
+        var before = await BalanceAsync(player, Tokens);
+        Task<PlayerEntity> MeAsync() => factory.DbAsync(db => db.Players.AsNoTracking().SingleAsync(p => p.Id == player.Id));
+        var was = await MeAsync();
+
+        Assert.Equal(200, (await player.JsonAsync(HttpMethod.Post, "api", "api/storefronts/v1/objectives",
+            new[] { new { objectiveType = objective, completionPercentage = 1f } })).Status);
+
+        var now = await MeAsync();
+        Assert.True(now.XP > was.XP);
+        var levelUps = 100 * (now.Level - was.Level);
+        Assert.Equal(before + tokens + levelUps, await BalanceAsync(player, Tokens));
+    }
+
     [Fact]
     public async Task The_currency_of_a_purchase_is_the_items()
     {

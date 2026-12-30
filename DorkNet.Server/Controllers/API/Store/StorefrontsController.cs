@@ -326,7 +326,7 @@ public class StorefrontsController(
     {
         var pid = this.RequireCurrentPlayerId();
         var records = await ReadStorefrontObjectiveRecordsAsync();
-        var total = 0;
+        var (xp, tokens) = (0, 0);
         foreach (var record in records ?? new())
         {
             if (record.CompletionPercentage <= 0f) continue;
@@ -342,19 +342,19 @@ public class StorefrontsController(
                     4000 or 4001 => 50,
                     _ => Math.Max(5, (int)Math.Round(25 * Math.Clamp(record.CompletionPercentage, 0f, 1f))),
                 };
-                total += award;
+                xp += award;
+                // The daily challenges, whose tokens the game shows. Everything
+                // else it reports is worth XP only.
+                if (record.ObjectiveType is >= 10 and <= 13) tokens += award;
             }
         }
 
-        if (total > 0)
-        {
-            await level.AwardXpAsync(pid, total, "storefront-objectives");
-            await level.GrantCurrencyAsync(pid, 2, total, "storefront-objectives");
-        }
+        if (xp > 0) await level.AwardXpAsync(pid, xp, "storefront-objectives");
+        if (tokens > 0) await level.GrantCurrencyAsync(pid, 2, tokens, "storefront-objectives");
         var balance = await level.GetBalanceAsync(pid, 2);
         return Ok(BalanceUpdateResponse(balance, 2, new[]
         {
-            RewardModification(100, total, total, currentCount: total > 0 ? 1 : 0),
+            RewardModification(100, tokens, tokens, currentCount: tokens > 0 ? 1 : 0),
         }));
     }
 
