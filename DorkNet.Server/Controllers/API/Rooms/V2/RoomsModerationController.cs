@@ -266,8 +266,9 @@ public class RoomsModerationController(
     [HttpPost("api/rooms/v2/banfromroom")]
     public async Task<IActionResult> BanFromRoom([FromBody] BanFromRoomRequest req)
     {
-        var room = await RequireOwnedRoomAsync(req.RoomId);
+        var (room, rank) = await RequireModeratedRoomAsync(req.RoomId);
         if (room is null) return NotFound();
+        if ((await BannableAsync(room, rank, [req.PlayerId])).Count == 0) return Forbid();
         db.RoomBans.Add(new RoomBanEntity
         {
             RoomId = req.RoomId,
@@ -291,11 +292,13 @@ public class RoomsModerationController(
     [HttpPost("api/rooms/v1/importroombans")]
     public async Task<IActionResult> ImportRoomBans([FromBody] ImportRoomBansRequest req)
     {
-        var room = await RequireOwnedRoomAsync(req.RoomId);
+        var (room, rank) = await RequireModeratedRoomAsync(req.RoomId);
         if (room is null) return NotFound();
         if (req.Bans is null || req.Bans.Count == 0) return Ok(new { Imported = 0 });
 
-        foreach (var b in req.Bans)
+        var allowed = await BannableAsync(room, rank, req.Bans.Select(b => b.PlayerId).Distinct().ToList());
+        var bans = req.Bans.Where(b => allowed.Contains(b.PlayerId)).ToList();
+        foreach (var b in bans)
         {
             db.RoomBans.Add(new RoomBanEntity
             {
@@ -309,7 +312,7 @@ public class RoomsModerationController(
         }
         await db.SaveChangesAsync();
         await RemoveBannedPlayersAsync(req.RoomId);
-        return Ok(new { Imported = req.Bans.Count });
+        return Ok(new { Imported = bans.Count });
     }
 
     [HttpGet("api/rooms/v1/roombans/{roomId:long}")]

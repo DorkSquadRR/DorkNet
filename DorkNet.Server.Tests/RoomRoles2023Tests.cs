@@ -308,6 +308,12 @@ public sealed class RoomRoles2023Tests : IClassFixture<DorkNetServerFactory>
         Assert.Empty(await BanAsync(moderator, owner.Id, moderator.Id));
         Assert.Equal(new[] { host.Id, guest.Id }.Order(), await BanAsync(moderator, owner.Id, host.Id, guest.Id));
 
+        // The same rule for the older requests.
+        Assert.Equal(403, (await moderator.JsonAsync(HttpMethod.Post, "api", "api/rooms/v2/banfromroom",
+            new { RoomId = roomId, PlayerId = owner.Id })).Status);
+        await moderator.JsonAsync(HttpMethod.Post, "api", "api/rooms/v1/importroombans",
+            new { RoomId = roomId, Bans = new[] { new { RoomId = roomId, PlayerId = owner.Id } } });
+
         Assert.Equal(2, (await moderator.GetAsync("rooms", $"rooms/{roomId}/bans")).Body.GetArrayLength());
         Assert.NotEqual(JsonValueKind.Array, (await guest.GetAsync("rooms", $"rooms/{roomId}/bans")).Body.ValueKind);
 

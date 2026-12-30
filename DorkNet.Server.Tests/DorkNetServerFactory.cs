@@ -91,6 +91,13 @@ public sealed class DorkNetServerFactory : WebApplicationFactory<Program>
 
         try
         {
+            if (Environment.GetEnvironmentVariable("DORKNET_TEST_POSTGRES") is { Length: > 0 } postgres)
+            {
+                using var admin = new Npgsql.NpgsqlConnection($"{postgres};Database=postgres;Pooling=false");
+                admin.Open();
+                using var drop = new Npgsql.NpgsqlCommand($"DROP DATABASE IF EXISTS t{Path.GetFileName(_dataRoot)} WITH (FORCE)", admin);
+                drop.ExecuteNonQuery();
+            }
             if (Directory.Exists(_dataRoot))
             {
                 Directory.Delete(_dataRoot, recursive: true);

@@ -72,7 +72,7 @@ public sealed class OpenRequestsTests(DorkNetServerFactory factory) : IClassFixt
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
         using var player = await GetAsync(client, host, path);
-        Assert.NotEqual(HttpStatusCode.Unauthorized, player.StatusCode);
+        Assert.DoesNotContain(player.StatusCode, Refused);
         // Nothing in between may hand it to somebody else.
         if (host == "cdn" && player.IsSuccessStatusCode) Assert.True(player.Headers.CacheControl?.Private, player.Headers.CacheControl?.ToString());
     }
@@ -88,8 +88,10 @@ public sealed class OpenRequestsTests(DorkNetServerFactory factory) : IClassFixt
     {
         using var client = factory.CreateClient();
         using var response = await GetAsync(client, host, path);
-        Assert.NotEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.DoesNotContain(response.StatusCode, Refused);
     }
+
+    private static readonly HttpStatusCode[] Refused = [HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden];
 
     private Task<HttpResponseMessage> GetAsync(HttpClient client, string host, string path) =>
         client.GetAsync($"http://{host}.{factory.ApexDomain}/{path}");

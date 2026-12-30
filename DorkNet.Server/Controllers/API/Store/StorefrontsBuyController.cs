@@ -664,7 +664,7 @@ public class StorefrontsBuyController(
         var pid = Me;
         var balance = await level.GetBalanceAsync(pid, currencyType);
         var item = await db.StoreItems
-            .FirstOrDefaultAsync(s => s.Id == req.PurchaseReminderId && s.IsActive);
+            .FirstOrDefaultAsync(s => s.Id == req.PurchaseReminderId && s.IsActive && s.CurrencyType == Tokens);
         if (item is null) return NotFound();
         // Stale-price guard; 0 means the popup didn't quote a price.
         if (req.RequestedPrice > 0 && req.RequestedPrice != item.Price)
