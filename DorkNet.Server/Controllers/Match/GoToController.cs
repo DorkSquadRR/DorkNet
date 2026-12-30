@@ -87,7 +87,7 @@ public class GoToController(
             var exists = await rooms.GetByNameAsync(roomName);
             if (exists is not { State: 0 })
             {
-                logger.LogWarning("[goto] unknown room name='{Name}' — returning NoSuchRoom", roomName);
+                logger.LogWarning("[goto] unknown room name='{Name}' — returning NoSuchRoom", LogText.OneLine(roomName));
                 return Ok(new MatchmakingResponseDto
                 {
                     // The watch reads ErrorCode != 0 and surfaces the

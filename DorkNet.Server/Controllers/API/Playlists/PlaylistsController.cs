@@ -51,7 +51,7 @@ public class PlaylistsController(
         var id = await db.Playlists.Where(p => p.Name.ToLower() == lowered)
             .OrderByDescending(p => p.IsCurated).ThenBy(p => p.Id).Select(p => (long?)p.Id).FirstOrDefaultAsync();
         if (id is not null) return await BuildDetailsResponseAsync(id.Value);
-        logger.LogInformation("The game asked for a playlist that isn't there: {Name}", name);
+        logger.LogInformation("The game asked for a playlist that isn't there: {Name}", LogText.OneLine(name));
         return NotFound();
     }
 

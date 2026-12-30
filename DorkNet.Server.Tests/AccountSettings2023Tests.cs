@@ -46,13 +46,13 @@ public sealed class AccountSettings2023Tests(DorkNetServerFactory factory) : ICl
         Assert.Null(await PlayerAsync(player.Id, p => p.DeletionRequestedAt));
 
         // A game that is still running can't take it back by renewing its session.
-        Assert.Equal(200, (await player.SendAsync(HttpMethod.Delete, "accounts", "account/me", null)).Status);
         var refresh = string.Empty;
         await InScopeAsync(s =>
         {
             refresh = s.GetRequiredService<AuthService>().GenerateTokenPair(player.Id).RefreshToken;
             return Task.CompletedTask;
         });
+        Assert.Equal(200, (await player.SendAsync(HttpMethod.Delete, "accounts", "account/me", null)).Status);
         Assert.Equal(400, (await player.FormAsync(HttpMethod.Post, "auth", "connect/token",
             ("grant_type", "refresh_token"), ("refresh_token", refresh))).Status);
         Assert.NotNull(await PlayerAsync(player.Id, p => p.DeletionRequestedAt));

@@ -88,7 +88,7 @@ public sealed class PartyFollowService(
 
         logger.LogInformation(
             "[goto-party] leader={Leader} room={Room}/\"{Name}\" instance={Instance} isPrivate={Priv} → invited {Count} member(s): {Members}",
-            leaderId, instance.RoomId, roomName, instance.RoomInstanceId,
+            leaderId, instance.RoomId, LogText.OneLine(roomName), instance.RoomInstanceId,
             instance.IsPrivate, targets.Count, string.Join(",", targets));
     }
 }
