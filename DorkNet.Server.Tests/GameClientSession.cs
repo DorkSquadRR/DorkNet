@@ -11,6 +11,15 @@ public sealed record GameClientSession(
 
 public static class GameClientSessionFactory
 {
+    /// <summary>The same client, signed in as a new player: what the game is
+    /// for every request after its start.</summary>
+    public static async Task<HttpClient> SignedInAsync(this HttpClient client, string apexDomain)
+    {
+        var session = await CreateAsync(client, apexDomain);
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
+        return client;
+    }
+
     public static async Task<GameClientSession> CreateAsync(
         HttpClient client,
         string apexDomain)

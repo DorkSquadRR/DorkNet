@@ -1,4 +1,3 @@
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Server.Data;
@@ -38,7 +37,6 @@ public class RoleController(DorkNetDbContext db) : ControllerBase
     // Error 404" once per remote player per scene load.
     [HttpGet("/role/developer/{accountId:long}")]
     [HttpGet("/api/role/developer/{accountId:long}")]
-    [AllowAnonymous]
     public async Task<ActionResult<bool>> IsDeveloper(long accountId)
     {
         // OR IsCommunityTeam into the answer so the watch unlocks the
@@ -62,7 +60,6 @@ public class RoleController(DorkNetDbContext db) : ControllerBase
     /// dev privileges, so the result is unioned.</summary>
     [HttpGet("/role/admin/{accountId:long}")]
     [HttpGet("/api/role/admin/{accountId:long}")]
-    [AllowAnonymous]
     public async Task<ActionResult<bool>> IsAdmin(long accountId)
     {
         var isAdmin = await db.Players
@@ -86,7 +83,6 @@ public class RoleController(DorkNetDbContext db) : ControllerBase
     /// moderation powers here.</summary>
     [HttpGet("/role/moderator/{accountId:long}")]
     [HttpGet("/api/role/moderator/{accountId:long}")]
-    [AllowAnonymous]
     public async Task<ActionResult<bool>> IsModerator(long accountId)
     {
         var isMod = await db.Players
@@ -102,7 +98,6 @@ public class RoleController(DorkNetDbContext db) : ControllerBase
     /// a 404 here failed the probe for every player.</summary>
     [HttpGet("/role/screenshare/{accountId:long}")]
     [HttpGet("/api/role/screenshare/{accountId:long}")]
-    [AllowAnonymous]
     public Task<ActionResult<bool>> CanScreenShare(long accountId) => IsDeveloper(accountId);
 
     /// <summary>Future-proofing for a hypothetical
@@ -111,7 +106,6 @@ public class RoleController(DorkNetDbContext db) : ControllerBase
     /// distinguish the two roles without a server change.</summary>
     [HttpGet("/role/communityteam/{accountId:long}")]
     [HttpGet("/api/role/communityteam/{accountId:long}")]
-    [AllowAnonymous]
     public async Task<ActionResult<bool>> IsCommunityTeam(long accountId)
     {
         var isCt = await db.Players

@@ -233,6 +233,8 @@ public class MessagesController(
     {
         if (toPlayerId <= 0 || toPlayerId == Me)
             return BadRequest(new { error = "invalid_recipient" });
+        if (!SystemNotificationService.PlayersMaySend(type))
+            return BadRequest(new { error = "invalid_type" });
         var trimmed = (data ?? string.Empty);
         if (trimmed.Length > 2000) trimmed = trimmed[..2000];
 
@@ -470,6 +472,8 @@ public class MessagesController(
     {
         if (body.ToPlayerIds is null || body.ToPlayerIds.Count == 0)
             return Ok(Array.Empty<object>());
+        if (!SystemNotificationService.PlayersMaySend(body.Type))
+            return BadRequest(new { error = "invalid_type" });
         var entries = new List<MessageEntity>();
         foreach (var to in body.ToPlayerIds.Distinct().Where(id => id > 0 && id != Me))
         {

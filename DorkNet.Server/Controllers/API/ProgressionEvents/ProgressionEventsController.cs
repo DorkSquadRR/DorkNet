@@ -39,7 +39,6 @@ public class ProgressionEventsController(
     }
 
     [HttpGet("api/progressionEvents/event/{eventId:long}")]
-    [AllowAnonymous]
     public async Task<IActionResult> Event(long eventId)
     {
         var activeId = CurrentProgressionEventId();
@@ -79,7 +78,6 @@ public class ProgressionEventsController(
     }
 
     [HttpGet("api/progressionEvents/active")]
-    [AllowAnonymous]
     public IActionResult Active() => Ok(CurrentProgressionEventId());
 
     /// <summary>
@@ -288,7 +286,6 @@ public class ProgressionEventsController(
     /// purchase sentinel on it). See <see cref="OfferId"/>.
     /// </summary>
     [HttpGet("api/progressionEvents/{eventId:long}/xpboosts")]
-    [AllowAnonymous]
     public IActionResult XpBoosts(long eventId) =>
         Ok(BoostCatalogue(eventId).Select(b => new
         {

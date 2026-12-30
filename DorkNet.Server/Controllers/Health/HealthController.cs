@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Server.Data;
@@ -46,6 +47,7 @@ public class HealthController(DorkNetDbContext db) : ControllerBase
     // 404 → Docker's HEALTHCHECK <c>curl --fail</c> exited non-zero →
     // Coolify rolled the new container back.
     [HttpGet("/healthz", Order = -1000)]
+    [AllowAnonymous]
     public async Task<IActionResult> Healthz()
     {
         if (!MigrationsComplete)

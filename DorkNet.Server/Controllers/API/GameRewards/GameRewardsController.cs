@@ -29,7 +29,8 @@ namespace DorkNet.Server.Controllers.API.GameRewards;
 /// </summary>
 [ApiController]
 [Authorize]
-public class GameRewardsController(DorkNetDbContext db, LevelService level, StoreService store) : ControllerBase
+public class GameRewardsController(
+    DorkNetDbContext db, LevelService level, StoreService store, GameRewardLimit limit) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -54,6 +55,7 @@ public class GameRewardsController(DorkNetDbContext db, LevelService level, Stor
     {
         var req = await ReadRewardRequestAsync();
         var pid = Me;
+        if (!limit.Allows(pid)) return RecNetResults.Fail("You have had enough rewards for now.");
         var row = new GameRewardSelectionEntity
         {
             PlayerId = pid,
@@ -103,9 +105,6 @@ public class GameRewardsController(DorkNetDbContext db, LevelService level, Stor
             await store.GrantItemAsync(pid, chosen.Id);
             row.GrantedItemId = chosen.Id;
         }
-        // Small token + XP kicker on top of the item, matching the
-        // post-activity "you also banked a little" feel.
-        await level.GrantCurrencyAsync(pid, 2, 25, $"gameReward:{row.Id}");
         await level.AwardXpAsync(pid, 25, $"gameReward:{row.Id}");
         await db.SaveChangesAsync();
         return Ok(new { Success = true, Error = string.Empty });

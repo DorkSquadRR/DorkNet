@@ -43,6 +43,7 @@ public class GoToController(
     JoinTimeoutService joinTimeouts,
     ServerSettingsService serverSettings,
     PresenceBroadcastService presenceFanout,
+    RoomEntryService entry,
     ILogger<GoToController> logger) : ControllerBase
 {
     [HttpPost("/goto/room/{roomName}")]
@@ -567,45 +568,31 @@ public class GoToController(
         return Ok(resp);
     }
 
-    /// <summary>POST <c>matchmake/chatinvite/{accountId}/{roomInstanceId}</c>
-    /// — the 2023 "pull into my match" path. When a party owner invites
-    /// someone over chat (PlayerParty.AcceptChatPartyInvite →
-    /// RecNet.Matchmaking chatinvite, verified in the 2023.03.21 il2cpp
-    /// dump), the invitee's watch posts here to matchmake into the owner's
-    /// instance. The two path params are the inviter's account id and the
-    /// room instance id in an order the client doesn't document; a private
-    /// instance id is always ≥ 2^24 while account ids are small sequential,
-    /// so we take the param that resolves to a registered instance (falling
-    /// back to the larger value). Unlike the message-based
-    /// <c>POST /invite</c> flow, a chat party invite writes no invitee row,
-    /// so we add the caller to the allow-list here before resolving the
-    /// join — the owner explicitly pulled them in.</summary>
-    [HttpPost("/matchmake/chatinvite/{p0:long}/{p1:long}")]
-    public async Task<ActionResult<MatchmakingResponseDto>> MatchmakeChatInvite(long p0, long p1)
+    /// <summary>POST <c>matchmake/chatinvite/{chatThreadId}/{chatMessageId}</c>:
+    /// "Join" on a party invite in a chat (SessionManager_NestedType_EACGLIGGMAJ
+    /// passes the ChatMessage's thread and id). The message only says "@name
+    /// sent a party invite!", so the way leads to where its sender is now. Who
+    /// is inside a private place may bring others, as with <c>POST invite</c>,
+    /// and this message is that invitation.</summary>
+    [HttpPost("/matchmake/chatinvite/{threadId:long}/{messageId:long}")]
+    public async Task<ActionResult<MatchmakingResponseDto>> MatchmakeChatInvite(long threadId, long messageId)
     {
-        var roomInstanceId = await ResolveChatInviteInstanceAsync(p0, p1);
+        if (this.CurrentPlayerId() is not long caller) return Unauthorized();
+        var key = await db.ChatThreads.Where(t => t.Id == threadId).Select(t => t.ThreadKey).FirstOrDefaultAsync();
+        var message = key is not null && await db.IsInChatAsync(key, caller)
+            ? await db.ChatMessages.AsNoTracking().FirstOrDefaultAsync(m => m.Id == messageId && m.ThreadKey == key)
+            : null;
+        if (message is null) return No(MatchmakingError.ChatPartyInviteNotFound);
+        if (message.Type != 1) return No(MatchmakingError.ChatMessageNotAnInvite);
+        if (message.ModerationState != 0) return No(MatchmakingError.ChatPartyInviteModerated);
+        if (message.SentAt < DateTime.UtcNow - ChatMembers.PartyInviteLifetime) return No(MatchmakingError.RoomInviteExpired);
 
-        if (this.CurrentPlayerId() is long callerId && roomInstanceId > 0)
-            await privateInstances.InviteAsync(roomInstanceId, callerId);
-
-        var resp = await BuildPrivateInstanceJoinResponseAsync(roomInstanceId);
-        await RecordResponseAsync(resp);
-        logger.LogInformation(
-            "[matchmake-chatinvite] caller={Caller} p0={P0} p1={P1} → instance={Instance} error={Error}",
-            this.CurrentPlayerId(), p0, p1, roomInstanceId, resp.ErrorCode);
-        return Ok(resp);
-    }
-
-    /// <summary>Pick the room-instance param out of a chatinvite's two path
-    /// segments. Prefers whichever resolves to a registered private
-    /// instance; if neither does (e.g. a public-room party pull whose id is
-    /// synthetic), falls back to the larger value since instance ids dwarf
-    /// account ids.</summary>
-    private async Task<long> ResolveChatInviteInstanceAsync(long p0, long p1)
-    {
-        if (await privateInstances.GetAsync(p0) is not null) return p0;
-        if (await privateInstances.GetAsync(p1) is not null) return p1;
-        return Math.Max(p0, p1);
+        // Whoever left the chat since doesn't bring anybody along any more.
+        var sender = message.SenderPlayerId;
+        if (presence.GetRoom(sender) is not { } room || !await db.IsInChatAsync(key!, sender)) return No(MatchmakingError.PlayerNotOnline);
+        if (sender != caller && await privateInstances.GetAsync(room.RoomInstanceId) is not null)
+            await privateInstances.InviteAsync(room.RoomInstanceId, caller);
+        return await GoToPlayer(sender);
     }
 
     [HttpPost("/goto/invite/{inviteId:long}")]
@@ -922,6 +909,8 @@ public class GoToController(
         return Ok(resp);
     }
 
+    private ActionResult No(MatchmakingError why) => Ok(new MatchmakingResponseDto { ErrorCode = (int)why, RoomInstance = null });
+
     private static RoomInstanceDto CloneRoomInstance(RoomInstanceDto room) => new()
     {
         RoomInstanceId = room.RoomInstanceId,
@@ -955,6 +944,14 @@ public class GoToController(
     private async Task RecordResponseAsync(MatchmakingResponseDto response, string? clientJoinData = null)
     {
         if (response.RoomInstance is null) return;
+        if (this.CurrentPlayerId() is { } visitor
+            && await entry.CheckAsync(response.RoomInstance.RoomId, visitor) is not MatchmakingError.Success and var why)
+        {
+            logger.LogInformation("[goto] refused player={Player} room={Room}: {Why}", visitor, response.RoomInstance.RoomId, why);
+            response.ErrorCode = (int)why;
+            response.RoomInstance = null;
+            return;
+        }
         // Every response passes through here, so this is where the owner's
         // voice-encryption setting reaches the instance.
         var instanceRoomId = response.RoomInstance.RoomId;

@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using DorkNet.Server.Services;
 
@@ -43,6 +44,7 @@ public class PhotonCustomAuthController(
 {
     [HttpGet("/photon/customauth")]
     [HttpPost("/photon/customauth")]
+    [AllowAnonymous]
     public async Task<IActionResult> Authenticate()
     {
         // Photon forwards AuthGetParameters as querystring and

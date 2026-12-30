@@ -52,7 +52,6 @@ public class PlayerSubscriptionsController(
     /// makes this route absolute, bypassing the class's
     /// <c>api/[controller]/v1</c> prefix.</summary>
     [HttpGet("/subscription/top/creators/today")]
-    [AllowAnonymous]
     public async Task<ActionResult> TopCreatorsToday([FromQuery] int? take)
     {
         var limit = Math.Clamp(take ?? 20, 1, 100);

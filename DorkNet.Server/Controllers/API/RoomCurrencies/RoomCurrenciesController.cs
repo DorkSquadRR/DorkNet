@@ -16,7 +16,6 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
     private long Me => this.RequireCurrentPlayerId();
 
     [HttpGet("api/roomcurrencies/v1/currencies")]
-    [AllowAnonymous]
     public async Task<IActionResult> Currencies([FromQuery] long roomId)
     {
         var rows = await db.RoomCurrencies
@@ -303,7 +302,6 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
     /// at 100+.</summary>
     [HttpPost("api/roomcurrencies/v1/getPurchaseOffersBatch")]
     [HttpGet("api/roomcurrencies/v1/getPurchaseOffersBatch")]
-    [AllowAnonymous]
     public async Task<IActionResult> GetPurchaseOffersBatch()
     {
         var fields = await ReadFieldsAsync();

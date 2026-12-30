@@ -30,7 +30,6 @@ public class CustomAvatarItemsController(
     private const int MinPublicItemPrice = 100;
 
     [HttpGet]
-    [AllowAnonymous]
     public async Task<IActionResult> List(
         [FromQuery] string? q = null,
         [FromQuery] string? query = null,
@@ -114,7 +113,6 @@ public class CustomAvatarItemsController(
     }
 
     [HttpGet("{id:guid}")]
-    [AllowAnonymous]
     public async Task<IActionResult> Get(Guid id)
     {
         var item = await db.CustomAvatarItems.FirstOrDefaultAsync(i => i.PublicId == id);
@@ -205,7 +203,6 @@ public class CustomAvatarItemsController(
     /// reaches a client through an outfit or a listing.</summary>
     [HttpGet("bulk")]
     [HttpPost("bulk")]
-    [AllowAnonymous]
     public async Task<IActionResult> Bulk()
     {
         var ids = await ReadIdsAsync();
@@ -217,7 +214,6 @@ public class CustomAvatarItemsController(
     }
 
     [HttpGet("featured")]
-    [AllowAnonymous]
     public async Task<IActionResult> Featured([FromQuery] int take = 50)
     {
         take = Math.Clamp(take, 1, 100);
@@ -230,7 +226,6 @@ public class CustomAvatarItemsController(
     }
 
     [HttpGet("hot")]
-    [AllowAnonymous]
     public async Task<IActionResult> Hot([FromQuery] int take = 50)
     {
         take = Math.Clamp(take, 1, 100);
@@ -245,7 +240,6 @@ public class CustomAvatarItemsController(
     }
 
     [HttpGet("new")]
-    [AllowAnonymous]
     public async Task<IActionResult> New([FromQuery] int take = 50)
     {
         take = Math.Clamp(take, 1, 100);
@@ -258,7 +252,6 @@ public class CustomAvatarItemsController(
     }
 
     [HttpGet("fromCreator/{creatorId:long}")]
-    [AllowAnonymous]
     public async Task<IActionResult> FromCreator(
         long creatorId,
         [FromQuery] int skip = 0,
@@ -372,11 +365,9 @@ public class CustomAvatarItemsController(
     }
 
     [HttpGet("isCreationEnabled")]
-    [AllowAnonymous]
     public IActionResult IsCreationEnabled() => Content("true", "application/json");
 
     [HttpGet("isRenderingEnabled")]
-    [AllowAnonymous]
     public IActionResult IsRenderingEnabled() => Content("true", "application/json");
 
     /// <summary>Bare JSON integer. The client's IHLMDLKOLNB pricing config is
@@ -387,7 +378,6 @@ public class CustomAvatarItemsController(
     /// (MPBLNLMCEDL_NestedType___c.txt:286). An object body failed the Int32
     /// parse, so the designer's public-price floor never loaded.</summary>
     [HttpGet("minPriceForPublicItem")]
-    [AllowAnonymous]
     public IActionResult MinPriceForPublicItem()
         => Content(MinPublicItemPrice.ToString(System.Globalization.CultureInfo.InvariantCulture), "application/json");
 

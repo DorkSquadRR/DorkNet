@@ -26,7 +26,6 @@ namespace DorkNet.Server.Controllers.API.PlayerReporting;
 public class ReportsController(DorkNetDbContext db, ILogger<ReportsController> logger) : ControllerBase
 {
     [HttpGet("api/PlayerReporting/v1/voteToKickReasons")]
-    [AllowAnonymous]
     public IActionResult VoteToKickReasons() => Ok(new[]
     {
         // Ids are the client's own report categories (BDOGOIGCKMK).
@@ -76,8 +75,10 @@ public class ReportsController(DorkNetDbContext db, ILogger<ReportsController> l
 
     /// <summary>GET <c>api/PlayerReporting/v2/detail?playerId={id}</c>
     /// — moderator detail panel. Lists recent reports against the
-    /// target player. Public — admin-only mutations are elsewhere.</summary>
+    /// target player. Admins only: it says who reported whom and for what,
+    /// and a photo report names the picture's file.</summary>
     [HttpGet("api/PlayerReporting/v2/detail")]
+    [AdminOnly]
     public async Task<IActionResult> ReportDetail(
         [FromQuery] long? playerId, [FromQuery] long? accountId)
     {

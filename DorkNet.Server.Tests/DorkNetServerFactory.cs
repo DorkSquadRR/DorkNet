@@ -22,16 +22,36 @@ public sealed class DorkNetServerFactory : WebApplicationFactory<Program>
 
     public string ApexDomain => "dork.test";
 
+    private string TestDatabase(string server) =>
+        $"{server};Database=t{Path.GetFileName(_dataRoot)};Maximum Pool Size=20";
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Development");
         builder.UseSetting("Domain:Apex", ApexDomain);
+        // DORKNET_TEST_POSTGRES: run against a real Postgres, one new database per server.
+        var postgres = Environment.GetEnvironmentVariable("DORKNET_TEST_POSTGRES");
+        if (!string.IsNullOrEmpty(postgres))
+        {
+            using (var admin = new Npgsql.NpgsqlConnection($"{postgres};Database=postgres;Pooling=false"))
+            {
+                admin.Open();
+                // WithWebHostBuilder comes through here again for the same data.
+                using var find = new Npgsql.NpgsqlCommand($"SELECT 1 FROM pg_database WHERE datname = 't{Path.GetFileName(_dataRoot)}'", admin);
+                using var create = new Npgsql.NpgsqlCommand($"CREATE DATABASE t{Path.GetFileName(_dataRoot)} TEMPLATE template0", admin);
+                if (find.ExecuteScalar() is null) create.ExecuteNonQuery();
+            }
+            builder.UseSetting("Database:Provider", "postgres");
+            builder.UseSetting("ConnectionStrings:Default", TestDatabase(postgres));
+        }
         builder.ConfigureAppConfiguration((_, config) =>
         {
             config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["AllowedHosts"] = "*",
-                ["Database:Provider"] = "sqlite",
+                ["Database:Provider"] = string.IsNullOrEmpty(postgres) ? "sqlite" : "postgres",
+                // A local settings file must not lead the tests to a real database.
+                ["ConnectionStrings:Default"] = string.IsNullOrEmpty(postgres) ? "" : TestDatabase(postgres),
                 ["Database:SqlitePath"] = Path.Combine(_dataRoot, "dorknet-test.db"),
                 ["Domain:Apex"] = ApexDomain,
                 ["Jwt:Secret"] = JwtSecret,
@@ -77,6 +97,13 @@ public sealed class DorkNetServerFactory : WebApplicationFactory<Program>
 
         try
         {
+            if (Environment.GetEnvironmentVariable("DORKNET_TEST_POSTGRES") is { Length: > 0 } postgres)
+            {
+                using var admin = new Npgsql.NpgsqlConnection($"{postgres};Database=postgres;Pooling=false");
+                admin.Open();
+                using var drop = new Npgsql.NpgsqlCommand($"DROP DATABASE IF EXISTS t{Path.GetFileName(_dataRoot)} WITH (FORCE)", admin);
+                drop.ExecuteNonQuery();
+            }
             if (Directory.Exists(_dataRoot))
             {
                 Directory.Delete(_dataRoot, recursive: true);

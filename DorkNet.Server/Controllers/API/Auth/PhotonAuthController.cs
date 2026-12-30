@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using DorkNet.Server.Services;
 
@@ -17,6 +18,7 @@ public class PhotonAuthController(AuthService authService, PlayerService playerS
 {
     [HttpGet("api/auth/v1/photon")]
     [HttpPost("api/auth/v1/photon")]
+    [AllowAnonymous]
     public async Task<IActionResult> Authenticate([FromQuery] string? token, [FromQuery] string? Token)
     {
         var jwt = token ?? Token;

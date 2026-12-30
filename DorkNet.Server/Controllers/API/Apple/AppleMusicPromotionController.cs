@@ -13,7 +13,6 @@ public class AppleMusicPromotionController : ControllerBase
 {
     /// <summary>A bare Boolean (NMPAIMLGHIB.txt:302).</summary>
     [HttpGet("api/apple/musicpromotion/active")]
-    [AllowAnonymous]
     public IActionResult Active() => Ok(false);
 
     /// <summary>RecNet.AppleMusicPromotionResponseDTO (GLENKGBDMAO). Result:

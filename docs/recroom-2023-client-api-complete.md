@@ -417,6 +417,40 @@ for the client evidence in them**. They are not a to-do list: a title such as
 MISSING, STUB or BLOCKED ON SCHEMA says how the server was then. The contract test
 says how it is now.
 
+### Who may ask for what
+
+Every request needs a signed-in player. What works without one is marked
+`[AllowAnonymous]` and listed in `OpenRequestsTests`: finding the server, signing
+in, Photon's own servers, signed links and what the website shows. Before it signs
+in the game only sends: the name server's `/`; `gameconfigs/v1/all`,
+`config/v1/amplitude`, `versioncheck/v4` and `gamesight/event`; `eac/challenge`,
+`cachedlogin/*` and `connect/*`; `account/bulk` with ids; `avatar/v1/defaultunlocked`.
+
+From then on `HTTPManager.OnSendingHeaders` (`PAPLNIPKAMG.KPBOHOBOHLB`) adds
+`Authorization: Bearer` to each request whose host is in the name server's list,
+the CDN included. So the CDN asks for it too: `room/`, `data/`, `invention/` and
+`unity_assets/` answer 401 to anybody else, and `Cache-Control: private` keeps them
+out of shared caches. Pictures, videos (Unity's VideoPlayer sends no login),
+`config/LoadingScreenTipData` and `sigs/` are open.
+
+What the server no longer takes the game's word for:
+
+| Request | Rule |
+|---|---|
+| every way into a room | whoever is banned from it gets `errorCode` 55 (`BannedFromRoom`), however they come; the creator always gets in. The session requests of older builds answer `Result` 3 (`Banned`) or 404. When the ban came while the room was loading, `reportjoinresult` answers 200 as always and a kick follows; a kick that got lost is made up for by the next heartbeat, which answers with the dorm. Every stored row that hasn't run out is a ban, whatever its `BanType`; a kick is not stored |
+| `rooms/{id}/bans` | from Moderator up, and only players below oneself; who is inside is sent to their dorm |
+| `PUT rooms/{id}/creator` | the creator only, to an accepted co-owner, never a dorm |
+| `matchmake/chatinvite` | members of that chat, for 30 minutes, to whoever sent the invite |
+| playlists | a private room is only listed for its owner |
+| `messages/v1/sendMultiple`, `v2/send` | only the types players send; roles, cheers and words from Coach are the server's (400 `invalid_type`) |
+| `relationships/v2/addfriend` | friends at once only with proof (a used friend code, being in the same room, both asking); otherwise a friend request. `sendfriendrequest` to somebody who asked first also makes friends |
+| `actionlink`, `relationships/v1/addfriendwithcode` | a code with a limit is used no more often than that, also by players in the same moment |
+| `storefronts/v2/balance` | laser tag tickets (1) and quest loot (100, 101), never tokens (400 `invalid_currency`) |
+| purchases | the item says what it costs and in which currency, not the request |
+| `gifts/generate`, `gamerewards/v1/request` | 20 an hour per player together |
+| `storefronts/v1/objectives` | tokens for the daily challenges (types 10 to 13), as the game shows; everything else is worth XP only |
+| photos | public only when the player chose Public in the camera; their owner sees the private ones as well. Somebody else's private photo can't be reported either (404), and the reports themselves are for admins |
+
 ### Requests outside the route-literal sweep
 
 The sweep that produced `client-routes-2023.tsv` matched plain literals in
@@ -645,7 +679,7 @@ COVERAGE: all 20 routes in groups.json are real HTTP routes, all are already reg
 
 | Verb | Route | Request | Response |
 |---|---|---|---|
-| POST | `matchmake/chatinvite/{0}/{1}` | route args {0},{1}=the two Int64 params (both boxed as Int64 for String.Format); the Int32 third param was not observed being sent on the wire (purpose UNKNOWN); form body: standar | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}} |
+| POST | `matchmake/chatinvite/{0}/{1}` | {0} = chat thread id, {1} = id of the party invite message in it (`Type` 1); both Int64; the Int32 third param was not observed being sent on the wire (purpose UNKNOWN); form body: standar | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}} |
 | POST | `matchmake/club/{0}` | route arg {0}=Int64 clubId (unboxed from ObscuredLong on the club DTO); form body: standard sender params only (no per-route closure) | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}}; server additionally sets a clubId on the roomInstance for the club UI |
 | POST | `matchmake/code/{0}/{1}` | route args {0}=Int64 roomId, {1}=string code (custom matchmaking/room code); form body: SubRoomId=Nullable<Int64> (omitted when null) + standard sender params | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}}; server uses errorCode 40 for a bad/unknown code |
 | POST | `matchmake/dorm` | form-urlencoded body (POST params go through HTTPFormBase.AddField): BypassMovementModeRestriction=bool, LoginLock=string (session GUID), MaxPersistenceVersion=Int32, optional repe | {"errorCode": Int32 (0=OK, 4=RoomDoesNotExist, 26=RoomInstanceIsPrivate...), "roomInstance": {"roomInstanceId":Int64, "roomId":Int64, "subRoomId":Int64, "location":string GUID, "photonRegionId":string, "photonRoomId":str |
@@ -869,7 +903,7 @@ These cut across the whole rooms surface.
 | POST | `rooms/{0}/clone` | x-www-form-urlencoded field: name (String) — new room name | `{success, value, error}` envelope with `value` = FGCPNAACHIK FULL room details of the clone (same helper as "save room"; a bare room has no `success` and is rejected with an empty error). Client 404→empty-body also surfaces as message-less 'Failed to copy room' |
 | PUT | `rooms/{0}/cloning` | form field: cloningAllowed (Boolean) | FGCPNAACHIK full room details |
 | PUT | `rooms/{0}/comments` | form field: disable (Boolean) — key is 'disable', maps to DisableRoomComments | FGCPNAACHIK full room details |
-| PUT | `rooms/{0}/creator` | form field: accountId (Int32) | FGCPNAACHIK full room details |
+| PUT | `rooms/{0}/creator` | form field: accountId (Int32) | FGCPNAACHIK full room details. Creator only, to an accepted co-owner; the old creator stays as co-owner |
 | PUT | `rooms/{0}/description` | form field: description (String) | FGCPNAACHIK full room details |
 | PUT | `rooms/{0}/image` | form field: imageName (String — pre-uploaded image blob name) | FGCPNAACHIK full room details |
 | GET | `rooms/{0}/interactionby/me` | none | CNINIABILDI: {"Cheered": Boolean, "Favorited": Boolean, "LastVisitedAt": DateTime string} (casing-tolerant) |
@@ -2208,7 +2242,7 @@ Matching correctly today: api/relationships/v2/get, v2/addfriend, v2/removefrien
 | POST | `api/offlineinvite/v1/send` | application/x-www-form-urlencoded, single field: PlayerId=<Int64>. No Data/RecipientId field is sent. | {"Message":String}  — a single-key object. Deserializer also accepts "message". The client projects it to the String result. |
 | GET | `api/relationships/mutualfriends` | query: id=<Int32>  (NOT playerId) | BARE JSON ARRAY of Relationship (ECGNEHMCGCN) — same element shape as v2/get: {"PlayerID":Int32,"RelationshipType":Int32,"Muted":Int32,"Ignored":Int32,"Favorited":Int32}. Response is client-cached via BNDIAONDFFF.AMDPEBK |
 | POST | `api/relationships/sendfriendintroductions` | JSON body produced by UnityEngine.JsonUtility.ToJson over EEGNOHOELBG/SendFriendIntroductionsRequest — exact keys: {"ToPlayerIds":[Int32,...], "AboutPlayerId":Int32}. Content is a  | {"Success":Boolean, "Message":String}. Deserializer also accepts "success"/"message". Missing keys default (false/null) without throwing. |
-| GET | `api/relationships/v1/addfriendwithcode` | query: code=<String> (AFGEDDANEKP(String,String,bool,bool) overload) | single Relationship object (see v2/get element shape) |
+| GET | `api/relationships/v1/addfriendwithcode` | query: code=<String> (AFGEDDANEKP(String,String,bool,bool) overload) | single Relationship object (see v2/get element shape). The code must be a friend code that is still valid; otherwise RelationshipType 0 |
 | POST | `api/relationships/v1/bulkignoreplatformusers` | JSON body via JsonUtility.ToJson over EEGNOHOELBG/BulkBlockPlatformUsersRequest — exact keys: {"Platform":Int32 (HHJIBNMLOAC: 0 All,1 Steam,2 Oculus,3 PlayStation,4 Xbox,5 RecNet,6 | body is NOT parsed (BNDIAONDFFF.KDOPJCNKOOK, status-only) |
 | GET | `api/relationships/v1/favorite` | query: id=<Int32> | single Relationship object (see v2/get element shape). Client discards it and projects to Boolean via a Func<Boolean> continuation. |
 | GET | `api/relationships/v1/unfavorite` | query: id=<Int32> | single Relationship object (see v2/get element shape), projected to Boolean client-side |
@@ -3293,12 +3327,12 @@ Verified all 39 real HTTP routes against the DorkNet march-2023 branch. 4 hard b
 | POST | `api/storefronts/v1/buyProgressionEventXpBoost` | form fields: 'progressionEventId': Int64, 'purchasableXpBoostId': Guid, 'requestedPrice': Int32, 'expectedXp': Int32 | {"BalanceUpdates": [{"UpdateResponse": Int32, "Data": {"Xp": Int32}}], "Balance": Int64, "CurrencyType": Int32, "Platform": Int32} |
 | POST | `api/storefronts/v1/buyPurchaseReminder` | form fields: 'purchaseReminderId': Int32, 'requestedPrice': Int64 | `{success, value, error}` around: {"Balance": Int64, "CurrencyType": Int32 (enum EAFDEJBEFJB), "BalanceType": Int32 (enum JLBBOFOPOGL — note key is BalanceType here, not Platform), "Data": [FHMABOHAEED...]} (JNPGKDJJPPM) |
 | GET | `api/storefronts/v1/buyRoomKey` | query params: 'RoomKeyId': Int64, 'RequestedPrice': Int64 (note PascalCase keys here, unlike buyInvention's camelCase — ASP.NET binding is case-insensitive but exact casing is as c | {"RoomKeyResponse": {"Status": Int32 (enum GDIOEPIOPEE), "RoomKey": {room-key DTO}} (ONLIDBLNMCC), "BalanceUpdateResponse": {"BalanceUpdates": [{"UpdateResponse": Int32, "Data": {PurchaseBalanceModificationDTO}}], "Balan |
-| POST | `api/storefronts/v1/objectives` | raw JSON body: array of per-objective Dictionary<String,Object>: [{"objectiveType": Int32, "completionPercentage": Single, "roomId": Int64 (omitted when null)}] | ignored — any 2xx works; body not parsed |
+| POST | `api/storefronts/v1/objectives` | raw JSON body: array of per-objective Dictionary<String,Object>: [{"objectiveType": Int32, "completionPercentage": Single, "roomId": Int64 (omitted when null)}] | ignored — any 2xx works; body not parsed. Pays 25 tokens for each daily challenge (10, 11, 12) and 150 for all of them (13); other types XP only |
 | GET | `api/storefronts/v1/season/{storefrontType:int}` | none (path param Int32) | {"Season": Int32, "Name": String, "StartAt": DateTime, "EndAt": DateTime, "CurrencyType": Int32 (enum EAFDEJBEFJB), "EliteUpgrade": {"PurchasableItemId": Int32, "Type": Int32, "Prices": ?, "SubscriberPrices": ?, "IsFeatu |
 | GET | `api/storefronts/v1/toptoday` | none | bare JSON array of Int32 purchasableItemIds, e.g. [101,102] |
 | POST | `api/storefronts/v1/trialInvention` | form field: 'inventionId': Int64 | {"Status": Int32 (enum CFHBHALNFKC), "Invention": {IFJONDCAKKM — see buyInvention for the full 22-key shape}, "InventionVersion": {PLIKEBBPJGI — see buyInvention}} (BDNCJIPHHOK; client then maps to the Invention via Func |
 | GET | `api/storefronts/v1/trialInvention/duration` | none | bare JSON integer (Int32 trial duration) |
-| POST | `api/storefronts/v2/balance` | raw JSON body: UnityEngine.JsonUtility.ToJson(GrantBalanceRewardDTO) — field names are Unity-serialized public fields NOT visible in ISIL; the server's previously-validated shape i | {"BalanceUpdates": [{"UpdateResponse": Int32 (enum DCFKEFHJAGC/CABBDKFODEC purchase-result code), "Data": {"BalanceAddType": Int32, "BaseAward": Int32, "BonusAward": Int32, "RateLimit": Int32, "CurrentCount": Int32, "Tot |
+| POST | `api/storefronts/v2/balance` | raw JSON body: UnityEngine.JsonUtility.ToJson(GrantBalanceRewardDTO) — field names are Unity-serialized public fields NOT visible in ISIL; the server's previously-validated shape i | {"BalanceUpdates": [{"UpdateResponse": Int32 (enum DCFKEFHJAGC/CABBDKFODEC purchase-result code), "Data": {"BalanceAddType": Int32, "BaseAward": Int32, "BonusAward": Int32, "RateLimit": Int32, "CurrentCount": Int32, "Tot. CurrencyType 1, 100 or 101; anything else is a 400 |
 | POST | `api/storefronts/v2/buyElite` | raw JSON body RequestPurchaseItemDTO (same as buyItem) | same as buyItem (PurchaseBalanceUpdateResponseDTO`1<FHMABOHAEED>) |
 | GET | `api/storefronts/v2/buyInvention` | query params: 'inventionId': Int64, 'requestedPrice': Int32 (AFGEDDANEKP pairs on a GET request go to the query string) | {"InventionResponse": {"Status": Int32 (enum CFHBHALNFKC), "Invention": {"InventionId": Int64, "ReplicationId": Guid, "CreatorPlayerId": Int32, "Name": String, "Description": String, "ImageName": String, "CurrentVersionN |
 | POST | `api/storefronts/v2/buyItem` | raw JSON body (RequestPurchaseItemDTO): {"StorefrontType": Int32 (enum BJGDDFLENAO), "PurchasableItemId": Int32, "CurrencyType": Int32 (enum EAFDEJBEFJB), "RequestedPrice": Int64?, | {"BalanceUpdates": [{"UpdateResponse": Int32 (enum CABBDKFODEC: 0 Ok, 1 'Too many requests', 2 'Not enough X', 3 'You already own this', 4 '… not available', 5 'Coupon could not be applied', 6 'The price … has changed'; read from the first entry, and a refusal must not send 0), "Data": [FHM |

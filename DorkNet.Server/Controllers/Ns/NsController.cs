@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using DorkNet.Server.Services;
 
@@ -36,18 +37,21 @@ public class NsController : ControllerBase
     // service-map JSON, triggering "Failed to connect to RecNet (error
     // code: locker)" in BootSequence.
     [HttpGet("/", Order = -1000)]
+    [AllowAnonymous]
     public ActionResult<Dictionary<string, string>> Root() =>
         Ok(ConfigService.BuildServiceUrlMap(_domain));
 
     // Some builds fetch /v1 or /v1/services directly
     [HttpGet("/v1")]
     [HttpGet("/v1/services")]
+    [AllowAnonymous]
     public ActionResult<Dictionary<string, string>> Services() =>
         Ok(ConfigService.BuildServiceUrlMap(_domain));
 
     // Ping / health used by the client keep-alive loop
     [HttpGet("/v1/ping")]
     [HttpGet("/ping")]
+    [AllowAnonymous]
     public ActionResult<object> Ping()
         => Ok(new { Status = "OK", Time = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() });
 

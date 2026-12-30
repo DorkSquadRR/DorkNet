@@ -32,13 +32,34 @@ public sealed class ClientRequests2023Tests(DorkNetServerFactory factory) : ICla
         using var player = await TestPlayer.SignInAsync(factory);
         await sender.FormAsync(HttpMethod.Post, "api", "api/PlayerCheer/v1/create",
             ("PlayerIdTo", player.Id), ("CheerCategory", 30), ("Anonymous", "False"));
-        await sender.JsonAsync(HttpMethod.Post, "api", "api/messages/v1/sendMultiple",
-            new { ToPlayerIds = new[] { player.Id }, Type = 50, Data = "boom" });
+        await factory.AddAsync(new MessageEntity { SenderPlayerId = sender.Id, RecipientPlayerId = player.Id, Type = 50, Body = "boom" });
 
         var (_, inbox) = await player.GetAsync("api", "api/messages/v2/get");
         var data = inbox.EnumerateArray().Where(m => Prop(m, "Type").GetInt32() == 50)
             .Select(m => Prop(m, "Data").GetString()).Order().ToList();
         Assert.Equal(["0", "30"], data);
+    }
+
+    /// <summary>A role, a cheer or a word from Coach is the server's to tell.</summary>
+    [Theory]
+    [InlineData(1, 200)]
+    [InlineData(30, 200)]
+    [InlineData(120, 200)]
+    [InlineData(4, 400)]
+    [InlineData(50, 400)]
+    [InlineData(60, 400)]
+    [InlineData(100, 400)]
+    [InlineData(110, 400)]
+    [InlineData(200, 400)]
+    public async Task A_player_can_only_send_what_players_send(int type, int status)
+    {
+        using var sender = await TestPlayer.SignInAsync(factory);
+        using var player = await TestPlayer.SignInAsync(factory);
+        Assert.Equal(status, (await sender.JsonAsync(HttpMethod.Post, "api", "api/messages/v1/sendMultiple",
+            new { ToPlayerIds = new[] { player.Id }, Type = type, Data = "1" })).Status);
+        Assert.Equal(status, (await sender.FormAsync(HttpMethod.Post, "api", "api/messages/v2/send",
+            ("ToPlayerId", player.Id), ("Type", type), ("Data", "1"))).Status);
+        Assert.Equal(status == 200 ? 2 : 0, (await player.GetAsync("api", "api/messages/v2/get")).Body.GetArrayLength());
     }
 
     // ── Chat ─────────────────────────────────────────────────────────────

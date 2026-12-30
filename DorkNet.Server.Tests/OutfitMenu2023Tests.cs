@@ -42,7 +42,7 @@ public sealed class OutfitMenu2023Tests : IClassFixture<DorkNetServerFactory>
     [Fact]
     public async Task Sibling_gates_and_min_price_are_bare_scalars()
     {
-        using var client = ApiClient();
+        using var client = await ApiClient().SignedInAsync(_factory.ApexDomain);
         Assert.Equal(JsonValueKind.True, (await GetJsonAsync(client, "/api/customAvatarItems/v1/isCreationEnabled")).ValueKind);
         Assert.Equal(JsonValueKind.True, (await GetJsonAsync(client, "/api/customAvatarItems/v1/isRenderingEnabled")).ValueKind);
 

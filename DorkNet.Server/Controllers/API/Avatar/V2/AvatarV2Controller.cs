@@ -169,7 +169,6 @@ public class AvatarV2Controller(DorkNetDbContext db, ILogger<AvatarV2Controller>
     /// request 404'd with an empty body → "Failed to load Rec Room
     /// remote player avatar settings" (Player.log:2597).</summary>
     [HttpGet("api/avatar/v2/{playerId:long}")]
-    [AllowAnonymous]
     public async Task<ActionResult<AvatarV2Dto>> GetSettingsFor(long playerId)
     {
         var a = await db.Avatars.FirstOrDefaultAsync(x => x.PlayerId == playerId);
@@ -183,7 +182,6 @@ public class AvatarV2Controller(DorkNetDbContext db, ILogger<AvatarV2Controller>
     [HttpGet("api/avatar/v2/equipped/{playerId:long}")]
     [HttpGet("api/avatar/v3/equipped/{playerId:long}")]
     [HttpGet("api/avatar/v4/equipped/{playerId:long}")]
-    [AllowAnonymous]
     public async Task<ActionResult<AvatarV2Dto>> GetEquippedFor(long playerId)
     {
         var a = await db.Avatars.FirstOrDefaultAsync(x => x.PlayerId == playerId);
