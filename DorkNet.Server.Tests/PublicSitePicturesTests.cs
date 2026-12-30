@@ -9,17 +9,15 @@ namespace DorkNet.Server.Tests;
 /// whole picture addresses.</summary>
 public sealed class PublicSitePicturesTests : IClassFixture<DorkNetServerFactory>
 {
-    private static long _nextId = 9_700_000;
     private readonly DorkNetServerFactory _factory;
 
     public PublicSitePicturesTests(DorkNetServerFactory factory) => _factory = factory;
 
     [Theory]
-    [InlineData("dot", "https://img.dork.test/")]
-    [InlineData("hyphen", "https://img-dork.test/")]
-    public async Task Pictures_are_on_the_servers_own_image_host(string hostStyle, string images)
+    [InlineData("dot", "https://img.dork.test/", 9_700_001)]
+    [InlineData("hyphen", "https://img-dork.test/", 9_700_002)]
+    public async Task Pictures_are_on_the_servers_own_image_host(string hostStyle, string images, long id)
     {
-        var id = Interlocked.Increment(ref _nextId);
         var name = $"pics{Guid.NewGuid():N}"[..16];
         await using var server = _factory.WithWebHostBuilder(b => b.UseSetting("Domain:HostStyle", hostStyle));
         using var site = server.CreateClient(new() { BaseAddress = new Uri($"http://{_factory.ApexDomain}") });
