@@ -122,6 +122,24 @@ public sealed class AccessRules2023Tests(DorkNetServerFactory factory) : IClassF
             Assert.False(await second.TryUseAsync(theirs!));
         }
 
+        using var newcomer = await TestPlayer.SignInAsync(factory);
+        // What the use was for fails: the code is as good as before.
+        payload = new ActionLinkPayload { MaxCount = 1 };
+        await factory.AddAsync(new PlayerSettingEntity { PlayerId = maker.Id, Key = $"{ActionLink.KeyPrefix}BACK{maker.Id}", Value = JsonSerializer.Serialize(payload) });
+        Assert.True(await factory.DbAsync(async db =>
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync();
+            return await db.TryUseAsync((await db.FindActionLinkAsync($"BACK{maker.Id}"))!);
+        }));
+        Assert.Equal(3, await AddAsync(newcomer, $"BACK{maker.Id}"));
+
+        // An unlimited one that has no room left to count is still renewed.
+        payload = new ActionLinkPayload { Uses = 9, ExpiresAt = DateTime.UtcNow.AddMinutes(5) };
+        payload.Data = new string('x', ActionLink.ValueLimit - JsonSerializer.Serialize(payload).Length);
+        await factory.AddAsync(new PlayerSettingEntity { PlayerId = maker.Id, Key = $"{ActionLink.KeyPrefix}LONG{maker.Id}", Value = JsonSerializer.Serialize(payload) });
+        Assert.True(await factory.DbAsync(async db => await db.TryUseAsync((await db.FindActionLinkAsync($"LONG{maker.Id}"))!, renewHours: 5)));
+        Assert.True((await factory.DbAsync(db => db.FindActionLinkAsync($"LONG{maker.Id}")))!.Payload.ExpiresAt > DateTime.UtcNow.AddHours(4));
+
         // No room left to count the tenth use: not used, instead of free for all.
         payload = new ActionLinkPayload { MaxCount = 10, Uses = 9 };
         payload.Data = new string('x', ActionLink.ValueLimit - JsonSerializer.Serialize(payload).Length);

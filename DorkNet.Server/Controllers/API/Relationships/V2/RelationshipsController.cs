@@ -550,12 +550,16 @@ public class RelationshipsController(
     public async Task<ActionResult> AddFriendWithCode([FromQuery] string? code, [FromForm] string? formCode)
     {
         if (await db.FindActionLinkAsync(code ?? formCode) is not { IsUsable: true, Payload.CodeType: ActionLink.Friend } link
-            || link.CreatorId == CurrentPlayerId
-            || !await db.TryUseAsync(link))
+            || link.CreatorId == CurrentPlayerId)
             return Ok(EmptyRelationship(0));
 
-        await db.RememberCodeOfAsync(CurrentPlayerId, link.CreatorId);
-        await db.SaveChangesAsync();
+        await using (var transaction = await db.Database.BeginTransactionAsync())
+        {
+            if (!await db.TryUseAsync(link)) return Ok(EmptyRelationship(0));
+            await db.RememberCodeOfAsync(CurrentPlayerId, link.CreatorId);
+            await db.SaveChangesAsync();
+            await transaction.CommitAsync();
+        }
         return await AddFriend(link.CreatorId);
     }
 

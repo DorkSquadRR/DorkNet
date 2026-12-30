@@ -77,7 +77,9 @@ public static class ActionLinkQueries
     }
 
     /// <summary>Counts one use, right away and in one step, so that two players
-    /// can't share the last one. False when the code can't be used (any more).</summary>
+    /// can't share the last one. False when the code can't be used (any more).
+    /// Call it in a transaction with whatever the use is for, or a failure in
+    /// between uses the code up for nothing.</summary>
     /// <param name="renewHours">Lasts this long again from now on, when given.</param>
     public static async Task<bool> TryUseAsync(this DorkNetDbContext db, ActionLink link, int? renewHours = null)
     {
@@ -85,10 +87,18 @@ public static class ActionLinkQueries
         {
             var before = link.Row.Value;
             link.Payload.Uses++;
-            if (renewHours is > 0) link.Payload.ExpiresAt = DateTime.UtcNow.AddHours(renewHours.Value);
+            // Whole seconds: never longer in the row than the time it replaces.
+            if (renewHours is > 0) link.Payload.ExpiresAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddHours(renewHours.Value).ToUnixTimeSeconds()).UtcDateTime;
             var after = JsonSerializer.Serialize(link.Payload);
-            // A code from before FitsForGood was asked: only a limited one needs its count.
-            if (after.Length > ActionLink.ValueLimit) return link.Payload.MaxCount is null;
+            if (after.Length > ActionLink.ValueLimit)
+            {
+                // A code from before FitsForGood was asked: only a limited one needs its count.
+                if (link.Payload.MaxCount is not null) return false;
+                link.Payload.Uses--;
+                if (renewHours is not > 0) return true;
+                after = JsonSerializer.Serialize(link.Payload);
+                if (after.Length > ActionLink.ValueLimit) return false;
+            }
             var saved = await db.PlayerSettings.Where(s => s.Id == link.Row.Id && s.Value == before)
                 .ExecuteUpdateAsync(s => s.SetProperty(x => x.Value, after));
             await db.Entry(link.Row).ReloadAsync();

@@ -213,6 +213,7 @@ public class LinkController(DorkNetDbContext db, DomainConfig domain, ILogger<Li
         // Clamped: this route is anonymous and the value is client-supplied,
         // so an unbounded renewal would let anyone holding the code extend
         // its life indefinitely past what the creator chose.
+        await using var transaction = await db.Database.BeginTransactionAsync();
         if (!await db.TryUseAsync(link, req.ValidHours is > 0 ? Math.Min(req.ValidHours.Value, 720) : null))
             return Ok(ActionLinkResult((int)link.CreatorId, string.Empty, false));
 
@@ -222,6 +223,7 @@ public class LinkController(DorkNetDbContext db, DomainConfig domain, ILogger<Li
         if (consumer is { } user && payload.CodeType is ActionLink.Friend or ActionLink.Referral)
             await db.RememberCodeOfAsync(user, link.CreatorId);
         await db.SaveChangesAsync();
+        await transaction.CommitAsync();
 
         logger.LogInformation(
             "[link] actionlink consumed code={Code} creator={Creator} consumer={Consumer} type={CodeType} uses={Uses} newPlayer={NewPlayer} newInstall={NewInstall}",
