@@ -206,23 +206,13 @@ public class CdnController(
             .Where(s => s.StudioUnityAssetId == assetId)
             .ToListAsync();
 
-        var candidates = scenes
-            .SelectMany(s => (s.StudioAssetBundleNamesCsv ?? string.Empty)
-                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            .Select(ParseBundleName)
-            .Where(b => b is not null)
-            .Cast<(int Target, int Version, string Filename)>()
-            .Where(b => b.Target == target)
-            .ToList();
+        // The version is a Unity version, so another one is never a substitute.
+        var pick = scenes
+            .SelectMany(s => StudioBundles.ForSave(
+                s.StudioAssetBundleNamesCsv, s.StudioSubRoomDataSaveId ?? 0, s.StudioSubRoomDataSaveId ?? 0))
+            .FirstOrDefault(b => b.Target == target && b.Version == version);
 
-        // Exact match first; otherwise serve the highest available version
-        // for the requested target (a Studio re-bake bumps the version, but
-        // a cached client manifest may still ask for a superseded one).
-        var pick = candidates.FirstOrDefault(b => b.Version == version);
-        if (pick.Filename is null && candidates.Count > 0)
-            pick = candidates.OrderByDescending(b => b.Version).First();
-
-        if (pick.Filename is null)
+        if (pick is null)
         {
             logger.LogWarning("[unity_assets] no bundle assetId={AssetId} target={Target} version={Version} scenes={Scenes}",
                 assetId, target, version, scenes.Count);
@@ -253,28 +243,6 @@ public class CdnController(
         Response.Headers.CacheControl = "private, max-age=3600";
         signatures.AddContentSignature(Response, bytes);
         return new FileContentResult(bytes, "application/octet-stream");
-    }
-
-    /// <summary>Parse a Studio baked-bundle filename
-    /// (<c>{saveId}__bundle_t{target}_v{version}.assetbundle</c>, or older
-    /// <c>{saveId}__bundle_t{target}.assetbundle</c>) into its
-    /// target/version/filename. Mirrors the parser in RoomsController so the
-    /// id-addressed CDN route and the save-metadata endpoint agree on the
-    /// same naming contract.</summary>
-    private static (int Target, int Version, string Filename)? ParseBundleName(string fileName)
-    {
-        var name = Path.GetFileName(fileName);
-        var match = System.Text.RegularExpressions.Regex.Match(
-            name,
-            @"^(?<save>\d+)__bundle_t(?<target>\d+)(?:_v(?<version>\d+))?\.assetbundle$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-        if (!match.Success) return null;
-        if (!int.TryParse(match.Groups["target"].Value, out var target)) return null;
-        var version = 0;
-        if (match.Groups["version"].Success &&
-            !int.TryParse(match.Groups["version"].Value, out version))
-            return null;
-        return (target, version, name);
     }
 
     // ── Image pipeline (img.{apex}) ────────────────────────────────────

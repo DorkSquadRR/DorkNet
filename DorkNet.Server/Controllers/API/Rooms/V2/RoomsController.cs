@@ -787,6 +787,7 @@ public class RoomsController(
             ? fallback
             : SceneOrSyntheticDataBlobName(room, scene.DataBlobName, fallback);
         var modified = scene?.DataModifiedAt ?? room.UpdatedAt;
+        var unityAssetId = PlayableAssetId(scene);
         return new
         {
             SubRoomId = RoomSceneIds.ToWire(orderIndex),
@@ -799,14 +800,14 @@ public class RoomsController(
             MaxPlayers = scene?.MaxPlayers ?? 8,
             Accessibility = room.Accessibility,
             UnitySceneId = scene?.RoomSceneLocationId ?? room.LocationReplicationId,
-            UnityAssetId = scene?.StudioUnityAssetId ?? string.Empty,
-            SubRoomUnityAssetId = scene?.StudioUnityAssetId ?? string.Empty,
+            UnityAssetId = unityAssetId,
+            SubRoomUnityAssetId = unityAssetId,
             CurrentSave = new
             {
                 SubRoomDataSaveId = scene?.StudioSubRoomDataSaveId ?? 0L,
                 SubRoomId = RoomSceneIds.ToWire(orderIndex),
-                UnityAssetId = scene?.StudioUnityAssetId ?? string.Empty,
-                SubRoomUnityAssetId = scene?.StudioUnityAssetId ?? string.Empty,
+                UnityAssetId = unityAssetId,
+                SubRoomUnityAssetId = unityAssetId,
                 ReferencedUnityAssetIds = Array.Empty<string>(),
                 DataBlob = dataBlob,
             },
@@ -828,6 +829,15 @@ public class RoomsController(
         RoomDataBlobEntity? save = null)
     {
         var bundles = StudioBundlesForScene(scene, saveId);
+        var bundleSaveId = saveId;
+        if (bundles.Count == 0 && !string.IsNullOrWhiteSpace(save?.UnityAssetId)
+            && string.Equals(save.UnityAssetId, scene?.StudioUnityAssetId, StringComparison.OrdinalIgnoreCase))
+        {
+            // Saved in the game on top of the imported scenery: same asset, no
+            // bundle of its own.
+            bundleSaveId = scene?.StudioSubRoomDataSaveId ?? 0L;
+            bundles = StudioBundlesForScene(scene, bundleSaveId);
+        }
 
         if (bundles.Count == 0 && !string.IsNullOrWhiteSpace(scene?.StudioUnityAssetId))
         {
@@ -836,11 +846,11 @@ public class RoomsController(
                 room.Id, subRoomId, saveId, scene.Name, scene.StudioAssetBundleNamesCsv?.Length ?? 0);
         }
 
-        var unityAssetId = !string.IsNullOrWhiteSpace(save?.UnityAssetId)
-            ? save.UnityAssetId
-            : scene?.StudioUnityAssetId ?? string.Empty;
-        var bakedAssets = BuildStudioBakedAssets(room, scene, saveId, unityAssetTarget, unityAssetVersion);
+        var bakedAssets = BuildStudioBakedAssets(room, scene, bundleSaveId, unityAssetTarget, unityAssetVersion);
         var primary = bakedAssets.FirstOrDefault();
+        // An id without a file this client can load fails the whole room load,
+        // and the CDN only finds files by the id the sub-room has now.
+        var unityAssetId = primary?.UnityAssetId ?? string.Empty;
         var unityAsset = BuildStudioUnityAsset(room, scene, bakedAssets);
         var dataBlob = save is not null ? save.BlobName
             : !string.IsNullOrWhiteSpace(scene?.DataBlobName)
@@ -2102,7 +2112,7 @@ public class RoomsController(
                     SubRoomId = RoomSceneIds.ToWire(s.OrderIndex),
                     RoomId = room.Id,
                     Name = s.Name,
-                    UnityAssetId = s.StudioUnityAssetId,
+                    UnityAssetId = bakedAssets.Length > 0 ? s.StudioUnityAssetId : string.Empty,
                     UnityAsset = unityAsset?.Filename ?? string.Empty,
                     UnityAssetHash = string.Empty,
                     DataBlob = dataBlob,
@@ -4448,7 +4458,6 @@ public class RoomsController(
         return fallbackBlobName;
     }
 
-    private sealed record StudioBundleInfo(long SaveId, int Target, int Version, string Filename);
 
     private sealed record BakedUnityAssetWire(
         string UnityAssetId,
@@ -4474,7 +4483,7 @@ public class RoomsController(
         var bundles = StudioBundlesForScene(scene, saveId);
         if (unityAssetTarget is int target)
             bundles = bundles.Where(b => b.Target == target).ToList();
-        if (unityAssetVersion is int requestedVersion && bundles.Any(b => b.Version == requestedVersion))
+        if (unityAssetVersion is int requestedVersion)
             bundles = bundles.Where(b => b.Version == requestedVersion).ToList();
 
         var unityAssetId = scene?.StudioUnityAssetId ?? string.Empty;
@@ -4497,7 +4506,7 @@ public class RoomsController(
         BakedUnityAssetWire[] bakedAssets)
     {
         var unityAssetId = scene?.StudioUnityAssetId ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(unityAssetId))
+        if (bakedAssets.Length == 0 || string.IsNullOrWhiteSpace(unityAssetId))
             return null;
 
         var filename = bakedAssets.FirstOrDefault()?.Filename ?? string.Empty;
@@ -4505,35 +4514,11 @@ public class RoomsController(
     }
 
     private static List<StudioBundleInfo> StudioBundlesForScene(RoomSceneEntity? scene, long saveId)
-    {
-        return (scene?.StudioAssetBundleNamesCsv ?? string.Empty)
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(ParseStudioBundleName)
-            .Where(b => b is not null)
-            .Cast<StudioBundleInfo>()
-            .Where(b => b.SaveId == saveId || scene?.StudioSubRoomDataSaveId == saveId)
-            .OrderBy(b => b.Target)
-            .ThenByDescending(b => b.Version)
-            .ToList();
-    }
+        => StudioBundles.ForSave(scene?.StudioAssetBundleNamesCsv, saveId, scene?.StudioSubRoomDataSaveId);
 
-    private static StudioBundleInfo? ParseStudioBundleName(string fileName)
-    {
-        var name = Path.GetFileName(fileName);
-        var match = System.Text.RegularExpressions.Regex.Match(
-            name,
-            @"^(?<save>\d+)__bundle_t(?<target>\d+)(?:_v(?<version>\d+))?\.assetbundle$",
-            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
-        if (!match.Success) return null;
-        if (!long.TryParse(match.Groups["save"].Value, out var saveId)) return null;
-        if (!int.TryParse(match.Groups["target"].Value, out var target)) return null;
-        var version = 0;
-        if (match.Groups["version"].Success &&
-            !int.TryParse(match.Groups["version"].Value, out version))
-            return null;
-        return new StudioBundleInfo(saveId, target, version, name);
-    }
+    private static string PlayableAssetId(RoomSceneEntity? scene)
+        => StudioBundles.AssetId(
+            scene?.StudioUnityAssetId, scene?.StudioAssetBundleNamesCsv, scene?.StudioSubRoomDataSaveId);
 
     /// <summary>GET <c>rooms/{id}/roles/{playerId}</c> — one role row
     /// (<c>NLDBPDCNNCF.PCFOIPELKHN</c> → <c>Task&lt;EFHPLDPNGIM&gt;</c>,

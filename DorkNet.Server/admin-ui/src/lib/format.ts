@@ -38,6 +38,12 @@ export function num(n: number | null | undefined): string {
   return n.toLocaleString();
 }
 
+/** "840 KB", "12.4 MB", "1.6 GB". */
+export function fileSize(bytes: number): string {
+  if (bytes < 1_000_000) return `${Math.max(1, Math.round(bytes / 1000)).toLocaleString()} KB`;
+  return bytes < 1_000_000_000 ? `${(bytes / 1_000_000).toFixed(1)} MB` : `${(bytes / 1_000_000_000).toFixed(1)} GB`;
+}
+
 export function clip(s: string | null | undefined, max = 80): string {
   if (!s) return '';
   return s.length <= max ? s : s.slice(0, max - 1) + '…';
