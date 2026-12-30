@@ -87,15 +87,17 @@ public static class ActionLinkQueries
         {
             var before = link.Row.Value;
             link.Payload.Uses++;
-            // Whole seconds: never longer in the row than the time it replaces.
-            if (renewHours is > 0) link.Payload.ExpiresAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddHours(renewHours.Value).ToUnixTimeSeconds()).UtcDateTime;
+            // One that never ends stays that way. Whole seconds: never longer in
+            // the row than the time it replaces.
+            var renew = renewHours is > 0 && link.Payload.ExpiresAt is not null;
+            if (renew) link.Payload.ExpiresAt = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.AddHours(renewHours!.Value).ToUnixTimeSeconds()).UtcDateTime;
             var after = JsonSerializer.Serialize(link.Payload);
             if (after.Length > ActionLink.ValueLimit)
             {
                 // A code from before FitsForGood was asked: only a limited one needs its count.
                 if (link.Payload.MaxCount is not null) return false;
                 link.Payload.Uses--;
-                if (renewHours is not > 0) return true;
+                if (!renew) return true;
                 after = JsonSerializer.Serialize(link.Payload);
                 if (after.Length > ActionLink.ValueLimit) return false;
             }

@@ -140,6 +140,13 @@ public sealed class AccessRules2023Tests(DorkNetServerFactory factory) : IClassF
         Assert.True(await factory.DbAsync(async db => await db.TryUseAsync((await db.FindActionLinkAsync($"LONG{maker.Id}"))!, renewHours: 5)));
         Assert.True((await factory.DbAsync(db => db.FindActionLinkAsync($"LONG{maker.Id}")))!.Payload.ExpiresAt > DateTime.UtcNow.AddHours(4));
 
+        // One without an end doesn't get one.
+        payload = new ActionLinkPayload { Uses = 9 };
+        payload.Data = new string('x', ActionLink.ValueLimit - JsonSerializer.Serialize(payload).Length);
+        await factory.AddAsync(new PlayerSettingEntity { PlayerId = maker.Id, Key = $"{ActionLink.KeyPrefix}EVER{maker.Id}", Value = JsonSerializer.Serialize(payload) });
+        Assert.True(await factory.DbAsync(async db => await db.TryUseAsync((await db.FindActionLinkAsync($"EVER{maker.Id}"))!, renewHours: 5)));
+        Assert.Null((await factory.DbAsync(db => db.FindActionLinkAsync($"EVER{maker.Id}")))!.Payload.ExpiresAt);
+
         // No room left to count the tenth use: not used, instead of free for all.
         payload = new ActionLinkPayload { MaxCount = 10, Uses = 9 };
         payload.Data = new string('x', ActionLink.ValueLimit - JsonSerializer.Serialize(payload).Length);
