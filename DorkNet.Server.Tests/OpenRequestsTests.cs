@@ -18,7 +18,9 @@ public sealed class OpenRequestsTests(DorkNetServerFactory factory) : IClassFixt
         // Finding the server, and what the game asks before it signs in.
         "Ns.Root", "Ns.Services", "Ns.Ping", "Health.Healthz", "VersionCheck.Check", "GameConfigurations.GetAll",
         "Config.GetAmplitude", "GameSight.Event", "Strings.GetServerStrings", "AvatarItems.DefaultUnlocked",
-        "Accounts.Bulk", "Cdn.Serve",
+        "Accounts.Bulk",
+        // The game sends no login to the cdn host.
+        "Cdn.Serve", "Cdn.ServeUnityAsset",
         // Signing in and making an account.
         "Auth.Token", "Auth.OpenIdConfig", "Auth.EacChallenge", "Auth.DeviceAuthorization",
         "Auth.CachedLoginsForPlatform", "Auth.CachedLoginsForPlatformIds", "PlatformLogin.Login",
@@ -50,16 +52,16 @@ public sealed class OpenRequestsTests(DorkNetServerFactory factory) : IClassFixt
     }
 
     [Theory]
-    [InlineData("cdn", "room/{0}.room")]
-    [InlineData("cdn", "data/{0}.dat")]
-    [InlineData("cdn", "invention/{0}.inv")]
-    [InlineData("cdn", "config/{0}.room")]
-    [InlineData("cdn", "{0}.room")]
-    [InlineData("storage", "{0}.room")]
-    [InlineData("img", "{0}.room")]
-    [InlineData("img", "data/{0}.room.")] // Windows drops the last dot
-    [InlineData("cdn", "unity_assets/{0}/1/1")]
-    public async Task What_players_built_is_only_for_players(string host, string path)
+    [InlineData("cdn", "room/{0}.room", true)]
+    [InlineData("cdn", "data/{0}.dat", true)]
+    [InlineData("cdn", "invention/{0}.inv", true)]
+    [InlineData("cdn", "{0}.room", true)]
+    [InlineData("cdn", "unity_assets/{0}/1/1", true)]
+    [InlineData("storage", "unity_assets/{0}/1/1", false)]
+    [InlineData("storage", "{0}.room", false)]
+    [InlineData("img", "{0}.room", false)]
+    [InlineData("img", "data/{0}.room.", false)] // Windows drops the last dot
+    public async Task What_players_built_comes_without_a_login_only_from_the_cdn_host(string host, string path, bool open)
     {
         var name = $"test{Guid.NewGuid():N}";
         path = string.Format(path, name);
@@ -77,9 +79,18 @@ public sealed class OpenRequestsTests(DorkNetServerFactory factory) : IClassFixt
         using var client = factory.CreateClient();
         var session = await GameClientSessionFactory.CreateAsync(client, factory.ApexDomain);
 
-        using var stranger = await GetAsync(client, host, path);
-        Assert.Equal(HttpStatusCode.Unauthorized, stranger.StatusCode);
-        Assert.NotEqual([8, 1], await stranger.Content.ReadAsByteArrayAsync());
+        // How the game asks for it: OFDONCPGFIP.FMKKFFNMJPO leaves the cdn host
+        // out of those that get its login. A 401 here means nobody can enter a room.
+        using var noLogin = await GetAsync(client, host, path);
+        if (open)
+        {
+            Assert.Equal(HttpStatusCode.OK, noLogin.StatusCode);
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, noLogin.StatusCode);
+            Assert.NotEqual([8, 1], await noLogin.Content.ReadAsByteArrayAsync());
+        }
 
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
         using var player = await GetAsync(client, host, path);

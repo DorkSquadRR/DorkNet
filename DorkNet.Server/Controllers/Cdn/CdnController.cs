@@ -144,18 +144,26 @@ public class CdnController(
         // which of the multiple [Route] templates above matched.
         var fullPath = (Request.Path.Value ?? string.Empty).TrimStart('/');
 
-        if (!IsOpen(fullPath, isImg) && this.CurrentPlayerId() is null) return Unauthorized();
+        // The game sends no login to the cdn host (see IsOpen), so nothing there can ask for one.
+        if (!IsOpen(fullPath, isImg) && NeedsLogin()) return Unauthorized();
 
         if (isImg) return await ServeImage(fullPath);
         return await ServeCdn(fullPath);
     }
 
-    /// <summary>What goes out to anybody: pictures, videos (Unity's VideoPlayer
-    /// and the website send no login with those), and what the game loads before
-    /// it has signed in. The rest is what players built: rooms, inventions,
-    /// recordings. The game sends its login with every request to a host from
-    /// the name server's list (PAPLNIPKAMG.KPBOHOBOHLB), so for those it is
-    /// asked for.</summary>
+    /// <summary>Whether a stranger asks for a file players built on another
+    /// host than cdn, where the game doesn't fetch them.</summary>
+    private bool NeedsLogin() =>
+        !DomainConfig.MatchesSubdomain(Request.Host.Host, "cdn") && this.CurrentPlayerId() is null;
+
+    /// <summary>What may be kept by shared caches and goes out to anybody on
+    /// every host: pictures, videos, and what the game loads before it has
+    /// signed in. The rest is what players built: rooms, inventions, recordings.
+    /// The game fetches those from the cdn host WITHOUT a login: it adds one for
+    /// the hosts of the name server's list except Images, CDN and Strings
+    /// (OFDONCPGFIP.FMKKFFNMJPO, used by PAPLNIPKAMG.HGLKFGNLFFF). Asking for it
+    /// there locks everybody out of every room; what keeps strangers away from
+    /// that host is the key in docs/deploy.md.</summary>
     private static bool IsOpen(string path, bool isImg)
     {
         var name = Path.GetFileName(path);
@@ -166,7 +174,7 @@ public class CdnController(
     }
 
     /// <summary>How long a file may be kept, and by whom: a cache in front of
-    /// the server must not hand out what needs a login.</summary>
+    /// the server must not hand out what players built.</summary>
     private static string CacheFor(string fileName, int seconds, bool isImg = false) =>
         $"{(IsOpen(fileName, isImg) ? "public" : "private")}, max-age={seconds}";
 
@@ -194,8 +202,11 @@ public class CdnController(
     /// 404.</para></summary>
     [Route("/unity_assets/{assetId}/{target:int}/{version:int}")]
     [AcceptVerbs("GET", "HEAD")]
+    [AllowAnonymous] // on the cdn host only, see NeedsLogin
     public async Task<IActionResult> ServeUnityAsset(string assetId, int target, int version)
     {
+        if (NeedsLogin()) return Unauthorized();
+
         assetId = (assetId ?? string.Empty).Trim();
         if (string.IsNullOrEmpty(assetId)) return NotFound();
 
