@@ -320,6 +320,8 @@ public class Mod : MelonMod
         {
             TryPatchByName("RRUI.PageWrapper", "Initialize", postfix: nameof(TitleLogo.TitleOpened_Postfix));
             TryPatchByName("LoadingScreen", "Awake", postfix: nameof(TitleLogo.LoadingScreenReady_Postfix));
+            TryPatchByName("RecRoom.Localization.RecNetLocalizationTableProcessor", "PostprocessTable", postfix: nameof(DorkNetName.TextsLoaded_Postfix));
+            TryPatchByName("BootSequence", "AFGIGHKJGAD", prefix: nameof(DorkNetName.StartFailed_Prefix));
             TryPatchByName("RRUI.StaggeredPrefabSpawner", "DKLAADGJPHF", postfix: nameof(TitleLogo.PartMade_Postfix));
             TryPatchByName("RecRoom.Platforms.VRDeviceManager", "Awake", postfix: nameof(SteamVrLoading.HeadsetsReady_Postfix));
             TryPatchByName("Valve.VR.SteamVR_Skybox", "SetOverride", prefix: nameof(SteamVrLoading.Backdrop_Prefix));
@@ -346,6 +348,34 @@ public class Mod : MelonMod
                 TryPatchByName("AGUI.StackedUI.RRUIRootScreen", "ShowScreenAndGoToBackpackOther", prefix: nameof(SplitTests.BackpackOther_Prefix));
             }
         }
+
+        TryPatchByName(CodeJourneys.Journey, CodeJourneys.Listen, prefix: nameof(CodeJourneys.CodeJourneyReady_Prefix));
+        TryPatchByName(RewardPicture.Tile, RewardPicture.Show, postfix: nameof(RewardPicture.RewardPicture_Postfix));
+        TryPatchByName(RoomBanImport.List, RoomBanImport.IsShown, postfix: nameof(RoomBanImport.RoomBanImport_Postfix));
+        TryPatchByName(BanScreenText.Manager, BanScreenText.Contact, postfix: nameof(BanScreenText.BanBoard_Postfix));
+        TryPatchByName(BanScreenText.Title, BanScreenText.Show, postfix: nameof(BanScreenText.BanScreen_Postfix));
+        TryPatchByName(DeviceMark.Holder, DeviceMark.Check, postfix: nameof(DeviceMark.DeviceMark_Postfix));
+        TryPatchByName(TourRooms.Holder, TourRooms.Count, prefix: nameof(TourRooms.TourRooms_Prefix));
+
+        // Usage tracking. Each part is on its own: one that is missing leaves
+        // the others off.
+        AnalyticsOff.Prepare();
+        var off = new List<string>();
+        if (AnalyticsOff.SwitchOff()) off.Add("usage statistics");
+        if (NoAnalytics(AnalyticsOff.Queue, AnalyticsOff.Save) & NoAnalytics(AnalyticsOff.Queue, AnalyticsOff.Load)) off.Add("their file");
+        if (NoAnalytics(AnalyticsOff.TestLog, AnalyticsOff.TestLogAdd)) off.Add("A/B test log");
+        if (NoAnalytics(AnalyticsOff.Report, AnalyticsOff.ReportSend, nameof(AnalyticsOff.AnalyticsReport_Prefix))) off.Add("data/event");
+        // The heartbeat needs the measurements, so they only go together with it.
+        if (NoAnalytics(AnalyticsOff.Heartbeat, AnalyticsOff.HeartbeatStart))
+        {
+            off.Add("data/heartbeat");
+            if (NoAnalytics(AnalyticsOff.Metrics, AnalyticsOff.MetricsStart)) off.Add("its measurements");
+        }
+        if (NoAnalytics(AnalyticsOff.Gamesight, AnalyticsOff.GamesightEvent) & NoAnalytics(AnalyticsOff.Gamesight, AnalyticsOff.GamesightPurchase)) off.Add("Gamesight");
+        Log.Msg($"[analytics] off: {(off.Count > 0 ? string.Join(", ", off) : "nothing")}");
+
+        bool NoAnalytics(string type, string method, string prefix = nameof(AnalyticsOff.AnalyticsOff_Prefix)) =>
+            TryPatchByName(type, method, prefix: prefix);
 
         // Rec Royale night mode: armed when enabled OR when a hotkey is set
         // (so it can be switched on in-game). Scene detection + mood apply
@@ -551,6 +581,8 @@ public class Mod : MelonMod
     }
     public override void OnUpdate()
     {
+        CodeJourneys.Tick();
+        AnalyticsOff.Tick();
         if (_darkModeArmed) DarkMode.Tick();
         if (_recRoyaleNightArmed) RecRoyaleNight.Tick();
         if (_plexArmed) Plex.Tick();
@@ -815,7 +847,7 @@ public class Mod : MelonMod
     // The core + feature patch holder classes. Patches are named only by their
     // method, so no two of these may have one of the same name.
     private static readonly Type[] PatchHolders =
-        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(TitleLogo), typeof(SteamVrLoading), typeof(SplitTests), typeof(AccessKey), typeof(SplitTestsPage) };
+        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(TitleLogo), typeof(DorkNetName), typeof(SteamVrLoading), typeof(SplitTests), typeof(AccessKey), typeof(SplitTestsPage), typeof(AnalyticsOff), typeof(CodeJourneys), typeof(RewardPicture), typeof(RoomBanImport), typeof(BanScreenText), typeof(DeviceMark), typeof(TourRooms) };
     private MethodInfo GetPatchMethod(string name)
     {
         var found = PatchHolders.Select(h => h.GetMethod(name, BindingFlags.Public | BindingFlags.Static)).OfType<MethodInfo>().ToList();

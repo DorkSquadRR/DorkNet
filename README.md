@@ -446,6 +446,26 @@ game and delete that file.
 Set `"SplitTests": false` in `dorknet-clientmod.json` to turn off both the
 server's values and the page. The Quest build doesn't have this yet.
 
+### Small repairs, and no usage tracking
+
+Always on in the PC mod:
+
+- **Nothing counts what you do.** The game's usage statistics, its record of
+  A/B tests, its reports to `data/event` and `data/heartbeat`, Gamesight and
+  Unity's statistics and crash reports are stopped where they start. No DorkNet
+  server reads them, and writing their queue to disk held the game still for up
+  to half a second.
+- Codes and links that take you somewhere, friend codes among them, also work
+  once the game is running.
+- The ban screen and the board in the dorm name the ban appeal button instead of
+  Rec Room's support site, and **Create Account** works again on a computer whose
+  ban is over.
+- **Import Room Bans** lists your other rooms, not only the one you are in.
+- A limited time event's reward shows a present instead of a white tile, and the
+  list of rooms at the end of the welcome tour loads completely.
+- The game's texts say DorkNet instead of RecNet, in every language
+  (`"DorkNetLogo": false` keeps RecNet).
+
 ### RRO quest team size (opt-in)
 
 RRO quests ship with a baked 4-player `GameConfigurationAsset` team cap.
