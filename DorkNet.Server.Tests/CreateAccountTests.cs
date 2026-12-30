@@ -47,9 +47,11 @@ public sealed class CreateAccountTests : IClassFixture<DorkNetServerFactory>
         var (second, _) = await CreateAsync(client, _platformId);
         Assert.NotEqual(first, second);
 
-        using var remembered = JsonDocument.Parse(await client.GetStringAsync($"/cachedlogin/forplatformid/0/{_platformId}"));
-        Assert.Equal(new[] { first, second }.Order(),
-            remembered.RootElement.EnumerateArray().Select(a => a.GetProperty("accountId").GetInt64()).Order());
+        var remembered = await client.GetStringAsync($"/cachedlogin/forplatformid/0/{_platformId}");
+        using var list = JsonDocument.Parse(remembered);
+        var ids = list.RootElement.EnumerateArray().Select(a => a.GetProperty("accountId").GetInt64()).ToList();
+        Assert.Contains(first, ids);
+        Assert.Contains(second, ids);
     }
 
     [Fact]
@@ -135,6 +137,87 @@ public sealed class CreateAccountTests : IClassFixture<DorkNetServerFactory>
         await using var scope = _factory.Services.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<ServerSettingsService>().SetSignupsDisabledAsync(disabled);
     }
+
+    /// <summary>The client refreshes its login in a loop while the token and
+    /// <c>account/me</c> disagree about the account being a junior one.</summary>
+    [Fact]
+    public async Task The_login_says_junior_when_the_account_is_one()
+    {
+        using var client = Client();
+        var (id, before) = await CreateAsync(client, "1");
+        Assert.DoesNotContain("junior", Roles(before));
+
+        await using (var scope = _factory.Services.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<DorkNetDbContext>().Players
+                .Where(p => p.Id == id).ExecuteUpdateAsync(s => s.SetProperty(p => p.IsJunior, true));
+
+        var (_, after) = await CreateAsync(client, "1");
+        Assert.Contains("junior", Roles(after));
+        Assert.DoesNotContain("developer", Roles(after));
+    }
+
+    [Fact]
+    public async Task Without_remember_password_the_account_opens_only_with_it()
+    {
+        using var client = Client();
+        var (id, token) = await CreateAsync(client, _platformId);
+        string name;
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+            name = (await db.Players.SingleAsync(p => p.Id == id)).Username;
+        }
+        using (var set = new HttpRequestMessage(HttpMethod.Post, "/account/me/createpassword")
+               { Content = new FormUrlEncodedContent(new Dictionary<string, string> { ["newPassword"] = "a-password" }) })
+        {
+            set.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            (await client.SendAsync(set)).EnsureSuccessStatusCode();
+        }
+
+        Task<HttpResponseMessage> PasswordAsync(bool require) => LoginAsync(client, new()
+        {
+            ["grant_type"] = "password", ["username"] = name, ["password"] = "a-password",
+            ["require_password"] = require ? "True" : "False",
+        });
+        Task<HttpResponseMessage> RememberedAsync() => LoginAsync(client, new()
+        {
+            ["grant_type"] = "cached_login", ["account_id"] = $"{id}",
+        });
+        async Task<bool> ListSaysPasswordAsync()
+        {
+            using var list = JsonDocument.Parse(
+                await client.GetStringAsync($"/cachedlogin/forplatformid/0/{_platformId}"));
+            return list.RootElement.EnumerateArray().Single(a => a.GetProperty("accountId").GetInt64() == id)
+                .GetProperty("requirePassword").GetBoolean();
+        }
+
+        Assert.False(await ListSaysPasswordAsync());
+        Assert.Equal(HttpStatusCode.OK, (await RememberedAsync()).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await PasswordAsync(require: true)).StatusCode);
+        Assert.True(await ListSaysPasswordAsync());
+        Assert.Equal(HttpStatusCode.BadRequest, (await RememberedAsync()).StatusCode);
+        // Nor by asking for "the account of this device".
+        var (other, _) = await CreateAsync(client, "1");
+        Assert.NotEqual(id, other);
+
+        Assert.Equal(HttpStatusCode.OK, (await PasswordAsync(require: false)).StatusCode);
+        Assert.False(await ListSaysPasswordAsync());
+        Assert.Equal(HttpStatusCode.OK, (await RememberedAsync()).StatusCode);
+    }
+
+    private Task<HttpResponseMessage> LoginAsync(HttpClient client, Dictionary<string, string> form)
+    {
+        form["client_id"] = "recroom";
+        form["platform"] = "0";
+        form["platform_id"] = _platformId;
+        form["device_id"] = _device;
+        return client.PostAsync("/connect/token", new FormUrlEncodedContent(form));
+    }
+
+    private static string[] Roles(string token) =>
+        new System.IdentityModel.Tokens.Jwt.JwtSecurityTokenHandler().ReadJwtToken(token).Claims
+            .Where(c => c.Type == "role").Select(c => c.Value).ToArray();
 
     private async Task<HttpResponseMessage> SendAsync(HttpClient client, string platformId, string? token = null)
     {

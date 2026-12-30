@@ -25,6 +25,12 @@ public class Reputation
     [JsonPropertyName("Noteriety")]
     public float Notoriety { get; set; } = 0f;
 
+    /// <summary>False keeps the 2023 client from making clubs ("too many
+    /// moderation incidents") and from room comments ("You've been reported
+    /// too many times").</summary>
+    [JsonPropertyName("IsCheerful")]
+    public bool IsCheerful { get; set; } = true;
+
     [JsonPropertyName("CheerGeneral")]
     public int CheerGeneral { get; set; }
 

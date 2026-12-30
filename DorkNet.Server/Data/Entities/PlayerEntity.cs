@@ -66,11 +66,20 @@ public class PlayerEntity
     [MaxLength(256)]
     public string? Email { get; set; }
 
-    // When non-null AND `> DateTime.UtcNow`, BanCheckMiddleware short-circuits
-    // every authenticated request from this account with 401. Setting to a
+    // When non-null AND `> DateTime.UtcNow`, BanCheckMiddleware only lets this
+    // account sit in its own dorm, where the game shows the ban. Setting to a
     // past timestamp acts as a "previously banned" audit marker without
     // blocking access.
     public DateTime? BannedUntil { get; set; }
+
+    public DateTime? BannedAt { get; set; }
+
+    /// <summary>What the banned player reads on the game's ban screen.</summary>
+    [MaxLength(1000)]
+    public string? BanReason { get; set; }
+
+    /// <summary>The game's report category of the ban (0 = not given).</summary>
+    public int BanCategory { get; set; }
 
     // Privilege flag for `[AdminOnly]` endpoints (Phase 5). Defaults false;
     // PlayerService bumps this to true when the very first account on a
@@ -80,6 +89,16 @@ public class PlayerEntity
     /// <summary>May browse the Plex library in the watch, and pick what
     /// plays in rooms of their own. Admins always may. Watching needs no permission.</summary>
     public bool CanUsePlex { get; set; } = false;
+
+    /// <summary>The player logged in with "Remember password" off: the account
+    /// stays on the title screen, but opens only with its password.</summary>
+    public bool RequirePassword { get; set; } = false;
+
+    /// <summary>When the player asked for their account to be deleted. It
+    /// goes for good <see cref="Services.AccountDeletionService.Grace"/>
+    /// later; signing in again before that keeps it (what the game
+    /// promises in its "Delete account" window).</summary>
+    public DateTime? DeletionRequestedAt { get; set; }
 
     // Last IP that authenticated against this account. Updated by the
     // request-tracing pipeline so we don't write IPs from anonymous paths.

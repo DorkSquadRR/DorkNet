@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -31,6 +32,13 @@ public static class DeviceAuthorizations
     public const string KeyPrefix = "deviceauthorization:";
     public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
 
+    /// <summary>The client's "Authorize" button stays off for any other length
+    /// (PasswordlessLoginModel.get_AuthorizeAnotherDeviceButtonEnabled).</summary>
+    public const int CodeLength = 6;
+
+    // Without the ones that are easy to mix up: 0 and O, 1, I and L.
+    private const string CodeCharacters = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
     public enum RedeemStatus { Invalid, Expired, Pending, Approved }
 
     public sealed record Created(string DeviceCode, string UserCode, int ExpiresInSeconds);
@@ -38,7 +46,13 @@ public static class DeviceAuthorizations
     public static async Task<Created> CreateAsync(DorkNetDbContext db, DateTime nowUtc)
     {
         var deviceCode = Guid.NewGuid().ToString("N");
-        var userCode = deviceCode[..8].ToUpperInvariant();
+        string userCode, taken;
+        do
+        {
+            userCode = RandomNumberGenerator.GetString(CodeCharacters, CodeLength);
+            taken = userCode + "|";
+        }
+        while (await db.PlayerSettings.AnyAsync(s => s.Key.StartsWith(KeyPrefix) && s.Value.StartsWith(taken)));
         db.PlayerSettings.Add(new PlayerSettingEntity
         {
             PlayerId = RelationshipQueries.SystemAccountId,

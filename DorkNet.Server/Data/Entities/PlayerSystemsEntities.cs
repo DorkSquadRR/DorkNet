@@ -19,6 +19,12 @@ public class PlayerDeviceEntity
     [MaxLength(32)]
     public string Platform { get; set; } = string.Empty;
 
+    /// <summary>The platform account (Steam, Oculus …) this device was last
+    /// used with; empty when it has none. The device lists its remembered
+    /// accounts by it.</summary>
+    [MaxLength(128)]
+    public string PlatformId { get; set; } = string.Empty;
+
     public DateTime FirstSeen { get; set; } = DateTime.UtcNow;
     public DateTime LastSeen { get; set; } = DateTime.UtcNow;
 

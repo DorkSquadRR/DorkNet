@@ -294,6 +294,9 @@ verified against the binary before the change, and the full test suite passes.
 | `api/externalfriendinvite/v1/get*referrers` | objects where the client reads a bare id array | bare Int32 array |
 | `GET account/search` | bound `query`; client sends `name` — always empty | accepts both |
 | `PUT account/me/birthday` | POST-only (405) | PUT added |
+| `DELETE account/me` | erased the account at once, although the game's window promises "unless you log back in to this account within 30 days" | sets `Players.DeletionRequestedAt` and signs the player out; any sign-in (game, website) clears it; the hourly clean-up erases accounts 30 days later (`AccountDeletionService`). The clean-up also removes wishlists, keepsakes, external sign-ins, room currency and consumable balances, hides the dorm, and takes `IsAGRoom` off copies of built-in rooms |
+| `PUT account/me/username` | a taken name silently became `Name_1`, and the display name was overwritten | refused with a sentence in `Error` (the game shows it as a toast): taken (ignoring upper/lower case), 2–50 characters, only letters, numbers, `_ - .`; the display name follows only while it equals the old name |
+| `POST account/me/changepassword` | codes such as `old_password_mismatch` on the player's screen | sentences |
 | `DELETE cachedlogin/current` | GET-only (405); later an object, and nothing was forgotten | forgets every device of the account and answers a bare `true`; `false` for an account without a password, which could never be opened again |
 | `connect/token` `cached_login` grant, `POST api/platformlogin/cached/{id}` | opened any account by its number | only from a device the account was used on (`DeviceId` or `PlayerDevices`); the platform id counts only for an account with no password that is not admin or developer. Refusal: `connect/token` 400 `invalid_grant` + `account creation blocked: ` + the text to show; the older route a bare 401 |
 | `GET platformid/{id}` | the platform id of anyone | empty for somebody else's account that its platform id alone would open |
@@ -322,6 +325,30 @@ verified against the binary before the change, and the full test suite passes.
 | `POST account/me/createlogintoken` | object where the client reads a bare string | bare JSON string |
 | `POST account/me/remoteauth` | matched codes against createlogintoken tokens — always 401 — and answered a token pair | approves a device-authorization `user_code` for the caller; RecNetResult |
 | `connect/token` `device_code` / `login_token` grants | both fell into the device-id fallback (approval bypassed / wrong account) | real grants: `authorization_pending` until approved; login token redeemed once for its own account |
+| `connect/token` `create_account` grant | fell into the device-id fallback: "Create Account" on the title screen logged the player back into the account they had, also with sign-ups disabled | another account when the request carries a valid login or accounts are remembered for its `platform_id`; without either (a first start) the device's own account. With sign-ups disabled: 400 `invalid_grant` + `account creation blocked: <text>`; the client shows the text after that prefix (LBNJFPOLCDL.OOMKEBAJBGC) |
+| `connect/token` wrong name or password | 401, whose body the client does not read (LoginHelper b__63_5 stops above 400), so it showed a general error | every refusal is 400; here `invalid_grant` + `invalid_username_or_password` |
+| `connect/token` roles in the token | no `junior` role, so for a junior account the client saw token and `account/me` disagree and refreshed its login about six times a second | `role` has `junior` for junior accounts, next to `developer` |
+| `connect/token` `password` grant, `require_password` | ignored: with "Remember password" off the account still opened without one | kept per account; `cachedlogin` answers `requirePassword`, the client then asks for the password, and `cached_login` is refused |
+| `connect/token` `cached_login` grant, `POST api/platformlogin/cached/{id}` | opened any account by its number | only from a device the account was used on (`DeviceId` or `PlayerDevices`); the platform id counts only for an account with no password that is not admin or developer. Refusal: `connect/token` 400 `invalid_grant` + `account creation blocked: ` + the text to show; the older route a bare 401 |
+| `api/playerReputation/v2/bulk` | `CheerCredit` was a count that is always 0, so nobody could cheer; four of the five cheer counts looked for the wrong category numbers; every id came back twice; `IsCheerful` was missing, which the client reads as false: nobody could make a club in the new menus ("too many moderation incidents") or use room comments ("You've been reported too many times") | `CheerCredit` is what is left of 20 cheers a day; categories are 0 General, 10 Helpful, 20 Sportsmanship, 30 Great Host, 40 Creative; `IsCheerful` is true unless an admin's ban runs or ended less than 30 days ago |
+| `POST api/PlayerCheer/v1/SetSelectedCheer` without a category | set the General badge | takes the badge off |
+| `GET platformid/{id}` | the platform id of anyone | empty for somebody else's account that its platform id alone would open |
+| `DELETE api/platformlogin/cached` | cleared any account, without a login | one's own only |
+| `connect/deviceauthorization` `user_code` | 8 characters; the client's "Authorize" button only works with 6 (`get_AuthorizeAnotherDeviceButtonEnabled`) | 6 letters and digits, none that are easy to mix up |
+| `api/CampusCard/v1/UpdateAndGetSubscription` | no `Level` or `ExpirationDate`, so Rec Room Plus always read as expired | full IENPGNCIHOK; everyone is a Gold member (`Level` 0, the only level the new menus accept) for 10 years |
+| Member discount | none | `SubscriberDiscountPercent` 10 on every storefront; `buyItem`, `buyTier`, `buyElite` and `buyProgressionEventXpBoost` charge `price * 90 / 100` tokens, fraction dropped, as the client shows it (NPFGGHOCCNN.MADEJPKCLBE) |
+| `gifts/consume`, `gameRewards` with a skin, food or hair dye | written into the clothes list, which lost the player's clothes | `StoreService.GiveAsync`: clothes to the wardrobe, the rest to PlayerInventory |
+| `buyItem`, `buyPurchaseReminder` | the item was handed out while paying and the gift box was for show; opening it added a level, and an owned item could be paid for again | the item is in the box and handed out once, by `gifts/consume`; `buyItem` answers 3 for an item that is owned or in an unopened box ([details](recroom-2023-room-consumables.md#purchases-come-in-a-gift-box)) |
+| `gifts/consume` for a reward with food in it | the food was not handed out | handed out |
+| `rooms/search`, `rooms/search_roomsandplaylists`, `rooms/hot` with a tag | on Postgres only the exact upper and lower case was found; `#quest` was searched with its `#` and found nothing; `rooms/hot?tag=rro` (the Rec Room Originals list, `RRUI.Data.RoomListModel`) was empty | case is ignored; `#` searches the tags only; `rro` means `recroomoriginal` (`RoomService.TagName`) |
+| `rooms/hot` with a tag | a tag was also found inside other words (`art` in `party`); `new`, the New row and tab of the Play page, was looked for as a tag | whole tags only; `new` is the newest public rooms that players made |
+| `rooms/ownedby/{id}`, `rooms/createdby/{id}` | listed private rooms and dorms to everybody | public rooms only, except for the player's own list |
+| room names (new room, `clone`, rename) | a taken name silently got a number; `Name` and `name` counted as different; a deleted room kept its name | refused with "There's already a room called …"; case is ignored; a deleted room gives its name up |
+| favourites of rooms | the number on the room never changed | counted; numbers that are too low are put right when the server starts (`RoomService`) |
+| `DELETE comments/{room}/{comment}` | an empty 200, read as "Failed to delete comment"; the comment stayed on everybody else's screen | the envelope with the comment in it; `RoomCommentDeleted` goes to the players in the room |
+| room comments | field names the client's reader (`MEEAEDNAPGI`) doesn't know | `CommentId`, `RoomId`, `SubRoomId`, `AccountId`, `CreatedAt`, `Message`, `Style` (0 feedback, 1 idea, 2 bug), `PositionX/Y/Z`, `Unread` |
+| `api/progressionEvents/event/{id}` `UsesBoost` | true, so the page promised a "BONUS TASK" for the "first 0 minutes" | false: it stands for more XP in the first minutes of a day, not for the boosts that are for sale |
+| `api/announcement/v1/get` | id always 1, so changed news never counted as unread; no picture | id = the second it last changed; `ImageName` from the admin page |
 | `PUT api/playerevents/v2/{id}/multiinstance` | broadcast-permission fields are boxed enums (sent as NAMES), parsed as ints → always 0 | names (None/RoomOwners/All) and numbers accepted |
 | `connect/token` `create_account` grant | fell into the device-id fallback: "Create Account" on the title screen logged the player back into the account they had, also with sign-ups disabled | another account when the request carries a valid login or accounts are remembered for its `platform_id`; without either (a first start) the device's own account. With sign-ups disabled: 400 `invalid_grant` + `account creation blocked: <text>`; the client shows the text after that prefix (LBNJFPOLCDL.OOMKEBAJBGC) |
 | `connect/token` wrong name or password | 401, whose body the client does not read (LoginHelper b__63_5 stops above 400), so it showed a general error | every refusal is 400; here `invalid_grant` + `invalid_username_or_password` |
@@ -361,7 +388,8 @@ The contract test above found these. All are fixed.
 | `api/freegifts`, `api/incentivizedreferrals` | rewards not tracked | one gift a day; a referral reward is claimed once, when earned |
 | `POST api/images/v1/cheer` | could not be undone | the client's un-cheer works |
 | `device`, `badge`, `preferences` | partly unread | registration, badge count and preferences stored |
-| `POST cachedlogin/migrate` | read the wrong field names | reads `legacyPlatformId` and `newPlatformId`, and only moves the caller's own login |
+| `GET cachedlogin/forplatformid/{0}/{1}`, `POST cachedlogin/forplatformids` | an account was listed only for the platform id it was used with last: played on a second PC, it was gone from the first | every remembered device keeps its own platform id, so the account stays listed on each until "Unlink" |
+| `POST cachedlogin/migrate` | read the wrong field names | reads `legacyPlatformId` and `newPlatformId`, and only moves the caller's own login, on every device that knew the old id |
 | `GET rooms/visitedby/*` | ignored `skip` and `take` | paged |
 
 ### Answers with a value inside a result
@@ -403,7 +431,6 @@ overrides), and the `context` of the role checks.
 
 Known limits:
 
-- Presence `deviceClass` is always 0.
 - `gifts/generate` ignores `AlternateGiftContext`; `gifts/consume` ignores
   `UnlockedLevel`. Coupons are not supported.
 - `api/storefronts` objectives accept any objective type.
@@ -527,7 +554,7 @@ FLAGGED NON-ROUTE / PREFIX LITERALS
 | POST (2) | `account/me/createlogintoken` | none (no fields on either call site) | bare JSON string (the login token) — FGLDKEJLAKB<System.String> |
 | GET (0) | `account/me/haspassword` | none | bare JSON boolean (true/false) — Task<Boolean> |
 | POST (2) | `account/me/remoteauth` | form field "code" (String); request timeout overridden via BNDIAONDFFF.EHPIOGADENJ | body ignored (LDGADANDBIO); failure string "Failed to authorize login" |
-| POST (2) | `account/recoverpassword` | form field "email" (String) | body ignored (LDGADANDBIO); failure string "ResetPassword failed" |
+| POST (2) | `account/recoverpassword` | form field "email" (String) | body ignored (LDGADANDBIO); failure string "ResetPassword failed". The server sends no e-mail and can't tell who is asking, so it always answers a refusal, the same for every name. An admin sets a new password |
 | GET (0) | `account/search` | query "name" (String) | JSON array of MIMFEOHELNC: [{AccountId(Int32), UserName(String), DisplayName(String), DisplayEmoji(String), ProfileImage(String), BannerImage(String), TreatAsJunior(Boolean), HasBirthday(Boolean), PersonalPronouns(Int32  |
 | GET (0) | `account/{0}/bio` | {0} = accountId (Int32) | CCNKBIGMLGP object: {"AccountId": Int32, "Bio": String} (also accepted: accountId/accountid, bio) |
 | GET (0) | `account/{0}/clubs` | {0} = accountId (Int32) | JSON array of FOIJDINBPFG: ClubId(Int64), Name(String), Description(String), MainImageName(String), State(enum IACDINKNHKB as Int32), CreatorAccountId(Int32), Category(String), Visibility(enum GJLKOMJKCFL as Int32), Join |
@@ -568,6 +595,8 @@ Client's in-game account-deletion action sends DELETE /account/me (OPMAPIOEIFG.t
 Handler: `DorkNet.Server\Controllers\Accounts\AccountsController.cs:54`
 
 **Fix.** Add a [HttpDelete("/account/me")] action in AccountsController that (soft-)deletes/anonymizes the caller's PlayerEntity and returns 200; body is ignored by the client.
+
+**Status: FIXED.** See `AccountDeletionService`: 30 days to change your mind, then the account is erased.
 
 ##### `PUT account/me/birthday` — VERB_MISMATCH (degraded)
 
@@ -721,6 +750,8 @@ Handler: `DorkNet.Server/Controllers/Match/MatchPlayerController.cs:168`
 **Status: FIXED.** Persisted as PlayerSettings `pref:statusVisibility` and echoed on heartbeat (earlier change). The enum is Public=0 / FriendsOnly=1 / FavoriteFriendsOnly=2 / Offline=3 (dump.cs IPLLHDINPBL), set from the profile's "Set Online Status Visibility" dialog. `GET player?{ids}` (PlayerPresenceController) now reports the stored value — to self as well, which the dialog's current selection depends on — and reports a hidden player exactly like an offline one (isOnline=false, roomInstance=null): Offline to everyone but self, FriendsOnly to non-friends (global-friends toggle honored), FavoriteFriendsOnly to callers the player has not favorited. Still open: the SignalR `PresenceUpdate` push (NotificationService.PlayerPresenceChanged) hard-codes statusVisibility 0 and does not filter recipients, so an appear-offline player's room changes still reach friends live.
 
 ##### `PUT player/vrmovementmode` — STUB (degraded)
+
+**Status: FIXED.** Kept per player, shown in the presence and followed when joining a room.
 
 Same pattern as statusvisibility: correct verb and camelCase form key 'vrMovementMode', client ignores the body, but the value is echoed and dropped — Heartbeat always reports vrMovementMode: 0 (line 163). If any server-side matchmaking logic is ever meant to gate on movement mode (the client sends BypassMovementModeRestriction on every matchmake/* call, implying the retail server matched comfort modes), it has no data to work from.
 
@@ -3665,12 +3696,12 @@ Handler: `DorkNet.Server/Controllers/API/Rooms/V2/RoomsController.cs:2307 (GET o
 | POST | `api/PlayerReporting/v1/deviceId` | form fields: oldDeviceId=String, newDeviceId=String (current device id from static getter), platform=Int32 (HHJIBNMLOAC enum). Note lowercase keys. | Body ignored — client uses BNDIAONDFFF.KDOPJCNKOOK (non-generic Task); any 2xx suffices. |
 | POST | `api/PlayerReporting/v1/hile` | form fields: Message=String, Type=Int32 (HHKINDNBLEE cheat-type enum), ReportedPlayer=boxed Nullable<Int32> (omitted/empty when null) | Bare JSON boolean (true/false) — parsed via BNDIAONDFFF.FDKKOPAPDGF<Boolean>, then Action<Boolean> continuation. |
 | POST | `api/PlayerReporting/v1/instantKick` | RAW JSON body (NOT form): UnityEngine.JsonUtility.ToJson of RecNet.KickPlayerDTO with field at offset16=Int64 game session id (same Matchmaking+16 field posted as GameSessionId els | PHMHCPEMABG { Boolean, String }. Failure toast: "Failed instant kick". |
-| GET | `api/PlayerReporting/v1/moderationBlockDetails` | none | Single JSON object (NOT an array) deserialized into PIBLFGPOCIB. 2023 DTO has 12 properties (getters in PIBLFGPOCIB.txt): report-category enum (FPIBGPIAOBI/BDOGOIGCKMK), Int32, Int64, Boolean, String, Nullable<Int32>, 3x |
+| GET | `api/PlayerReporting/v1/moderationBlockDetails` | none | Single JSON object (NOT an array), the flat block `{ReportCategory, Duration, GameSessionId, IsHostKick, Message, PlayerIdReporter, IsBan, IsVoiceModAutoban, IsWarning, VoteKickReason, TimeoutStartedAt}` (PIBLFGPOCIB). See [Bans and warnings](#bans-and-warnings) |
 | GET | `api/PlayerReporting/v1/voteToKickReasons` | none | JSON array List<FINKMCHCBMP>; FINKMCHCBMP (nested in FPIBGPIAOBI) = { BDOGOIGCKMK category enum (getter CEECFKOHHHC), String reason text (getter MKDJAFJMMOL) }. Exact keys not in ISIL; server serves [{ReportCategory:int, |
 | POST | `api/PlayerReporting/v3/create` | form fields (BNDIAONDFFF.AFGEDDANEKP): PlayerIdReported=Int32, ReportCategory=Int32 (BDOGOIGCKMK enum), Details=String, HeightReporter=String (float ToString "F2" InvariantCulture) | PHMHCPEMABG { Boolean success-flag (getter GJLFIFEJDEH), String message (getter ABGLLJPIMIO) }. Exact JSON keys not in ISIL (attribute metadata); Newtonsoft matches case-insensitively — DorkNet convention is dual-cased S |
 | POST | `api/PlayerReporting/v3/voteToKick` | form fields: PlayerId=Int64, Response=Boolean, Reason=String, GameSessionId=Int64 (Matchmaking current session, offset +16) | PHMHCPEMABG { Boolean, String } as above. Failure toast: "Failed vote to kick". |
 | POST | `api/ageverification/generateCode` | none | Bare JSON string (the code), e.g. "123456" — TResponse is String inside the IPCJLCNIBEG envelope (same parse family as hile's bare Boolean). Failure toast: "Failed to generate action code". |
-| GET | `api/banappeal/generateCode` | none (gated on a logged-in check before issuing) | Bare JSON string (the appeal code) — continuation is Func<IPCJLCNIBEG<String>, FGLDKEJLAKB<String>>. Failure toast: "Failed to generate action code". |
+| GET | `api/banappeal/generateCode` | none (gated on a logged-in check before issuing) | `{Success, Error, Value}`; `Value` is a web address with exactly one query parameter, `https://<site>/ban-appeal?code=…`. Failure toast: "Failed to generate action code". See [Bans and warnings](#bans-and-warnings) |
 | POST | `api/clubreporting/v1/report` | form fields (note camelCase, unlike PlayerReporting): clubId=Int64, reportCategory=Int32, details=String | PHMHCPEMABG { Boolean, String } (continuation Func<PHMHCPEMABG, LDGADANDBIO>). |
 | POST | `api/playerwarnings` | form fields: WarnedPlayerId=Int32, ReportCategory=Int32, DisplayReason=String, ModeratorNote=String. Gated client-side behind an ObscuredBool (moderator capability flag); non-moder | DJMHAFPGLLN { Boolean (getter GJLFIFEJDEH), String (getter BGKMGILIJCM) }. Exact keys UNKNOWN (attribute metadata); plausibly Success + WarningId given the server's acknowledge response shape. |
 | POST | `api/playerwarnings/acknowledge` | none — no form fields, no query. The client acknowledges its pending warning implicitly. | DJMHAFPGLLN { Boolean, String }. Failure toast: "Failed to acknowledge warning". |
@@ -3699,6 +3730,17 @@ Handler exists, accepts POST, binds PlayerId/Response/GameSessionId, and returns
 Handler: `DorkNet.Server/Controllers/API/Moderation/InGameModerationController.cs:88-104`
 
 **Fix.** In InGameModerationController.VoteToKick, tally yes-votes per (gameSessionId, playerId) (in-memory or DB), and once a majority/threshold of the room instance's players vote yes, invoke notifications.KickPlayerAsync(target, reason) like InstantKick does (:141). Also bind [FromForm(Name="Reason")] and pass it into the kick message.
+
+#### Bans and warnings
+
+The game asks for `moderationBlockDetails` once, right after signing in (`TitleScreenFlowModel.EGAHBFINDCF`), and keeps the answer.
+
+- `Duration` (seconds) above 0 means "blocked": the game only starts in the dorm (`BootSequence.OMFAJELDPMI`), refuses to join anything else, locks the watch and shows its ban screen, or its warning screen when `IsWarning` is set (`DormroomSceneManager.JDFOLAGHMCE`). `2147483647` is written as "This ban is permanent."
+- The ban text is `Message` (or the name of `ReportCategory`, or "Misc"), the time left, the username and `TimeoutStartedAt` (`ModerationManager.GetBannedText`). The warning screen shows `Message`.
+- The dorm looks at the duration again every moment. A `ModerationUnkick` push carrying the same object with `Duration` 0 lets the player out right away. Confirming a warning (`playerwarnings/acknowledge`) only closes the screen, so the server sends that push; it also does when an admin lifts a ban.
+- "Ban Appeal" takes the `Value` of `banappeal/generateCode` for a URI, shows "Visit {address}", "Use code: {the one parameter}" and opens it (`BanDetailsBulletinBoardUI.ICFPMBLJMNE`). The website page hands the text in as a player report that starts with `[ban appeal]`; one open appeal per player.
+
+A banned player can therefore sign in, read, stay connected and enter their own dorm; every other write and every way into another room is answered with 403 `{"Error":"banned","Until":…}` (`BanCheckMiddleware`). Warnings sit in `PlayerWarnings`; the moderator's note is never sent to the player. A new warning shows at the player's next start.
 
 ##### `POST api/playerwarnings` — VERB_MISMATCH (degraded)
 

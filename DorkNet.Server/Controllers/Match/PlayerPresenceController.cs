@@ -105,6 +105,7 @@ public class PlayerPresenceController(
         var callerId = this.CurrentPlayerId();
         var callerRoom = callerId is long cid ? SelfRoom(cid) : null;
         var visibility = await LoadVisibilityAsync(ids);
+        var devices = await PlayerDevice.GetManyAsync(db, ids);
         var hiddenFromCaller = await ResolveHiddenAsync(callerId, ids, visibility);
         var result = ids.Select(id =>
         {
@@ -136,8 +137,8 @@ public class PlayerPresenceController(
                 // hard-coded 0 here snapped it back to Public after every
                 // presence refresh.
                 StatusVisibility = visibility.GetValueOrDefault(id, PresenceVisibility.Public),
-                DeviceClass      = 0,           // Desktop / unknown — not VR
-                VrMovementMode   = 0,
+                DeviceClass      = devices.GetValueOrDefault(id).DeviceClass,
+                VrMovementMode   = devices.GetValueOrDefault(id).VrMovementMode,
                 // Full instance details are safe, and necessary, when the
                 // queried player is already co-present with the caller.
                 // PUN asks /player?{remotePlayerId} after a Photon actor

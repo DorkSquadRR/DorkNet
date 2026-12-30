@@ -375,6 +375,16 @@ public class PublicSiteController(
         }).ToList());
     }
 
+    public sealed record BanAppealRequest(string? Code, string? Message);
+
+    /// <summary>POST /api/site/v1/ban-appeal — a banned player's text, with
+    /// the code the game gave them.</summary>
+    [HttpPost("ban-appeal")]
+    public async Task<IActionResult> BanAppeal([FromBody] BanAppealRequest body) =>
+        await BanAppeals.SendAsync(db, body.Code, body.Message) is string error
+            ? BadRequest(new { ok = false, error })
+            : Ok(new { ok = true });
+
     public sealed record JoinRedeemRequest(string? Code, string? Username, string? Password);
 
     /// <summary>POST /api/site/v1/join/redeem — redeem a signup code,

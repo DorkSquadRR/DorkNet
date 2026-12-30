@@ -27,7 +27,7 @@ public class AccountsController(
     DorkNetDbContext db,
     NotificationService notifications,
     ServerSettingsService settings,
-    PlayerPresenceService presence,
+    AccountDeletionService deletion,
     ILogger<AccountsController> logger) : ControllerBase
 {
     [HttpGet("/account/v1/savedlogins")]
@@ -44,7 +44,7 @@ public class AccountsController(
             PlatformId = platformId ?? string.Empty,
             AccountId = (int)p.Id,
             LastLoginTime = p.LastSeenAt,
-            RequirePassword = false,
+            RequirePassword = PlayerService.NeedsPassword(p),
         }).ToList());
     }
 
@@ -78,11 +78,8 @@ public class AccountsController(
     /// path (the previous state) produced a 405 and the in-game
     /// "delete my account" button silently failed.
     ///
-    /// Erasure runs through the same <see cref="PlayerAccountPurge"/>
-    /// cascade the admin SPA uses, inside one transaction: personal rows
-    /// are deleted, authored durable content is reassigned to the system
-    /// account, then the Players row goes and the live session is kicked
-    /// so the bearer token stops being useful immediately.
+    /// Nothing is erased yet: the window the player confirms in promises 30
+    /// days to change their mind (<see cref="AccountDeletionService"/>).
     /// </summary>
     [HttpDelete("/account/me")]
     [HttpDelete("/account/v1/me")]
@@ -119,44 +116,7 @@ public class AccountsController(
             });
         }
 
-        var playerId = player.Id;
-        var username = player.Username;
-
-        // Authored content is reassigned rather than destroyed. Preference
-        // order: the system account (id 1), else the lowest-id surviving
-        // account, else 0 (single-account server — nothing left to own it).
-        var systemPlayerId = await db.Players.AnyAsync(p => p.Id == 1)
-            ? 1L
-            : await db.Players.Where(p => p.Id != playerId)
-                .OrderBy(p => p.Id)
-                .Select(p => p.Id)
-                .FirstOrDefaultAsync();
-
-        // GetCurrentPlayerAsync goes through PlayerService.GetByIdAsync,
-        // which Include()s the Avatar and leaves it tracked on this same
-        // scoped DbContext. PurgeAsync deletes that avatar row with
-        // ExecuteDelete, so leaving it tracked would make the Players.Remove
-        // cascade emit a second DELETE for an already-gone row and throw
-        // DbUpdateConcurrencyException. Drop the graph, then re-read the
-        // Players row on its own.
-        db.ChangeTracker.Clear();
-        var row = await db.Players.FirstOrDefaultAsync(p => p.Id == playerId);
-        if (row is null) return Ok(new RecNetResult { Success = true, Error = string.Empty });
-
-        await using (var tx = await db.Database.BeginTransactionAsync())
-        {
-            var summary = await PlayerAccountPurge.PurgeAsync(db, playerId, systemPlayerId);
-            db.Players.Remove(row);
-            await db.SaveChangesAsync();
-            await tx.CommitAsync();
-            logger.LogInformation(
-                "[accounts] DELETE account/me — removed {Id} ({Username}); {Summary}",
-                playerId, username, summary);
-        }
-
-        await notifications.LogoutAsync(playerId, NotificationService.LogoutReason.ForciblyLoggedOut);
-        presence.Clear(playerId);
-
+        await deletion.RequestAsync(player);
         return Ok(new RecNetResult { Success = true, Error = string.Empty });
     }
 
@@ -476,7 +436,7 @@ public class AccountsController(
     public async Task<IActionResult> SetBirthday([FromForm(Name = "birthday")] string? birthday)
     {
         if (string.IsNullOrWhiteSpace(birthday) ||
-            !DateTime.TryParse(birthday, out var bday))
+            !DateTime.TryParse(birthday, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var bday))
             return Ok(new RecNetResult { Success = false, Error = "invalid_date" });
 
         var player = await GetCurrentPlayerAsync();
@@ -597,11 +557,12 @@ public class AccountsController(
     public async Task<IActionResult> ChangeUsername([FromForm(Name = "username")] string? username)
     {
         if (string.IsNullOrWhiteSpace(username))
-            return Ok(new { success = false, error = "Username required" });
+            return RecNetResults.Fail("Enter an @name first.");
 
         var player = await GetCurrentPlayerAsync();
         if (player is null) return Unauthorized();
-        await playerService.UpdateUsernameAsync(player.Id, username.Trim());
+        if (await playerService.UpdateUsernameAsync(player.Id, username) is { } refusal)
+            return RecNetResults.Fail(refusal);
         var updated = await playerService.GetByIdAsync(player.Id);
         if (updated is not null) await notifications.AccountChanged(updated);
         return Ok(new
@@ -872,39 +833,17 @@ public class AccountsController(
 
         return await DeviceAuthorizations.ApproveAsync(db, code, approver.Id, DateTime.UtcNow)
             ? RecNetResults.Ok()
-            : RecNetResults.Fail("invalid_or_expired_code");
+            : RecNetResults.Fail("This code is wrong or has expired.");
     }
 
+    /// <summary>"Forgot password". Nothing here can prove who is asking: the
+    /// server sends no e-mail. An admin can set a new password, so say that,
+    /// and the same for every name so nobody can try out which accounts
+    /// exist.</summary>
     [HttpPost("/account/recoverpassword")]
     [HttpGet("/account/recoverpassword")]
-    [Consumes("application/x-www-form-urlencoded", "multipart/form-data", "application/json")]
-    public async Task<IActionResult> RecoverPassword(
-        [FromForm] string? username,
-        [FromForm] string? email)
-    {
-        var nameOrEmail = username
-                          ?? email
-                          ?? Request.Query["username"].FirstOrDefault()
-                          ?? Request.Query["email"].FirstOrDefault();
-        if (string.IsNullOrWhiteSpace(nameOrEmail))
-            return Ok(new RecNetResult { Success = false, Error = "missing_account" });
-
-        var needle = nameOrEmail.Trim().ToLowerInvariant();
-        var player = await db.Players
-            .FirstOrDefaultAsync(p => p.Username.ToLower() == needle
-                                      || (p.Email != null && p.Email.ToLower() == needle));
-        if (player is null)
-            return Ok(new RecNetResult { Success = false, Error = "unknown_account" });
-
-        var code = Random.Shared.Next(100000, 999999).ToString();
-        var expiresAt = DateTime.UtcNow.AddMinutes(30);
-        await SetPlayerSettingAsync(player.Id, "password_recovery_code", $"{code}|{expiresAt:O}");
-        return Ok(new
-        {
-            Success = true,
-            Error = string.Empty,
-        });
-    }
+    public IActionResult RecoverPassword() =>
+        RecNetResults.Fail("Passwords can't be reset from here. Ask the people who run this server for a new one.");
 
     /// <summary>GET /account/{id}/bio — public bio lookup. Watch URL
     /// from <c>Cpp2IL_ISIL/.../RecNet/Accounts.txt</c> line 5686:

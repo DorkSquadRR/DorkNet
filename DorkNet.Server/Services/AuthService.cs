@@ -55,10 +55,14 @@ public class AuthService(IConfiguration config, DorkNetDbContext db)
         // <c>Accounts.SetLocalAccountIsDev</c> and ultimately
         // <c>SessionManager.IsDeveloper</c>, which the watch UI checks
         // when deciding whether to show the dev console toggle.
-        var isDev = db.Players
+        //
+        // The 2023 client also wants "junior" in there (LBNJFPOLCDL, next to
+        // "developer"). When the token and account/me disagree about it, it
+        // refreshes its login over and over, several times a second.
+        var player = db.Players
             .Where(p => p.Id == playerId)
-            .Select(p => (bool?)(p.IsDeveloper || p.IsAdmin))
-            .FirstOrDefault() ?? false;
+            .Select(p => new { IsDev = p.IsDeveloper || p.IsAdmin, p.IsJunior })
+            .FirstOrDefault();
 
         var claims = new List<Claim>
         {
@@ -74,11 +78,13 @@ public class AuthService(IConfiguration config, DorkNetDbContext db)
         // Multiple Role claims become a JSON array on the wire — the
         // watch's HasRole helper handles both string and List<string>
         // forms.
-        if (isDev)
+        void AddRole(string role)
         {
-            claims.Add(new Claim(ClaimTypes.Role, "developer"));
-            claims.Add(new Claim("roles", "developer"));
+            claims.Add(new Claim(ClaimTypes.Role, role));
+            claims.Add(new Claim("roles", role));
         }
+        if (player?.IsDev == true) AddRole("developer");
+        if (player?.IsJunior == true) AddRole("junior");
 
         var descriptor = new SecurityTokenDescriptor
         {
@@ -91,8 +97,12 @@ public class AuthService(IConfiguration config, DorkNetDbContext db)
         return handler.WriteToken(handler.CreateJwtSecurityToken(descriptor));
     }
 
-    public long? ValidateToken(string token)
+    public long? ValidateToken(string token) => ValidateToken(token, out _);
+
+    /// <param name="issuedAt">When it was made, in whole seconds (rounded down).</param>
+    public long? ValidateToken(string token, out DateTime issuedAt)
     {
+        issuedAt = default;
         try
         {
             var handler = new JwtSecurityTokenHandler();
@@ -106,7 +116,8 @@ public class AuthService(IConfiguration config, DorkNetDbContext db)
                 ValidIssuer = "https://api.rec.net/",
                 ValidateAudience = false,
                 ClockSkew = TimeSpan.Zero,
-            }, out _);
+            }, out var valid);
+            issuedAt = ((JwtSecurityToken)valid).IssuedAt;
 
             var idClaim = principal.FindFirst(ClaimTypes.NameIdentifier)?.Value;
             return idClaim is not null ? long.Parse(idClaim) : null;

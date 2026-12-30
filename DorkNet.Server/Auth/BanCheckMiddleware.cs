@@ -1,55 +1,90 @@
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Server.Data;
-using System.Security.Claims;
+using DorkNet.Server.Services;
 using System.Text.Json;
 
 namespace DorkNet.Server.Auth;
 
 /// <summary>
-/// Short-circuits any authenticated request whose JWT-resolved player has
-/// a non-null <c>BannedUntil</c> in the future. Sits AFTER
-/// <c>UseAuthentication</c>/<c>UseAuthorization</c> in the pipeline so the
-/// claims principal is populated before we look at it.
+/// Keeps a player whose <c>BannedUntil</c> is in the future in their own
+/// dorm. The game has its own ban screen with the reason, the time left and a
+/// button to appeal, but it can only show it to somebody who is signed in and
+/// standing in their dorm. So a banned player may read, sign in, stay
+/// connected and enter that one room; everything else is refused with 403.
 ///
-/// Anonymous requests (no/invalid bearer) pass through unchanged — this
-/// middleware never short-circuits them. Whether they're allowed is the
-/// per-endpoint <c>[Authorize]</c> decision, not ours.
-///
-/// Lookup is one query per request against the Players table. Cached for
-/// the request lifetime via the scoped DbContext, so repeated bearer
-/// checks within one request hit the EF first-level cache.
+/// Sits AFTER <c>UseAuthentication</c>/<c>UseAuthorization</c> so the claims
+/// principal is there. Anonymous requests pass through: whether those are
+/// allowed is each endpoint's <c>[Authorize]</c> decision.
 /// </summary>
 public class BanCheckMiddleware(RequestDelegate next)
 {
+    /// <summary>What the game sends on its own while signing in and sitting
+    /// in the dorm, plus the two buttons of the ban and warning screens.</summary>
+    private static readonly HashSet<string> Allowed = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "/player/login", "/player/exclusivelogin", "/player/logout", "/player/heartbeat",
+        "/player/notifydisconnect", "/player/photonregionpings", "/player/statusvisibility",
+        "/player/vrmovementmode", "/player/avoidjuniors",
+        "/matchmake/dorm", "/matchmake/none", "/goto/none",
+        "/playersettings", "/photon/customauth", "/eac/challenge", "/data/heartbeat",
+        "/api/gamesight/event", "/api/PlayerReporting/v1/hile", "/api/PlayerReporting/v1/deviceId",
+        "/api/CampusCard/v1/UpdateAndGetSubscription",
+        "/api/playerwarnings/acknowledge", "/api/banappeal/generateCode",
+        // Lists that are asked for with POST because of their length.
+        "/account/bulk", "/account/v1/bulk", "/members/bulk", "/playlists/bulk",
+        "/rooms/bulk", "/roomserver/rooms/bulk",
+        "/api/images/v4/cheered/bulk", "/api/images/v5/bulk", "/api/images/v5/cheered/bulk",
+        "/api/playerReputation/v1/bulk", "/api/playerReputation/v2/bulk", "/api/playerevents/v1/bulk",
+        "/api/players/v1/progression/bulk", "/api/players/v2/progression/bulk",
+        "/api/roomkeys/v1/owns/bulk", "/api/ugcPurchasables/v1/items/bulk",
+    };
+
+    /// <summary>Whole areas: signing in, the live connection, and the
+    /// website, which looks after bans itself.</summary>
+    private static readonly PathString[] AllowedAreas =
+        ["/connect", "/cachedlogin", "/hub/v1", "/api/site/v1", "/api/auth"];
+
+    /// <summary>These lead into rooms, with any verb.</summary>
+    private static readonly PathString[] Rooms = ["/matchmake", "/goto"];
+
     public async Task InvokeAsync(HttpContext ctx, DorkNetDbContext db)
     {
-        // Cheap early-out for anonymous traffic — no DB hit.
-        var sub = ctx.User.FindFirstValue(ClaimTypes.NameIdentifier);
-        if (!long.TryParse(sub, out var playerId))
+        if (ControllerBaseExtensions.CurrentPlayerId(ctx.User) is not long playerId)
         {
             await next(ctx);
             return;
         }
 
-        // Project just the BannedUntil column — no need to materialise the
-        // full player entity for every request.
         var bannedUntil = await db.Players
             .Where(p => p.Id == playerId)
             .Select(p => p.BannedUntil)
             .FirstOrDefaultAsync();
 
-        if (bannedUntil.HasValue && bannedUntil.Value > DateTime.UtcNow)
+        // Nobody signs in as Coach, so a token for that account is forged.
+        if (bannedUntil is not DateTime until || until <= DateTime.UtcNow
+            || (playerId != PlayerService.SystemAccountId && IsAllowed(ctx.Request)))
         {
-            ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
-            ctx.Response.ContentType = "application/json";
-            await ctx.Response.WriteAsync(JsonSerializer.Serialize(new
-            {
-                Error = "banned",
-                Until = bannedUntil.Value.ToString("o"),
-            }));
+            await next(ctx);
             return;
         }
 
-        await next(ctx);
+        ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+        ctx.Response.ContentType = "application/json";
+        await ctx.Response.WriteAsync(JsonSerializer.Serialize(new
+        {
+            Error = "banned",
+            Until = until.ToString("o"),
+        }));
+    }
+
+    private static bool IsAllowed(HttpRequest request)
+    {
+        var path = request.Path;
+        var value = path.Value?.TrimEnd('/') ?? string.Empty;
+        if (Allowed.Contains(value) || AllowedAreas.Any(area => path.StartsWithSegments(area))) return true;
+        if (path.StartsWithSegments("/roominstance") && value.EndsWith("/reportjoinresult", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method))
+               && !Rooms.Any(area => path.StartsWithSegments(area));
     }
 }

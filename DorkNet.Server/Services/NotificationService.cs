@@ -1,6 +1,7 @@
 using DorkNet.Models.Notification;
 using DorkNet.Server.Controllers.Match;
 using DorkNet.Models.Auth;
+using DorkNet.Models.Players;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Hubs;
 using Microsoft.AspNetCore.SignalR;
@@ -248,12 +249,13 @@ public class NotificationService(
         long playerId,
         RoomInstanceDto? room,
         bool? isOnline = null,
-        int statusVisibility = 0)
+        int statusVisibility = 0,
+        PlayerDevice device = default)
     {
         var groups = friendIds.Select(NotifyHub.GroupForPlayer).ToArray();
         if (groups.Length == 0) return;
 
-        var payload = BuildPresenceUpdatePayload(playerId, room, isOnline, statusVisibility);
+        var payload = BuildPresenceUpdatePayload(playerId, room, isOnline, statusVisibility, device);
 
         logger.LogDebug(
             "[notify] presence push player={PlayerId} → {FriendCount} friend(s), payload={Payload}",
@@ -272,9 +274,10 @@ public class NotificationService(
         RoomInstanceDto? room,
         bool isOnline,
         int statusVisibility,
-        IReadOnlyList<string> excludeConnectionIds)
+        IReadOnlyList<string> excludeConnectionIds,
+        PlayerDevice device = default)
     {
-        var payload = BuildPresenceUpdatePayload(playerId, room, isOnline, statusVisibility);
+        var payload = BuildPresenceUpdatePayload(playerId, room, isOnline, statusVisibility, device);
         await hub.Clients.GroupExcept(NotifyHub.PresenceGroupForPlayer(playerId), excludeConnectionIds)
             .SendAsync(HubMethod, payload);
     }
@@ -293,7 +296,8 @@ public class NotificationService(
         long playerId,
         RoomInstanceDto? room,
         bool? isOnline = null,
-        int statusVisibility = 0)
+        int statusVisibility = 0,
+        PlayerDevice device = default)
     {
         var online = isOnline ?? room is not null;
         var redacted = online ? RoomInstanceDto.Redact(room) : null;
@@ -303,8 +307,8 @@ public class NotificationService(
             // The player's stored /player/statusvisibility choice (default
             // 0 = Everyone), the same value their own heartbeat reports.
             ["statusVisibility"] = statusVisibility,
-            ["deviceClass"]      = 0,
-            ["vrMovementMode"]   = 0,
+            ["deviceClass"]      = device.DeviceClass,
+            ["vrMovementMode"]   = device.VrMovementMode,
             ["roomInstance"]     = redacted is null
                 ? null
                 : new System.Text.Json.Nodes.JsonObject
@@ -410,6 +414,20 @@ public class NotificationService(
     /// to that room.</summary>
     public Task KickPlayerAsync(long playerId, string reason, long gameSessionId = 0) =>
         NotifyAsync(playerId, PushNotificationId.ModerationKick, ModerationKickPayload(reason, gameSessionId));
+
+    /// <summary>Tell a player sitting in their dorm what still keeps them
+    /// there. A block without a duration lets them out at once: the dorm looks
+    /// at the number again every moment
+    /// (<c>DormroomSceneManager.JDFOLAGHMCE</c>).</summary>
+    public Task ModerationBlockChangedAsync(long playerId, ModerationBlockDetail block) =>
+        NotifyTypedAsync(playerId, "ModerationUnkick", block);
+
+    /// <summary>Puts a saved gift box in front of its owner (31). The client
+    /// (<c>GiftManager</c>) waits with it until a running game is over. The
+    /// other message (30) only stores the box for the next start; it is for
+    /// boxes the client also gets in the answer to its own request.</summary>
+    public Task GiftArrivedAsync(GiftPackageEntity box) => NotifyAsync(box.RecipientPlayerId,
+        PushNotificationId.GiftPackageReceivedImmediate, Controllers.API.Avatar.V2.AvatarGiftsController.ToWire(box));
 
     /// <summary>ModerationKick "22" payload: the FLAT moderation block
     /// <c>PIBLFGPOCIB</c> (formatter <c>LAIJIAIHGCO</c>). The kick handler

@@ -91,4 +91,32 @@ public static class RelationshipQueries
             .Select(p => p.Id)
             .ToList();
     }
+
+    /// <summary>Turns platform blocks (the Steam users somebody blocked, which
+    /// the game hands over at sign-in) into "ignored" players, for everybody
+    /// involved with <paramref name="playerId"/>: the players they blocked and
+    /// those who blocked them, whichever of the two came to this server first.
+    /// Leaves alone whoever the blocker already decided about in the game, so an
+    /// "unignore" there lasts. Returns the new (blocker, blocked) pairs.</summary>
+    public static async Task<List<(long Blocker, long Blocked)>> ApplyPlatformBlocksAsync(DorkNetDbContext db, long playerId)
+    {
+        var pairs = await (
+            from block in db.PlatformIgnores
+            join player in db.Players
+                on new { block.Platform, Id = block.PlatformUserId } equals new { Platform = player.LastPlatform, Id = player.LastPlatformId }
+            where (block.PlayerId == playerId || player.Id == playerId)
+                  && block.PlayerId != player.Id
+                  && !db.Relationships.Any(r => r.RequesterId == block.PlayerId && r.TargetId == player.Id)
+            select new { Blocker = block.PlayerId, Blocked = player.Id }).Distinct().ToListAsync();
+        if (pairs.Count == 0) return [];
+        db.Relationships.AddRange(pairs.Select(p => new RelationshipEntity
+        {
+            RequesterId = p.Blocker,
+            TargetId = p.Blocked,
+            Status = RelationshipStatus.None,
+            Ignored = true,
+        }));
+        await db.SaveChangesAsync();
+        return pairs.Select(p => (p.Blocker, p.Blocked)).ToList();
+    }
 }
