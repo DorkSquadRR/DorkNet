@@ -22,7 +22,8 @@ internal static class AccessKey
     /// to our own server, encrypted.</summary>
     public static IEnumerable<(string Name, string Value)> For(string? scheme, string? host)
     {
-        if (!IsSet || !"https".Equals(scheme, StringComparison.OrdinalIgnoreCase) || !IsOurs(host)) yield break;
+        // The live connection (SignalR) asks for its WebSocket as "wss".
+        if (!IsSet || scheme?.ToLowerInvariant() is not ("https" or "wss") || !IsOurs(host)) yield break;
         yield return (IdHeader, Mod.Cfg.AccessClientId);
         yield return (SecretHeader, Mod.Cfg.AccessClientSecret);
     }
@@ -38,21 +39,22 @@ internal static class AccessKey
         return ending.Length > 1 && host.EndsWith(ending, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Harmony prefix on BestHTTP.HTTPRequest.Send, which the game's
-    /// API, its downloads and SignalR all use.</summary>
-    public static void AddKey_Prefix(object __instance)
+    /// <summary>Harmony prefix on BestHTTP.HTTPManager.SendRequest(HTTPRequest),
+    /// which every request ends up in: the game's API, its downloads, SignalR
+    /// and its WebSocket.</summary>
+    public static void AddKey_Prefix(object request)
     {
         if (_off) return;
         try
         {
-            var request = __instance.GetType();
-            _uri ??= Method(request, "get_Uri");
-            if (_uri.Invoke(__instance, null) is not { } uri) return;
+            if (request is null) return;
+            _uri ??= Method(request.GetType(), "get_Uri");
+            if (_uri.Invoke(request, null) is not { } uri) return;
             _host ??= Method(_uri.ReturnType, "get_Host");
             _scheme ??= Method(_uri.ReturnType, "get_Scheme");
-            _setHeader ??= Method(request, "SetHeader", typeof(string), typeof(string));
+            _setHeader ??= Method(request.GetType(), "SetHeader", typeof(string), typeof(string));
             foreach (var (name, value) in For(_scheme.Invoke(uri, null) as string, _host.Invoke(uri, null) as string))
-                _setHeader.Invoke(__instance, new object[] { name, value });
+                _setHeader.Invoke(request, new object[] { name, value });
         }
         catch (Exception ex)
         {

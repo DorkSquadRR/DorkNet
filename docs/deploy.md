@@ -150,12 +150,16 @@ traffic should go to `http://gateway:8080`.
 Optional. If you only give builds to people you know, Cloudflare Access can
 turn away everything that isn't one of your builds before it reaches the
 server. The PC mod and the Quest build then send a key, an Access service
-token, with every HTTPS request to your server's hosts and to no others.
+token, with every encrypted request to your server's hosts, the WebSocket
+included, and to no others.
 
 The key says "this is our client", not who the player is; players still sign
 in as before. Whoever has a build can dig the key out of it, so give builds
 only to people you trust ([Client downloads](#client-downloads):
 `DorkNet__Downloads__RequireSignIn`), and replace the key if one gets out.
+With `EnableTlsTrustBypass` on, which skips Rec Room's own certificate check, the
+game doesn't check who answers either: somebody in control of a player's network
+could read the key, as they could the player's login.
 
 1. **Make the key.** Zero Trust → Access controls → Service credentials →
    Service Tokens → Create Service Token. When it expires, every build stops

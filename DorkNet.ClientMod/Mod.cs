@@ -481,13 +481,15 @@ public class Mod : MelonMod
                  prefix: nameof(UriPatches.UriStringCtor_Prefix));
         complete &= TryPatchByName("BestHTTP.HTTPRequest", "Send",
                  prefix: nameof(UriPatches.HttpRequestSend_Prefix));
-        // After the rewrite, so it sees where the request really goes.
-        if (AccessKey.IsSet)
-            complete &= TryPatchByName("BestHTTP.HTTPRequest", "Send", prefix: nameof(AccessKey.AddKey_Prefix));
         complete &= TryPatchHttpManagerStringSendRequestOverloads();
         complete &= TryPatchByName("BestHTTP.HTTPManager", "SendRequest",
                  args: new[] { ResolveType("BestHTTP.HTTPRequest") ?? typeof(object) },
                  prefix: nameof(UriPatches.HttpManagerSendRequestObject_Prefix));
+        // After the rewrite, so it sees where the request really goes.
+        if (AccessKey.IsSet)
+            complete &= TryPatchByName("BestHTTP.HTTPManager", "SendRequest",
+                     args: new[] { ResolveType("BestHTTP.HTTPRequest") ?? typeof(object) },
+                     prefix: nameof(AccessKey.AddKey_Prefix));
 
         _networkPatchesRegistered = complete;
     }

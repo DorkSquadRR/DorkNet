@@ -334,7 +334,8 @@ static void add_access_key(void *request) {
     char scheme[16], host[256];
     invoke_str(uri, "get_Scheme", scheme, sizeof(scheme));
     invoke_str(uri, "get_Host", host, sizeof(host));
-    if (strcasecmp(scheme, "https") != 0 || !is_our_host(host)) return;
+    // The live connection (SignalR) asks for its WebSocket as "wss".
+    if ((strcasecmp(scheme, "https") != 0 && strcasecmp(scheme, "wss") != 0) || !is_our_host(host)) return;
     set_header(request, "CF-Access-Client-Id", g_access_id);
     set_header(request, "CF-Access-Client-Secret", g_access_secret);
 }
