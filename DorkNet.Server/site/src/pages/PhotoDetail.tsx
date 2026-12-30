@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router';
 import { get } from '../lib/api';
 import type { SitePhoto } from '../lib/types';
 import { PlayerAvatar } from '../components/PlayerAvatar';
+import { Loading } from '../components/Panel';
 import { absoluteTime, num, relativeTime } from '../lib/format';
 
 export function PhotoDetail() {
@@ -18,62 +19,63 @@ export function PhotoDetail() {
   }, [id]);
 
   if (err) return (
-    <div className="card !p-6">
-      <h2 className="text-lg font-semibold text-ink-50">Photo not found</h2>
-      <p className="text-sm text-ink-400 mt-1">{err}</p>
-      <Link to="/feed" className="btn-secondary text-sm mt-4">← Back to feed</Link>
+    <div className="card max-w-lg p-5">
+      <h1>Photo not found</h1>
+      <p className="mb-4 mt-1 text-ink-400">{err}</p>
+      <Link to="/feed" className="btn-secondary">All photos</Link>
     </div>
   );
 
-  if (!photo) return <div className="py-10 text-center text-xs text-ink-400">Loading…</div>;
+  if (!photo) return <Loading what="the photo" />;
 
   return (
-    <div className="space-y-4">
-      <Link to="/feed" className="btn-ghost text-xs">← Back to feed</Link>
+    <div>
+      <Link to="/feed" className="link mb-3 inline-block">All photos</Link>
 
       <div className="card overflow-hidden grid grid-cols-1 lg:grid-cols-[1fr,360px]">
-        <div className="bg-ink-950 flex items-center justify-center">
+        <div className="flex items-center justify-center bg-ink-850">
           <img
             src={photo.imageUrl}
             alt={photo.caption || `Photo #${photo.id}`}
             className="w-full h-auto max-h-[80vh] object-contain"
           />
         </div>
-        <aside className="p-5 border-t lg:border-t-0 lg:border-l border-ink-800 flex flex-col gap-4">
+        <aside className="flex flex-col gap-4 px-4 py-4 sm:px-[18px]">
           <div>
             <Link
               to={`/players/${photo.uploaderPlayerId}`}
               className="flex items-center gap-3 group"
             >
               <PlayerAvatar
-                name={photo.uploaderProfileImageName}
+                id={photo.uploaderPlayerId}
+                image={photo.uploaderProfileImageUrl}
                 displayName={photo.uploaderDisplayName}
                 size={44}
               />
               <div className="min-w-0">
-                <div className="font-semibold text-ink-50 group-hover:text-brand-200 truncate">
+                <div className="truncate text-[15px] font-bold group-hover:underline">
                   {photo.uploaderDisplayName}
                 </div>
-                <div className="text-xs text-ink-400 truncate">@{photo.uploaderUsername}</div>
+                <div className="truncate text-[13px] text-ink-400">@{photo.uploaderUsername}</div>
               </div>
             </Link>
           </div>
 
           {photo.caption && (
-            <p className="text-sm text-ink-200 whitespace-pre-wrap">{photo.caption}</p>
+            <p className="whitespace-pre-wrap">{photo.caption}</p>
           )}
 
           {(photo.taggedPlayers ?? []).length > 0 && (
             <div className="space-y-2">
-              <div className="text-[10px] uppercase tracking-widest text-ink-400">Players in photo</div>
+              <h2>In this photo</h2>
               <div className="flex flex-wrap gap-2">
                 {photo.taggedPlayers.map(p => (
                   <Link
                     key={p.id}
                     to={`/players/${p.id}`}
-                    className="inline-flex max-w-full items-center gap-2 rounded-md border border-ink-800 bg-ink-900/60 px-2 py-1 text-xs text-ink-200 hover:bg-ink-800/80 hover:text-ink-50"
+                    className="inline-flex max-w-full items-center gap-2 rounded-md bg-ink-850 px-2 py-1 text-[13px] font-semibold hover:underline"
                   >
-                    <PlayerAvatar name={p.profileImageName} displayName={p.displayName || p.username} size={22} />
+                    <PlayerAvatar id={p.id} image={p.profileImageUrl} displayName={p.displayName || p.username} size={22} />
                     <span className="truncate">{p.displayName || p.username}</span>
                   </Link>
                 ))}
@@ -81,31 +83,18 @@ export function PhotoDetail() {
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2 text-xs">
-            <div className="rounded-md border border-ink-800 bg-ink-900/60 px-3 py-2">
-              <div className="text-[10px] uppercase tracking-widest text-ink-400">Cheers</div>
-              <div className="text-sm font-semibold text-ink-50 tabular-nums">{num(photo.cheerCount)}</div>
-            </div>
-            <div className="rounded-md border border-ink-800 bg-ink-900/60 px-3 py-2">
-              <div className="text-[10px] uppercase tracking-widest text-ink-400">Views</div>
-              <div className="text-sm font-semibold text-ink-50 tabular-nums">{num(photo.viewCount)}</div>
-            </div>
-          </div>
-
-          <div className="text-xs text-ink-400 space-y-1">
-            {photo.roomName && (
-              <div>
-                <span className="text-ink-500">In room: </span>
-                <span className="font-mono text-ink-200">^{photo.roomName}</span>
-              </div>
-            )}
-            <div title={absoluteTime(photo.createdAt)}>
-              <span className="text-ink-500">Posted: </span>
-              <span className="text-ink-200">{relativeTime(photo.createdAt)}</span>
-            </div>
-          </div>
+          <dl className="divide-y divide-ink-800 border-y border-ink-800">
+            {photo.roomName && <Fact label="Room">^{photo.roomName}</Fact>}
+            <Fact label="Posted"><span title={absoluteTime(photo.createdAt)}>{relativeTime(photo.createdAt)}</span></Fact>
+            <Fact label="Cheers">{num(photo.cheerCount)}</Fact>
+            <Fact label="Views">{num(photo.viewCount)}</Fact>
+          </dl>
         </aside>
       </div>
     </div>
   );
+}
+
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+  return <div className="flex justify-between gap-3 py-2"><dt className="text-ink-400">{label}</dt><dd className="text-right font-semibold">{children}</dd></div>;
 }

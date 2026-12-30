@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { fileUrl, getDownloads, SignInRequiredError, type DownloadFile, type DownloadRelease, type DownloadsManifest } from '../lib/downloads';
 import { signInUrl } from '../lib/account';
+import { PageHeader } from '../components/PageHeader';
 
 const fmtSize = (n: number) =>
   n >= 2 ** 30 ? `${(n / 2 ** 30).toFixed(2)} GB` : n >= 2 ** 20 ? `${(n / 2 ** 20).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 2 ** 10))} KB`;
@@ -35,7 +36,7 @@ function describe(f: DownloadFile, rel: DownloadRelease): { title: string; prima
     case 'quest':
       return {
         title: 'Quest app', primary: true,
-        body: <>Install it straight from this site: plug in your headset and use the <Link className="text-brand-300 hover:text-brand-200" to="/quest">Quest
+        body: <>Install it straight from this site: plug in your headset and use the <Link className="link" to="/quest">Quest
           page</Link> (Chrome or Edge). Or download it for SideQuest.</>,
       };
     case 'quest-installer':
@@ -48,7 +49,7 @@ function describe(f: DownloadFile, rel: DownloadRelease): { title: string; prima
       return {
         title: 'Steam Frame app', primary: true,
         body: <>The Quest app, converted for the Steam Frame. Add the file
-          in <a className="text-brand-300 hover:text-brand-200" href="https://github.com/spoopyghosty0/frameport" target="_blank" rel="noreferrer">FramePort</a>,
+          in <a className="link" href="https://github.com/spoopyghosty0/frameport" target="_blank" rel="noreferrer">FramePort</a>,
           leave its patches as they are, and install it on your headset. Allow the microphone when the game asks.</>,
       };
     default:
@@ -67,19 +68,19 @@ function FileCard({ f, rel }: { f: DownloadFile; rel: DownloadRelease }) {
     } catch { /* clipboard blocked: the full hash is in the tooltip */ }
   };
   return (
-    <article className={`card !p-5 flex flex-col gap-3 ${d.primary ? 'border-brand-500/50 ring-2 ring-brand-500/15' : ''}`}>
+    <article className={`flex flex-col gap-2.5 border-t border-ink-800 px-4 py-4 sm:px-[18px]`}>
       <div className="flex items-center gap-2">
-        <h3 className="font-semibold text-ink-50">{d.title}</h3>
-        {d.primary && <span className="badge bg-brand-500/15 text-brand-200">Start here</span>}
+        <h3>{d.title}</h3>
+        {d.primary && <span className="badge-admin">Start here</span>}
       </div>
-      <p className="text-sm text-ink-300">{d.body}</p>
-      <div className="font-mono text-xs text-ink-400 break-all">{f.name}</div>
-      <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink-400">
+      <p className="max-w-[72ch] text-ink-300">{d.body}</p>
+      <div className="break-all font-mono text-[12.5px] text-ink-400">{f.name}</div>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-[13px] text-ink-400">
         <span>{fmtSize(f.size)}</span>
         {f.built_at && <span>Updated {fmtDate(f.built_at)}</span>}
         {f.build && <span>Build {f.build}</span>}
       </div>
-      <div className="mt-auto flex flex-wrap items-center gap-2 pt-1">
+      <div className="mt-auto flex flex-wrap items-center gap-2 pt-0.5">
         {f.id === 'quest' ? (
           <>
             <Link className="btn-primary" to={`/quest?file=${encodeURIComponent(f.path)}`}>Install on Quest</Link>
@@ -92,8 +93,7 @@ function FileCard({ f, rel }: { f: DownloadFile; rel: DownloadRelease }) {
           type="button"
           onClick={copy}
           title={`Copy SHA-256: ${f.sha256}`}
-          className={`rounded-md border border-dashed px-2 py-1 font-mono text-xs transition-colors ${
-            copied ? 'border-success text-success' : 'border-ink-700 text-ink-400 hover:text-ink-100'}`}
+          className={`rounded-md px-2 py-1 font-mono text-[12.5px] hover:bg-ink-850 ${copied ? 'text-success' : 'text-ink-400 hover:text-ink-50'}`}
         >
           {copied ? 'Copied' : `SHA-256 ${f.sha256.slice(0, 12)}…`}
         </button>
@@ -117,42 +117,39 @@ export function Downloads() {
   const releases = (m?.releases ?? []).filter((r) => r.files.length);
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold text-ink-50">Downloads</h1>
-        <p className="text-sm text-ink-400">
-          Rec Room for DorkNet, built from the DorkNet source by the build server. The SHA-256 next to each file
-          lets you check your download.
-        </p>
-      </div>
+    <div className="max-w-5xl">
+      <PageHeader
+        title="Downloads"
+        blurb="Rec Room for DorkNet, built from the DorkNet source by the build server. The SHA-256 next to each file lets you check your download."
+      />
 
-      {err && <div className="rounded-lg border border-danger/30 bg-danger/5 px-4 py-3 text-sm text-danger">Couldn't load the builds: {err}</div>}
+      {err && <div className="problem">Couldn't load the builds: {err}</div>}
       {signInNeeded && (
-        <div className="card !p-5 flex flex-wrap items-center justify-between gap-3 text-sm text-ink-300">
+        <div className="card flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 text-ink-300 sm:px-[18px]">
           <span>Sign in with your DorkNet account to see and download the builds.</span>
           <a className="btn-primary" href={signInUrl('/downloads')}>Sign in</a>
         </div>
       )}
-      {m === undefined && !err && !signInNeeded && <p className="text-sm text-ink-400">Loading builds…</p>}
-      {m === null && <p className="text-sm text-ink-400">This server doesn't offer downloads.</p>}
-      {m && !releases.length && <p className="text-sm text-ink-400">No builds have been published yet.</p>}
+      {m === undefined && !err && !signInNeeded && <p className="text-[13px] text-ink-400">Loading builds…</p>}
+      {m === null && <p className="text-[13px] text-ink-400">This server doesn't offer downloads.</p>}
+      {m && !releases.length && <p className="text-[13px] text-ink-400">No builds have been published yet.</p>}
 
       {releases.map((rel) => (
-        <section key={rel.id} className="space-y-5">
+        <section key={rel.id} className="mb-6 space-y-3.5">
           <div className="flex flex-wrap items-baseline gap-x-3">
-            <h2 className="text-lg font-semibold text-ink-50">Rec Room {rel.title}</h2>
-            {rel.game_version && <span className="text-xs text-ink-400">Game build of {fmtDate(`${rel.game_version}T12:00:00Z`)}</span>}
+            <h2 className="text-lg">Rec Room {rel.title}</h2>
+            {rel.game_version && <span className="text-[13px] text-ink-400">Game build of {fmtDate(`${rel.game_version}T12:00:00Z`)}</span>}
           </div>
           {PLATFORMS.map((p) => {
             const files = rel.files.filter((f) => f.platform === p.id);
             if (!files.length) return null;
             return (
-              <div key={p.id} className="space-y-2">
-                <div>
-                  <h3 className="label">{p.title}</h3>
-                  <p className="text-xs text-ink-400">{p.hint}</p>
+              <div key={p.id} className="card overflow-hidden">
+                <div className="flex flex-wrap items-baseline gap-x-3 px-4 py-3 sm:px-[18px]">
+                  <h3 className="text-[15px]">{p.title}</h3>
+                  <p className="text-[13px] text-ink-400">{p.hint}</p>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-2">
+                <div className="grid sm:grid-cols-2">
                   {files.map((f) => <FileCard key={f.id} f={f} rel={rel} />)}
                 </div>
               </div>
@@ -162,7 +159,7 @@ export function Downloads() {
       ))}
 
       {releases.length > 0 && (
-        <p className="border-t border-ink-800 pt-4 text-xs text-ink-400">
+        <p className="text-[13px] text-ink-400">
           These builds contain Rec Room's own game files. They're for this community only: please don't re-share them.
         </p>
       )}

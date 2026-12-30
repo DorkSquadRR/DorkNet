@@ -2,43 +2,132 @@
 @tailwind components;
 @tailwind utilities;
 
+/* The admin panel's look (admin-ui/src/index.css), cut down to what the
+   website uses. Change a colour in both. Light is the default; index.html
+   sets data-theme before first paint from the saved choice or the OS
+   preference (see src/lib/theme.ts). The ink scale is ordered by contrast:
+   950 = panel background, 50 = strongest text. */
 @layer base {
-  html, body, #root { height: 100%; }
+  :root {
+    color-scheme: light;
+    --page: 236 238 243;
+    --ink-950: 255 255 255;
+    --ink-900: 249 249 252;
+    --ink-850: 243 244 248;
+    --ink-800: 226 228 236;
+    --ink-700: 197 200 214;
+    --ink-600: 138 141 160;
+    --ink-500: 93 96 114;
+    --ink-400: 93 96 114;
+    --ink-300: 73 76 95;
+    --ink-200: 54 56 74;
+    --ink-100: 38 39 53;
+    --ink-50: 26 27 37;
+    --tint: 236 232 251;
+    --tint-text: 63 42 163;
+    --brand-200: 63 42 163;
+    --brand-300: 90 63 208;
+    --brand-400: 76 51 184;
+    --brand-500: 90 63 208;
+    --on-brand: 255 255 255;
+    --success: 11 122 53;
+    --warn: 138 82 0;
+    --warn-tint: 253 240 216;
+    --danger: 179 38 30;
+    --danger-tint: 252 233 231;
+    --side: 33 28 58;
+    --side-on: 53 45 92;
+  }
+  [data-theme='dark'] {
+    color-scheme: dark;
+    --page: 19 18 27;
+    --ink-950: 30 27 43;
+    --ink-900: 35 32 50;
+    --ink-850: 41 37 58;
+    --ink-800: 53 49 71;
+    --ink-700: 84 79 108;
+    --ink-600: 124 119 150;
+    --ink-500: 170 167 189;
+    --ink-400: 170 167 189;
+    --ink-300: 193 190 210;
+    --ink-200: 214 211 228;
+    --ink-100: 231 229 241;
+    --ink-50: 243 242 249;
+    --tint: 62 51 112;
+    --tint-text: 222 214 255;
+    --brand-200: 207 196 255;
+    --brand-300: 184 170 255;
+    --brand-400: 125 101 230;
+    --brand-500: 112 87 219;
+    --on-brand: 255 255 255;
+    --success: 98 212 144;
+    --warn: 245 190 105;
+    --warn-tint: 62 47 24;
+    --danger: 255 146 137;
+    --danger-tint: 72 33 36;
+    --side: 24 20 41;
+    --side-on: 55 46 98;
+  }
+
+  html { @apply bg-page; }
   body {
-    font-family: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    @apply bg-page font-sans text-ink-50;
+    font-size: 14px;
+    line-height: 1.45;
+    font-variant-numeric: tabular-nums;
     -webkit-font-smoothing: antialiased;
   }
-  ::selection { background-color: theme('colors.brand.500'); color: white; }
+  h1 { font-size: 22px; line-height: 1.25; font-weight: 800; letter-spacing: -0.01em; }
+  h2 { font-size: 15px; line-height: 1.35; font-weight: 700; }
+  h3 { font-size: 14px; line-height: 1.4; font-weight: 700; }
+  ::selection { background-color: rgb(var(--brand-500) / 0.3); }
+  :focus-visible { outline: 2px solid rgb(var(--brand-300)); outline-offset: 2px; }
 }
 
 @layer components {
-  .card { @apply rounded-xl border border-ink-800 bg-ink-900 shadow-card; }
+  /* A panel: white on the grey page, no border or shadow. */
+  .card { @apply rounded-lg bg-ink-950; }
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium
-           transition-colors focus:outline-none focus:ring-2 focus:ring-brand-500/40 focus:ring-offset-2 focus:ring-offset-ink-950
-           disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex h-[34px] items-center justify-center gap-1.5 whitespace-nowrap rounded-md border border-transparent
+           px-3 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50;
   }
-  .btn-primary   { @apply btn bg-brand-500 text-white hover:bg-brand-400 active:bg-brand-600; }
-  .btn-secondary { @apply btn bg-ink-800 text-ink-100 hover:bg-ink-700 border border-ink-700; }
-  .btn-ghost     { @apply btn bg-transparent text-ink-200 hover:bg-ink-800; }
+  .btn-primary  { @apply btn bg-brand-500 text-[rgb(var(--on-brand))] hover:bg-brand-400; }
+  .btn-secondary{ @apply btn border-ink-700 bg-ink-950 text-ink-50 hover:bg-ink-850; }
+  /* For a button that leads to something harmful, but isn't the last step. */
+  .btn-warn     { @apply btn border-danger/40 bg-ink-950 text-danger hover:bg-ink-850; }
+  .btn-ghost    { @apply btn bg-transparent text-ink-100 hover:bg-ink-850; }
+  .btn-sm       { height: 28px; padding-inline: 10px; font-size: 13px; }
   .input {
-    @apply w-full rounded-lg border border-ink-700 bg-ink-900 px-3 py-2 text-sm text-ink-100
-           placeholder:text-ink-400 focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500/30;
+    @apply h-[34px] w-full rounded-md border border-ink-700 bg-ink-950 px-2.5 text-sm text-ink-50
+           placeholder:text-ink-500 focus:border-brand-300 focus:outline-none focus:ring-2 focus:ring-brand-300/30;
   }
-  .label { @apply text-xs font-medium uppercase tracking-wide text-ink-300; }
-  .badge {
-    @apply inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider;
-  }
-  .badge-admin   { @apply badge bg-brand-500/15 text-brand-200; }
-  .badge-junior  { @apply badge bg-warn/15 text-warn; }
-  .badge-neutral { @apply badge bg-ink-800 text-ink-200; }
+  textarea.input { @apply h-auto py-2; }
+  .label { @apply text-[13px] font-medium text-ink-300; }
+  .link { @apply font-semibold text-brand-300 hover:underline; }
 
-  /* Photo grid — Pinterest-style masonry via CSS columns. column-count
-     stays responsive; column-gap matches the gap between cards. Each
-     card needs break-inside: avoid so a tall image doesn't get sliced. */
-  .photo-grid { @apply gap-3; column-count: 2; column-gap: 0.75rem; }
-  @screen sm { .photo-grid { column-count: 3; } }
-  @screen lg { .photo-grid { column-count: 4; } }
-  @screen xl { .photo-grid { column-count: 5; } }
-  .photo-grid > * { @apply mb-3; break-inside: avoid; display: inline-block; width: 100%; }
+  /* A short fact beside a name: "Admin", "Junior". */
+  .badge { @apply inline-block whitespace-nowrap rounded px-2 py-px text-[12.5px] font-semibold; }
+  .badge-neutral { @apply badge bg-ink-850 text-ink-200; }
+  .badge-admin   { @apply badge bg-tint text-tint-text; }
+  .badge-junior  { @apply badge text-warn; background: rgb(var(--warn-tint)); }
+
+  /* Something went wrong, in words, where it happened. */
+  .problem { @apply rounded-lg px-4 py-2.5 text-[13.5px] text-danger; background: rgb(var(--danger-tint)); }
+
+  /* Photo grid: pictures keep their shape, in columns. Each card needs
+     break-inside: avoid so a tall picture isn't cut in two. */
+  .photo-grid { column-count: 2; column-gap: 0.875rem; }
+  @screen md { .photo-grid { column-count: 3; } }
+  @screen xl { .photo-grid { column-count: 4; } }
+  @screen 2xl { .photo-grid { column-count: 5; } }
+  .photo-grid > * { @apply mb-3.5; break-inside: avoid; display: inline-block; width: 100%; }
+}
+
+.workspace { overflow-wrap: anywhere; }
+/* No specificity, so utilities still win. */
+:where(.workspace .grid > *, .workspace .flex > *) { min-width: 0; }
+:where(.workspace) :is(button, a[class*='btn-']) { flex-shrink: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
 }

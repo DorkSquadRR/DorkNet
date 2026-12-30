@@ -1,6 +1,6 @@
 import { lazy, Suspense } from 'react';
 import { Routes, Route, Navigate } from 'react-router';
-import { Header } from './components/Header';
+import { Layout } from './components/Layout';
 import { Home } from './pages/Home';
 import { Feed } from './pages/Feed';
 import { PhotoDetail } from './pages/PhotoDetail';
@@ -18,38 +18,25 @@ const Quest = lazy(() => import('./pages/Quest').then((m) => ({ default: m.Quest
 
 export function App() {
   return (
-    <div className="min-h-screen flex flex-col">
-      <Header />
-      <main className="flex-1 mx-auto w-full max-w-6xl px-4 sm:px-6 py-6">
-        <Routes>
-          <Route path="/" element={<Home />} />
-          <Route path="/feed" element={<Feed />} />
-          <Route path="/photo/:id" element={<PhotoDetail />} />
-          <Route path="/players" element={<Players />} />
-          <Route path="/players/:id" element={<PlayerProfile />} />
-          <Route path="/rooms" element={<Rooms />} />
-          <Route path="/join" element={<Join />} />
-          <Route path="/quest" element={<Suspense fallback={null}><Quest /></Suspense>} />
-          <Route path="/downloads" element={<Downloads />} />
-          <Route path="/link" element={<LinkAccount />} />
-          <Route path="/account" element={<Account />} />
-          {/* Legacy paths from the vanilla-JS feed.localhost site */}
-          <Route path="/p/:id" element={<RedirectPhoto />} />
-          <Route path="/u/:id" element={<RedirectPlayer />} />
-          <Route path="*" element={<NotFound />} />
-        </Routes>
-      </main>
-      <footer className="border-t border-ink-800 text-xs text-ink-400">
-        <div className="mx-auto max-w-6xl px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2">
-          <span>DorkNet — a private Rec Room server.</span>
-          <span>
-            <a className="hover:text-ink-200" href="https://github.com/Alexa-RR/Dorknet">GitHub</a>
-            <span className="mx-2">·</span>
-            <a className="hover:text-ink-200" href="/admin">Admin</a>
-          </span>
-        </div>
-      </footer>
-    </div>
+    <Layout>
+      <Routes>
+        <Route path="/" element={<Home />} />
+        <Route path="/feed" element={<Feed />} />
+        <Route path="/photo/:id" element={<PhotoDetail />} />
+        <Route path="/players" element={<Players />} />
+        <Route path="/players/:id" element={<PlayerProfile />} />
+        <Route path="/rooms" element={<Rooms />} />
+        <Route path="/join" element={<Join />} />
+        <Route path="/quest" element={<Suspense fallback={null}><Quest /></Suspense>} />
+        <Route path="/downloads" element={<Downloads />} />
+        <Route path="/link" element={<LinkAccount />} />
+        <Route path="/account" element={<Account />} />
+        {/* Legacy paths from the vanilla-JS feed.localhost site */}
+        <Route path="/p/:id" element={<RedirectPhoto />} />
+        <Route path="/u/:id" element={<RedirectPlayer />} />
+        <Route path="*" element={<NotFound />} />
+      </Routes>
+    </Layout>
   );
 }
 

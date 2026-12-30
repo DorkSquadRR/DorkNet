@@ -86,6 +86,7 @@ public class PublicSiteController(
             isJunior = p.IsJunior,
             createdAt = p.CreatedAt,
             profileImageName = p.ProfileImageName,
+            profileImageUrl = PictureUrl(p.ProfileImageName),
             photoCount,
             photosTakenCount = photoCount,
             photosOfPlayerCount,
@@ -136,26 +137,12 @@ public class PublicSiteController(
     {
         take = Math.Clamp(take, 1, 100);
         skip = Math.Max(0, skip);
-        var rows = await PublicPublishedRooms()
+        var rows = PublicPublishedRooms()
             .Where(r => r.CreatorPlayerId == id)
             .OrderByDescending(r => r.HotScore)
             .ThenByDescending(r => r.UpdatedAt)
-            .Skip(skip).Take(take)
-            .Select(r => new
-            {
-                id = r.Id,
-                name = r.Name,
-                description = r.Description,
-                creatorPlayerId = r.CreatorPlayerId,
-                isDormRoom = r.IsDormRoom,
-                isAGRoom = r.IsAGRoom,
-                visitCount = r.VisitCount,
-                visitorCount = r.VisitorCount,
-                cheerCount = r.CheerCount,
-                imageName = r.ImageName,
-            })
-            .ToListAsync();
-        return Ok(rows);
+            .Skip(skip).Take(take);
+        return Ok(await RoomCardsAsync(rows));
     }
 
     // ── Photos ───────────────────────────────────────────────────────
@@ -204,7 +191,7 @@ public class PublicSiteController(
         // keeps throwaway builds off the public-facing site without an
         // explicit "publish" toggle. Admins can still see them via the
         // Rooms admin page and delete them from there if they want.
-        var rows = await db.Rooms
+        var rows = db.Rooms
             .Where(r => r.State == 0 &&
                         r.Accessibility == 1 &&
                         !r.IsDormRoom &&
@@ -212,22 +199,8 @@ public class PublicSiteController(
                         r.VisitorCount >= 2 &&
                         (qq == "" || r.Name.Contains(qq) || r.Description.Contains(qq)))
             .OrderByDescending(r => r.HotScore)
-            .Take(clamped)
-            .Select(r => new
-            {
-                id = r.Id,
-                name = r.Name,
-                description = r.Description,
-                creatorPlayerId = r.CreatorPlayerId,
-                isDormRoom = r.IsDormRoom,
-                isAGRoom = r.IsAGRoom,
-                visitCount = r.VisitCount,
-                visitorCount = r.VisitorCount,
-                cheerCount = r.CheerCount,
-                imageName = r.ImageName,
-            })
-            .ToListAsync();
-        return Ok(rows);
+            .Take(clamped);
+        return Ok(await RoomCardsAsync(rows));
     }
 
     // ── Site stats (home-page hero) ──────────────────────────────────
@@ -253,8 +226,8 @@ public class PublicSiteController(
 
     /// <summary>Public-facing player card. Mirrors what the site needs
     /// for the search results list / friend-list row: id, name,
-    /// profileImageName (the SPA stitches the img.* URL).</summary>
-    private static object PlayerCard(PlayerEntity p) => new
+    /// picture.</summary>
+    private object PlayerCard(PlayerEntity p) => new
     {
         id = p.Id,
         username = p.Username,
@@ -265,7 +238,39 @@ public class PublicSiteController(
         isVerified = p.IsVerified,
         isJunior = p.IsJunior,
         profileImageName = p.ProfileImageName,
+        profileImageUrl = PictureUrl(p.ProfileImageName),
     };
+
+    /// <summary>A picture's address on the image host, without a size (the
+    /// site adds <c>?width=…&amp;sig=p1</c>). Built here because the browser
+    /// can't tell an <c>img.{apex}</c> server from an <c>img-{apex}</c> one.</summary>
+    private string? PictureUrl(string? name) =>
+        string.IsNullOrEmpty(name) ? null : domain.Url("img", Uri.EscapeDataString(name));
+
+    private async Task<List<object>> RoomCardsAsync(IQueryable<RoomEntity> query)
+    {
+        var rows = await query
+            .Select(r => new
+            {
+                r.Id, r.Name, r.Description, r.CreatorPlayerId, r.IsDormRoom, r.IsAGRoom,
+                r.VisitCount, r.VisitorCount, r.CheerCount, r.ImageName,
+            })
+            .ToListAsync();
+        return rows.Select(r => (object)new
+        {
+            id = r.Id,
+            name = r.Name,
+            description = r.Description,
+            creatorPlayerId = r.CreatorPlayerId,
+            isDormRoom = r.IsDormRoom,
+            isAGRoom = r.IsAGRoom,
+            visitCount = r.VisitCount,
+            visitorCount = r.VisitorCount,
+            cheerCount = r.CheerCount,
+            imageName = r.ImageName,
+            imageUrl = PictureUrl(r.ImageName),
+        }).ToList();
+    }
 
     private IQueryable<RoomEntity> PublicPublishedRooms() =>
         db.Rooms.Where(r => r.State == 0 &&
@@ -319,6 +324,7 @@ public class PublicSiteController(
                 uploaderUsername = u?.Username ?? string.Empty,
                 uploaderDisplayName = u?.DisplayName ?? $"Player_{p.UploaderPlayerId}",
                 uploaderProfileImageName = u?.ProfileImageName,
+                uploaderProfileImageUrl = PictureUrl(u?.ProfileImageName),
                 blobName = p.BlobName,
                 imageUrl = $"https://{cdnHost}/{p.BlobName}",
                 caption = p.Caption,
@@ -333,6 +339,7 @@ public class PublicSiteController(
                         username = tagged.Username,
                         displayName = tagged.DisplayName,
                         profileImageName = tagged.ProfileImageName,
+                        profileImageUrl = PictureUrl(tagged.ProfileImageName),
                     })
                     .ToArray(),
                 isPublic = p.IsPublic,

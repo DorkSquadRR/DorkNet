@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { get } from '../lib/api';
 import type { SiteRoom } from '../lib/types';
-import { imageApex } from '../lib/types';
 import { Empty } from '../components/Empty';
-import { num } from '../lib/format';
+import { PageHeader } from '../components/PageHeader';
+import { Loading } from '../components/Panel';
+import { RoomPicture } from '../components/RoomPicture';
+import { plural } from '../lib/format';
 
 export function Rooms() {
   const [q, setQ] = useState('');
@@ -25,29 +27,26 @@ export function Rooms() {
   useEffect(() => { debounce(q); }, [q, debounce]);
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold text-ink-50">Rooms</h1>
-        <p className="text-sm text-ink-400">Browse the community-made rooms on the server.</p>
-      </div>
+    <div>
+      <PageHeader title="Rooms" note="Most popular first" />
 
-      <div className="card !p-3">
-        <input
-          value={q}
-          onChange={e => setQ(e.target.value)}
-          placeholder="Filter rooms by name…"
-          className="input"
-        />
-      </div>
+      <input
+        type="search"
+        value={q}
+        onChange={e => setQ(e.target.value)}
+        aria-label="Room name or description"
+        placeholder="Room name or description"
+        className="input mb-3.5 max-w-[460px]"
+      />
 
-      {loading && <div className="py-6 text-center text-xs text-ink-400">Loading…</div>}
+      {(!rows || (loading && rows.length === 0)) && <Loading what="rooms" />}
 
       {!loading && rows && rows.length === 0 && (
-        <Empty title="No rooms match" blurb="Try a shorter or different query." />
+        <Empty className="card py-10" title="No rooms match" blurb="Try a shorter or different name." />
       )}
 
       {rows && rows.length > 0 && (
-        <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        <ul className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
           {rows.map(r => <li key={r.id}><RoomCard room={r} /></li>)}
         </ul>
       )}
@@ -56,30 +55,18 @@ export function Rooms() {
 }
 
 export function RoomCard({ room }: { room: SiteRoom }) {
-  const img = room.imageName ? `https://img.${imageApex()}/${encodeURIComponent(room.imageName)}?width=320&sig=p1` : null;
   return (
-    <div className="card overflow-hidden">
-      <div className="aspect-[16/9] bg-ink-800 flex items-center justify-center">
-        {img
-          ? <img src={img} alt={room.name} className="size-full object-cover" loading="lazy"
-                 onError={e => { (e.currentTarget as HTMLImageElement).style.display = 'none'; }} />
-          : <span className="text-ink-500 font-mono text-sm">^{room.name}</span>
-        }
-      </div>
-      <div className="p-3 space-y-1">
-        <div className="flex items-center gap-1.5">
-          <span className="font-medium text-ink-50 truncate">^{room.name}</span>
-          {room.isDormRoom && <span className="badge-neutral">Dorm</span>}
-          {!room.isAGRoom && !room.isDormRoom && <span className="badge-neutral">Custom</span>}
+    <div className="card h-full overflow-hidden">
+      <RoomPicture image={room.imageUrl} width={480} className="aspect-video w-full" />
+      <div className="px-4 py-3">
+        <div className="flex items-center gap-2">
+          <b className="truncate text-[15px]">^{room.name}</b>
+          {room.isAGRoom && <span className="badge-neutral">Rec Room Original</span>}
         </div>
-        {room.description && (
-          <p className="text-xs text-ink-400 line-clamp-2">{room.description}</p>
-        )}
-        <div className="flex gap-3 text-[11px] text-ink-500 pt-1">
-          <span>{num(room.visitCount)} visits</span>
-          <span>{num(room.visitorCount)} visitors</span>
-          <span>♥ {num(room.cheerCount)}</span>
-        </div>
+        {room.description && <p className="mt-0.5 line-clamp-2 text-ink-300">{room.description}</p>}
+        <p className="mt-1.5 text-[13px] text-ink-400">
+          {plural(room.visitCount, 'visit')} by {plural(room.visitorCount, 'player')}{room.cheerCount > 0 && `, ${plural(room.cheerCount, 'cheer')}`}
+        </p>
       </div>
     </div>
   );

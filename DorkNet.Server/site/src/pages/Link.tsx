@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link as RouterLink, useNavigate, useSearchParams } from 'react-router';
+import { PageHeader } from '../components/PageHeader';
 import { errorCopy, getMe, link, LINK_ERRORS, localPath, signInUrl, type AccountMe } from '../lib/account';
 
 // After a first sign-in with the provider: prove which DorkNet account this
@@ -43,24 +44,24 @@ export function Link() {
 
   if (me && !me.pendingLink) {
     return (
-      <div className="max-w-lg mx-auto card !p-6 space-y-3 text-sm text-ink-300">
-        <h1 className="text-xl font-semibold text-ink-50">Link your account</h1>
+      <div className="card max-w-lg space-y-3 p-5 text-ink-300">
+        <h1 className="text-ink-50">Link your account</h1>
         <p>Your sign-in expired before it was linked.</p>
-        {me.signInAvailable && <a className="btn-primary inline-block" href={signInUrl(returnUrl)}>Sign in again</a>}
+        {me.signInAvailable && <a className="btn-primary" href={signInUrl(returnUrl)}>Sign in again</a>}
       </div>
     );
   }
 
   return (
-    <div className="max-w-lg mx-auto space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold text-ink-50">Link your DorkNet account</h1>
-        <p className="text-sm text-ink-400">
+    <div className="max-w-lg">
+      <PageHeader
+        title="Link your DorkNet account"
+        blurb={<>
           You signed in{me?.pendingLink?.email ? <> as <span className="text-ink-200">{me.pendingLink.email}</span></> : null}.
           Enter your DorkNet username and password once to connect them; after that, signing in is enough.
-        </p>
-      </div>
-      <form onSubmit={submit} className="card !p-6 space-y-4">
+        </>}
+      />
+      <form onSubmit={submit} className="card space-y-4 p-5">
         <div className="space-y-1.5">
           <label className="label" htmlFor="username">DorkNet username</label>
           <input id="username" className="input" autoComplete="username" required
@@ -71,10 +72,10 @@ export function Link() {
           <input id="password" type="password" className="input" autoComplete="current-password" required
                  value={password} onChange={(e) => setPassword(e.target.value)} />
         </div>
-        {err && <div className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>}
+        {err && <div className="problem">{err}</div>}
         <button type="submit" disabled={busy} className="btn-primary w-full">{busy ? 'Linking…' : 'Link account'}</button>
-        <p className="text-xs text-ink-500">
-          No account yet? <RouterLink className="text-brand-300 hover:text-brand-200" to="/join">Join with a signup code</RouterLink>, then come back here.
+        <p className="text-[13px] text-ink-400">
+          No account yet? <RouterLink className="link" to="/join">Join with a signup code</RouterLink>, then come back here.
         </p>
       </form>
     </div>

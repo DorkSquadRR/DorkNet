@@ -23,3 +23,8 @@ export function num(n: number | null | undefined): string {
   if (n === null || n === undefined) return '0';
   return n.toLocaleString();
 }
+
+// "1 visit", "2 visits".
+export function plural(n: number, one: string): string {
+  return `${num(n)} ${one}${n === 1 ? '' : 's'}`;
+}

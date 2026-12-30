@@ -12,7 +12,7 @@ export interface SitePlayerCard {
   isDeveloper: boolean;
   isVerified: boolean;
   isJunior: boolean;
-  profileImageName: string | null;
+  profileImageUrl: string | null;
 }
 
 export interface SitePlayerDetail extends SitePlayerCard {
@@ -30,7 +30,7 @@ export interface SitePhotoPlayer {
   id: number;
   username: string;
   displayName: string;
-  profileImageName: string | null;
+  profileImageUrl: string | null;
 }
 
 export interface SitePhoto {
@@ -38,7 +38,7 @@ export interface SitePhoto {
   uploaderPlayerId: number;
   uploaderUsername: string;
   uploaderDisplayName: string;
-  uploaderProfileImageName: string | null;
+  uploaderProfileImageUrl: string | null;
   blobName: string;
   imageUrl: string;
   caption: string;
@@ -61,7 +61,7 @@ export interface SiteRoom {
   visitCount: number;
   visitorCount: number;
   cheerCount: number;
-  imageName: string;
+  imageUrl: string | null;
 }
 
 export interface SiteStats {
@@ -71,23 +71,9 @@ export interface SiteStats {
   inventionCount: number;
 }
 
-// Resolve the image-CDN apex for the current host. The site is served
-// from the DorkNet apex (or www.apex) and the server exposes its
-// image-transform pipeline at img.{apex}, signed with the hardcoded p1
-// key id baked into the patched client. Derive the apex from the live
-// host so images load from THIS server's own CDN instead of leaking to
-// real Rec Room (img.rec.net) — which also drops the Azure affinity
-// cookies the browser was rejecting. Localhost dev → img.localhost.
-export function imageApex(): string {
-  if (typeof window === 'undefined') return 'localhost';
-  const host = window.location.host.split(':')[0];
-  if (host === 'localhost' || host.endsWith('.localhost')) return 'localhost';
-  return host.startsWith('www.') ? host.slice(4) : host;
-}
-
-// CDN URL helper for profile images, served from the server's own
-// img.{apex} (see imageApex).
-export function profileImageUrl(name: string | null | undefined, width = 96): string | null {
-  if (!name) return null;
-  return `https://img.${imageApex()}/${encodeURIComponent(name)}?width=${width}&cropSquare=1&sig=p1`;
+// A picture at the width we need. The server sends its address on its own
+// image host, which resizes; `sig=p1` is the signing key id baked into the
+// patched client.
+export function sizedPicture(url: string, width: number, square = false): string {
+  return `${url}?width=${width}${square ? '&cropSquare=1' : ''}&sig=p1`;
 }
