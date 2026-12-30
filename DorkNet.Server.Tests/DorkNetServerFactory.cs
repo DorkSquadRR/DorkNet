@@ -26,12 +26,26 @@ public sealed class DorkNetServerFactory : WebApplicationFactory<Program>
     {
         builder.UseEnvironment("Development");
         builder.UseSetting("Domain:Apex", ApexDomain);
+        // DORKNET_TEST_POSTGRES: run against a real Postgres, one new database per server.
+        var postgres = Environment.GetEnvironmentVariable("DORKNET_TEST_POSTGRES");
+        if (!string.IsNullOrEmpty(postgres))
+        {
+            using (var admin = new Npgsql.NpgsqlConnection($"{postgres};Database=postgres;Pooling=false"))
+            {
+                admin.Open();
+                using var create = new Npgsql.NpgsqlCommand($"CREATE DATABASE t{Path.GetFileName(_dataRoot)} TEMPLATE template0", admin);
+                // WithWebHostBuilder comes through here again for the same data.
+                try { create.ExecuteNonQuery(); } catch (Npgsql.PostgresException ex) when (ex.SqlState == "42P04") { }
+            }
+            builder.UseSetting("Database:Provider", "postgres");
+            builder.UseSetting("ConnectionStrings:Default", $"{postgres};Database=t{Path.GetFileName(_dataRoot)};Maximum Pool Size=20");
+        }
         builder.ConfigureAppConfiguration((_, config) =>
         {
             config.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["AllowedHosts"] = "*",
-                ["Database:Provider"] = "sqlite",
+                ["Database:Provider"] = string.IsNullOrEmpty(postgres) ? "sqlite" : "postgres",
                 ["Database:SqlitePath"] = Path.Combine(_dataRoot, "dorknet-test.db"),
                 ["Domain:Apex"] = ApexDomain,
                 ["Jwt:Secret"] = JwtSecret,

@@ -32,7 +32,6 @@ public class StorefrontsController(
     [HttpGet("api/storefronts/v1/all")]
     [HttpGet("api/storefronts/v2/all")]
     [HttpGet("api/storefronts/v3/all")]
-    [AllowAnonymous]
     public async Task<IActionResult> All()
     {
         var items = await store.GetAllActiveAsync();
@@ -49,7 +48,6 @@ public class StorefrontsController(
     /// item OBJECTS here (the old /all alias) made the whole featured
     /// fetch fail to parse.</summary>
     [HttpGet("api/storefronts/v1/toptoday")]
-    [AllowAnonymous]
     public async Task<IActionResult> TopToday()
     {
         var items = await store.GetRenderableGiftDropItemsAsync();
@@ -68,14 +66,12 @@ public class StorefrontsController(
     /// catalog still comes from /all + /skus. (To add a real carousel later,
     /// emit one row per item with a UNIQUE AdCarouselItemId.)</summary>
     [HttpGet("api/storefronts/v1/adcarouselitems")]
-    [AllowAnonymous]
     public IActionResult AdCarouselItems() => Ok(Array.Empty<object>());
 
     /// <summary>GET api/storefronts/v3/skus — alias for the full
     /// catalog. Some 2020 client paths call this instead of /all
     /// during the watch's "browse all SKUs" flow.</summary>
     [HttpGet("api/storefronts/v3/skus")]
-    [AllowAnonymous]
     public async Task<IActionResult> Skus()
     {
         var items = await store.GetAllActiveAsync();
@@ -86,14 +82,12 @@ public class StorefrontsController(
     /// raw Boolean gate for player-to-player sales. Returning false
     /// disables the beta affordance without lying about catalog state.</summary>
     [HttpGet("api/storefronts/v1/p2p/betaEnabled")]
-    [AllowAnonymous]
     public IActionResult P2PBetaEnabled() => Content("false", "application/json");
 
     /// <summary>GET <c>api/storefronts/v1/trialInvention/duration</c>.
     /// The 2020.12 client's public promise projects the Duration
     /// property from this object, so the wire body is not a bare int.</summary>
     [HttpGet("api/storefronts/v1/trialInvention/duration")]
-    [AllowAnonymous]
     public IActionResult TrialInventionDuration() => Ok(new
     {
         Duration = Math.Max(0, config.GetValue("Store:TrialInventionDurationSeconds", 300)),
@@ -104,7 +98,6 @@ public class StorefrontsController(
     /// seasons; returning an empty list rather than the catch-all so
     /// the deserialiser sees the right shape.</summary>
     [HttpGet("api/storefronts/v3/season")]
-    [AllowAnonymous]
     public async Task<IActionResult> Season()
     {
         var items = await store.GetActiveByStorefrontAsync("season:1");
@@ -115,7 +108,6 @@ public class StorefrontsController(
     /// gift-drop storefront ids. The watch then queries each one via
     /// /giftdropstore/{id} below to render the rotating shelf.</summary>
     [HttpGet("api/storefronts/v3/giftdrop")]
-    [AllowAnonymous]
     public IActionResult GiftDropList() =>
         Ok(StoreService.GetStorefrontDefinitions()
             .Where(s => s.StorefrontType is > 0)
@@ -139,7 +131,6 @@ public class StorefrontsController(
     /// <c>all</c> admin keys.
     /// </summary>
     [HttpGet("api/storefronts/v3/giftdropstore/{id:int}")]
-    [AllowAnonymous]
     public async Task<IActionResult> GiftDropStore(int id)
     {
         var (key, items) = id switch
@@ -386,6 +377,13 @@ public class StorefrontsController(
         public int BalanceAddType { get; set; } = 1;
     }
 
+    /// <summary>What a game may pay out by itself: laser tag tickets
+    /// (<c>ArenaManager.GrantLaserTagTickets</c>) and the loot of two quests
+    /// (<c>LootManager</c>). Tokens are only ever given by the server.</summary>
+    private static readonly int[] GameCurrencies = [1, 100, 101];
+
+    /// <summary>POST <c>api/storefronts/v2/balance</c> — what a player won in a
+    /// game, in one of the <see cref="GameCurrencies"/>.</summary>
     [HttpPost("api/storefronts/v2/balance")]
     [Consumes("application/json", "application/x-www-form-urlencoded", "multipart/form-data")]
     [Authorize]
@@ -393,7 +391,8 @@ public class StorefrontsController(
     {
         var body = await ReadGrantBalanceRewardAsync();
         var pid = this.RequireCurrentPlayerId();
-        var currencyType = body.CurrencyType == 0 ? 2 : body.CurrencyType;
+        var currencyType = body.CurrencyType;
+        if (!GameCurrencies.Contains(currencyType)) return BadRequest(new { Error = "invalid_currency" });
         var modifications = new List<object>();
         var total = 0;
 

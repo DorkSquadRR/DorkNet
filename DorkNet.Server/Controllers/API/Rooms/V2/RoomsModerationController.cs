@@ -25,6 +25,8 @@ namespace DorkNet.Server.Controllers.API.Rooms.V2;
 public class RoomsModerationController(
     DorkNetDbContext db,
     IObjectStorage storage,
+    PlayerPresenceService presence,
+    NotificationService notifications,
     ILogger<RoomsModerationController> logger) : ControllerBase
 {
     private const int PublicAccessibility = 1;
@@ -41,6 +43,77 @@ public class RoomsModerationController(
         var coOwner = await db.RoomRoles.AnyAsync(r =>
             r.RoomId == roomId && r.PlayerId == Me && r.Accepted && r.Role == 0);
         return coOwner ? room : null;
+    }
+
+    /// <summary>The room when I may ban people from it. The client shows its
+    /// ban button from the Moderator role up
+    /// (<c>AccountModelController.HideRoomBanButtonImpl</c>).</summary>
+    private async Task<(RoomEntity? Room, int MyRank)> RequireModeratedRoomAsync(long roomId)
+    {
+        var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId);
+        if (room is null) return (null, 0);
+        var mine = await db.RoomRoles.AsNoTracking()
+            .Where(r => r.RoomId == roomId && r.PlayerId == Me).ToListAsync();
+        var rank = RoomRoleRules.AcceptedRank(room, mine, Me);
+        return rank >= RoomRoleRules.WireModerator ? (room, rank) : (null, rank);
+    }
+
+    /// <summary>The players of a list whose role in the room is below mine:
+    /// nobody bans the owner, themselves or someone of the same role.</summary>
+    private async Task<HashSet<long>> BannableAsync(RoomEntity room, int myRank, IReadOnlyCollection<long> playerIds)
+    {
+        var roles = await db.RoomRoles.AsNoTracking()
+            .Where(r => r.RoomId == room.Id && playerIds.Contains(r.PlayerId)).ToListAsync();
+        return playerIds.Where(id => id != Me && RoomRoleRules.AcceptedRank(room, roles, id) < myRank).ToHashSet();
+    }
+
+    /// <summary>Sends banned players who are inside these rooms to their dorm.
+    /// The ban window says "This will immediately remove them from this room",
+    /// but the game itself only asks the server for the ban.</summary>
+    private async Task RemoveBannedPlayersAsync(params IEnumerable<long> roomIds)
+    {
+        foreach (var roomId in roomIds)
+        {
+            var inside = presence.EnumerateActiveInstances(roomId, includePrivate: true).ToList();
+            if (inside.Count == 0) continue;
+            var ids = inside.SelectMany(i => i.PlayerIds).Distinct().ToList();
+            var banned = await db.RoomBans.AsNoTracking()
+                .Where(b => b.RoomId == roomId && ids.Contains(b.BannedPlayerId)
+                    && (b.Until == null || b.Until > DateTime.UtcNow))
+                .Select(b => b.BannedPlayerId).ToListAsync();
+            foreach (var (room, players) in inside)
+                foreach (var player in players.Intersect(banned))
+                    await notifications.KickPlayerAsync(player, "You were banned from this room.", room.RoomInstanceId);
+        }
+    }
+
+    /// <summary>The rooms one tap in the ban window is about: this one, plus
+    /// whichever of "rooms I moderate" (1), "rooms I co-own" (2) and "rooms I
+    /// created" (4) are ticked. <c>banMask</c> carries the three as flags
+    /// (DCDPJPHBHOA: ThisRoomOnly 0, ModeratedRooms 1, CoOwnedRooms 2,
+    /// CreatedRooms 4), for bans and unbans alike. Dorms are left out: only
+    /// invited players get in, and a dorm has no page to lift the ban.</summary>
+    private async Task<List<(RoomEntity Room, int Rank)>> RoomsForMaskAsync(RoomEntity room, int rank, int mask)
+    {
+        var rooms = new List<(RoomEntity, int)> { (room, rank) };
+        var roles = new List<int>();
+        if ((mask & 1) != 0) roles.Add(RoomRoleRules.StoredModerator);
+        if ((mask & 2) != 0) roles.Add(RoomRoleRules.StoredCoOwner);
+        if (roles.Count == 0 && (mask & 4) == 0) return rooms;
+
+        var created = (mask & 4) != 0;
+        var others = await db.Rooms
+            .Where(r => r.Id != room.Id && r.State == 0 && !r.IsDormRoom
+                && ((created && r.CreatorPlayerId == Me)
+                    || (r.CreatorPlayerId != Me
+                        && db.RoomRoles.Any(x => x.RoomId == r.Id && x.PlayerId == Me && x.Accepted && roles.Contains(x.Role)))))
+            .ToListAsync();
+        var ids = others.Select(r => r.Id).ToList();
+        var mine = await db.RoomRoles.AsNoTracking()
+            .Where(x => ids.Contains(x.RoomId) && x.PlayerId == Me).ToListAsync();
+        rooms.AddRange(others.Select(r =>
+            (r, RoomRoleRules.AcceptedRank(r, mine.Where(x => x.RoomId == r.Id).ToList(), Me))));
+        return rooms;
     }
 
     // ── /modify (general fields) ─────────────────────────────────────────
@@ -205,6 +278,7 @@ public class RoomsModerationController(
             Reason = req.Reason ?? string.Empty,
         });
         await db.SaveChangesAsync();
+        await RemoveBannedPlayersAsync(req.RoomId);
         return Ok(new { Result = 0 });
     }
 
@@ -234,17 +308,15 @@ public class RoomsModerationController(
             });
         }
         await db.SaveChangesAsync();
+        await RemoveBannedPlayersAsync(req.RoomId);
         return Ok(new { Imported = req.Bans.Count });
     }
 
     [HttpGet("api/rooms/v1/roombans/{roomId:long}")]
     public async Task<IActionResult> RoomBansList(long roomId)
     {
-        var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId);
-        if (room is null) return NotFound();
-        // Only owner sees the ban list (admins also via existing
-        // admin endpoints).
-        if (room.CreatorPlayerId != Me) return Forbid();
+        if (!await db.Rooms.AnyAsync(r => r.Id == roomId)) return NotFound();
+        if ((await RequireModeratedRoomAsync(roomId)).Room is null) return Forbid();
         var rows = await db.RoomBans
             .Where(b => b.RoomId == roomId && (b.Until == null || b.Until > DateTime.UtcNow))
             .OrderByDescending(b => b.CreatedAt)
@@ -334,7 +406,6 @@ public class RoomsModerationController(
     /// 0=Visitor, 5=Member, 10=Mod, 20=Host, 30=Owner. Room creator
     /// is always Owner; everyone else defaults to Visitor.</summary>
     [HttpPost("api/rooms/v1/roomRolePermissions")]
-    [AllowAnonymous]
     public async Task<IActionResult> RoomRolePermissions(
         [FromBody] RoomRolePermissionRequest? body,
         [FromForm(Name = "RoomId")] long? roomIdForm,
@@ -990,6 +1061,9 @@ public class RoomsModerationController(
         });
     }
 
+    /// <summary>Hand the room to one of its co-owners: the client offers only
+    /// those ("Add co-owners…" when there are none). Only the creator may, and
+    /// stays on as a co-owner.</summary>
     [HttpPost("rooms/{roomId:long}/creator")]
     [HttpPut("rooms/{roomId:long}/creator")]
     [HttpPost("roomserver/rooms/{roomId:long}/creator")]
@@ -998,15 +1072,32 @@ public class RoomsModerationController(
     [RecNetEnvelope]
     public async Task<IActionResult> BareCreator(long roomId)
     {
-        var creatorId = await ReadBareLongAsync(
+        var newCreator = await ReadBareLongAsync(
             "creatorAccountId", "CreatorAccountId",
             "creatorPlayerId", "CreatorPlayerId",
             "accountId", "AccountId",
             "value", "Value");
-        if (creatorId is null or <= 0) return BadRequest(new { error = "missing_creator" });
-        var exists = await db.Players.AnyAsync(p => p.Id == creatorId.Value);
-        if (!exists) return NotFound(new { error = "creator_not_found", creatorId });
-        return await ApplyAndReturn(roomId, r => r.CreatorPlayerId = creatorId.Value);
+        if (newCreator is null or <= 0) return BadRequest(new { error = "missing_creator" });
+        var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId);
+        if (room is null) return NotFound();
+        if (room.CreatorPlayerId != Me) return Forbid();
+        if (room.IsDormRoom) return BadRequest(new { error = "A dorm room can't be given away." });
+        if (newCreator == Me) return Ok(await BuildRoomDetailsAsync(room));
+
+        var rows = await db.RoomRoles
+            .Where(r => r.RoomId == roomId && (r.PlayerId == Me || r.PlayerId == newCreator)).ToListAsync();
+        if (RoomRoleRules.AcceptedRank(room, rows, newCreator.Value) != RoomRoleRules.WireCoOwner)
+            return BadRequest(new { error = "Only a co-owner can become the creator." });
+        db.RoomRoles.RemoveRange(rows);
+        db.RoomRoles.Add(new RoomRoleEntity
+        {
+            RoomId = roomId, PlayerId = Me, Role = RoomRoleRules.StoredCoOwner,
+            Accepted = true, GrantedByPlayerId = newCreator.Value, GrantedAt = DateTime.UtcNow,
+        });
+        room.CreatorPlayerId = newCreator.Value;
+        room.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        return Ok(await BuildRoomDetailsAsync(room));
     }
 
     [HttpPost("rooms/{roomId:long}/allow_new_users")]
@@ -1795,21 +1886,22 @@ public class RoomsModerationController(
     /// NLDBPDCNNCF.txt:12920). The old <c>[FromBody] BareBanRequest</c>
     /// rejected the form body with 415 before the handler ran, and named
     /// PlayerId/BanType — keys the client never sends — so in-room bans
-    /// never persisted. No response reader is attached at the call site
-    /// (plain BDBHCEGKGDC dispatch, :13065), so the ack shape is free.
+    /// never persisted. The untyped BDBHCEGKGDC (:13065) still reads
+    /// <c>success</c> from the reply, see <see cref="RecNetEnvelopeAttribute"/>.
     /// </summary>
     [HttpPost("rooms/{roomId:long}/bans")]
     [HttpPost("roomserver/rooms/{roomId:long}/bans")]
+    [RecNetEnvelope]
     [Consumes("application/x-www-form-urlencoded", "multipart/form-data", "application/json")]
     public async Task<IActionResult> BareBan(long roomId)
     {
-        var room = await RequireOwnedRoomAsync(roomId);
+        var (room, rank) = await RequireModeratedRoomAsync(roomId);
         if (room is null) return NotFound();
 
         var payload = await ReadPayloadAsync();
-        // banMask IS the BanType enum on the wire. Default 1 (Permanent):
-        // the in-room panel's only ban action is a permanent ban.
-        var banType = IntValue(payload, "banMask", "banType", "type", "BanType") ?? 1;
+        var mask = IntValue(payload, "banMask") ?? 0;
+        // Every ban of this window lasts until somebody lifts it.
+        var banType = IntValue(payload, "banType", "type", "BanType") ?? 1;
         var reason = RawValue(payload, "reason", "Reason") ?? string.Empty;
         DateTime? until = DateTime.TryParse(Value(payload, "until", "Until"), out var parsedUntil)
             ? (DateTime?)parsedUntil.ToUniversalTime()
@@ -1823,46 +1915,57 @@ public class RoomsModerationController(
             .Distinct()
             .ToList();
         if (ids.Count == 0) return BadRequest(new { error = "missing_player" });
+        var here = await BannableAsync(room, rank, ids);
+        if (here.Count == 0) return Forbid();
 
-        var existing = await db.RoomBans
-            .Where(b => b.RoomId == roomId && ids.Contains(b.BannedPlayerId))
-            .ToListAsync();
-        foreach (var id in ids)
+        var rooms = await RoomsForMaskAsync(room, rank, mask);
+        foreach (var (target, myRank) in rooms)
         {
-            // Re-banning an already-banned player updates the row rather than
-            // stacking duplicates — the panel re-sends the whole selection.
-            var row = existing.FirstOrDefault(b => b.BannedPlayerId == id);
-            if (row is null)
+            var allowed = target.Id == roomId ? here : await BannableAsync(target, myRank, ids);
+            var existing = await db.RoomBans
+                .Where(b => b.RoomId == target.Id && allowed.Contains(b.BannedPlayerId))
+                .ToListAsync();
+            foreach (var id in allowed)
             {
-                db.RoomBans.Add(new RoomBanEntity
+                // Re-banning an already-banned player updates the row rather than
+                // stacking duplicates — the panel re-sends the whole selection.
+                var row = existing.FirstOrDefault(b => b.BannedPlayerId == id);
+                if (row is null)
                 {
-                    RoomId = roomId,
-                    BannedPlayerId = id,
-                    BannedByPlayerId = Me,
-                    BanType = banType,
-                    Until = until,
-                    Reason = reason.Length > 512 ? reason[..512] : reason,
-                });
-            }
-            else
-            {
-                row.BanType = banType;
-                row.Until = until;
-                if (reason.Length > 0) row.Reason = reason.Length > 512 ? reason[..512] : reason;
+                    db.RoomBans.Add(new RoomBanEntity
+                    {
+                        RoomId = target.Id,
+                        BannedPlayerId = id,
+                        BannedByPlayerId = Me,
+                        BanType = banType,
+                        Until = until,
+                        Reason = reason.Length > 512 ? reason[..512] : reason,
+                    });
+                }
+                else
+                {
+                    row.BanType = banType;
+                    row.Until = until;
+                    if (reason.Length > 0) row.Reason = reason.Length > 512 ? reason[..512] : reason;
+                }
             }
         }
         await db.SaveChangesAsync();
-        return Ok(new { Result = 0, Banned = ids.Count });
+        await RemoveBannedPlayersAsync(rooms.Select(r => r.Room.Id));
+        return Ok(new { Result = 0, Banned = here.Count });
     }
 
     [HttpDelete("rooms/{roomId:long}/bans/{playerId:long}")]
     [HttpDelete("roomserver/rooms/{roomId:long}/bans/{playerId:long}")]
+    [RecNetEnvelope]
     public async Task<IActionResult> BareUnban(long roomId, long playerId)
     {
-        var room = await RequireOwnedRoomAsync(roomId);
+        var (room, rank) = await RequireModeratedRoomAsync(roomId);
         if (room is null) return NotFound();
+        var mask = IntValue(await ReadPayloadAsync(), "banMask") ?? 0;
+        var ids = (await RoomsForMaskAsync(room, rank, mask)).Select(t => t.Room.Id).ToList();
         var rows = await db.RoomBans
-            .Where(b => b.RoomId == roomId && b.BannedPlayerId == playerId)
+            .Where(b => ids.Contains(b.RoomId) && b.BannedPlayerId == playerId)
             .ToListAsync();
         if (rows.Count == 0) return Ok(new { Removed = 0 });
         db.RoomBans.RemoveRange(rows);
@@ -1880,10 +1983,11 @@ public class RoomsModerationController(
     /// available on the legacy <c>api/rooms/v1/importroombans</c>.</summary>
     [HttpPost("rooms/{roomId:long}/bans/import")]
     [HttpPost("roomserver/rooms/{roomId:long}/bans/import")]
+    [RecNetEnvelope]
     [Consumes("application/x-www-form-urlencoded", "multipart/form-data", "application/json")]
     public async Task<IActionResult> BareBansImport(long roomId)
     {
-        var target = await RequireOwnedRoomAsync(roomId);
+        var (target, rank) = await RequireModeratedRoomAsync(roomId);
         if (target is null) return NotFound();
 
         var payload = await ReadPayloadAsync();
@@ -1893,10 +1997,8 @@ public class RoomsModerationController(
         if (sourceRoomId <= 0) return BadRequest(new { error = "missing_source_room" });
         if (sourceRoomId == roomId) return Ok(new { Imported = 0 });
 
-        // Owner-gate BOTH rooms — importing bulk-reads the source room's ban
-        // list, which is owner-only information (see RoomBansList).
-        var source = await RequireOwnedRoomAsync(sourceRoomId);
-        if (source is null) return Forbid();
+        // Both rooms: importing reads the other room's ban list.
+        if ((await RequireModeratedRoomAsync(sourceRoomId)).Room is null) return Forbid();
 
         var sourceBans = await db.RoomBans
             .Where(b => b.RoomId == sourceRoomId)
@@ -1906,10 +2008,11 @@ public class RoomsModerationController(
             .Select(b => b.BannedPlayerId)
             .ToListAsync());
 
+        var allowed = await BannableAsync(target, rank, sourceBans.Select(b => b.BannedPlayerId).Distinct().ToList());
         var imported = 0;
         foreach (var b in sourceBans)
         {
-            if (!seen.Add(b.BannedPlayerId)) continue;
+            if (!allowed.Contains(b.BannedPlayerId) || !seen.Add(b.BannedPlayerId)) continue;
             db.RoomBans.Add(new RoomBanEntity
             {
                 RoomId = roomId,
@@ -1921,7 +2024,11 @@ public class RoomsModerationController(
             });
             imported++;
         }
-        if (imported > 0) await db.SaveChangesAsync();
+        if (imported > 0)
+        {
+            await db.SaveChangesAsync();
+            await RemoveBannedPlayersAsync(roomId);
+        }
         return Ok(new { Imported = imported });
     }
 

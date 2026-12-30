@@ -1,10 +1,10 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Binding;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
+using DorkNet.Server.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -54,26 +54,14 @@ namespace DorkNet.Server.Controllers.Link;
 /// <c>varchar(1024)</c> constraint at <c>SaveChanges</c>.</para>
 /// </summary>
 [ApiController]
-public class LinkController(DorkNetDbContext db, ILogger<LinkController> logger) : ControllerBase
+public class LinkController(DorkNetDbContext db, DomainConfig domain, ILogger<LinkController> logger) : ControllerBase
 {
-    private const string ActionPrefix = "actionlink:";
     private const string DataPrefix = "datalink:";
 
     /// <summary>Unambiguous uppercase alphabet — no O/0/I/1 — because action
     /// codes are read aloud and re-typed into
     /// <c>ActionCodeConsumptionModel</c>'s input field.</summary>
     private const string Alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-
-    /// <summary><c>PlayerSettingEntity.Value</c> is <c>[MaxLength(1024)]</c>.</summary>
-    private const int ValueLimit = 1024;
-
-    /// <summary><c>RecRoom.Sharing.CBKKGBIJHAL</c> (2023.06.21 dump.cs:1248232):
-    /// Unknown=-1, Friend=0, Referral=1, Meetup=2, Club=3, PlayerEvent=4,
-    /// Room=5, Influencer=6, Photo=7. Confirmed live at the consume call sites
-    /// — RoomCode passes <c>030 Move r8, 5</c>
-    /// (RoomCode_NestedType_IBLIEDEHMPI.txt:175) and ClubCode passes
-    /// <c>029 Move r8, 3</c> (ClubCode_NestedType_EAGCMJOEANN.txt:85).</summary>
-    private const int CodeTypeReferral = 1;
 
     // ── actionlink ────────────────────────────────────────────────────────────
 
@@ -89,7 +77,10 @@ public class LinkController(DorkNetDbContext db, ILogger<LinkController> logger)
     ///
     /// <para>The issuing method is
     /// <c>FGLDKEJLAKB&lt;System.String&gt; PCNPNDPAFLK(...)</c> (:860), so the
-    /// body is a <b>bare JSON string</b> — the code itself. <c>Ok(string)</c>
+    /// body is a <b>bare JSON string</b>: a link with the code as <c>a</c>.
+    /// The client reads the code out of it (<c>ActionCode.ActionUrlToCode</c>
+    /// takes the value of <c>a</c> from what follows the question mark), and
+    /// shows nothing at all when there is none. <c>Ok(string)</c>
     /// would go out as unquoted <c>text/plain</c> via
     /// <c>StringOutputFormatter</c>, which the client's String formatter
     /// cannot read, hence the explicit <c>Content(JsonSerializer.Serialize(…))</c>
@@ -115,21 +106,21 @@ public class LinkController(DorkNetDbContext db, ILogger<LinkController> logger)
         };
 
         var encoded = JsonSerializer.Serialize(payload);
-        if (encoded.Length > ValueLimit)
+        if (encoded.Length > ActionLink.ValueLimit)
         {
             logger.LogWarning(
                 "[link] actionlink payload too large player={PlayerId} codeType={CodeType} bytes={Length} limit={Limit}",
-                me, req.CodeType, encoded.Length, ValueLimit);
+                me, req.CodeType, encoded.Length, ActionLink.ValueLimit);
             return BadRequest(new { Error = "Action link data is too large to store." });
         }
 
-        var code = await ReserveCodeAsync(ActionPrefix, 8);
+        var code = await ReserveCodeAsync(ActionLink.KeyPrefix, 8);
         if (code is null) return StatusCode(StatusCodes.Status503ServiceUnavailable);
 
         db.PlayerSettings.Add(new PlayerSettingEntity
         {
             PlayerId = me,
-            Key = ActionPrefix + code,
+            Key = ActionLink.KeyPrefix + code,
             Value = encoded,
         });
         await db.SaveChangesAsync();
@@ -137,7 +128,7 @@ public class LinkController(DorkNetDbContext db, ILogger<LinkController> logger)
         logger.LogInformation(
             "[link] actionlink created code={Code} player={PlayerId} codeType={CodeType} validHours={ValidHours} maxCount={MaxCount}",
             code, me, req.CodeType, req.ValidHours, req.MaxCount);
-        return Content(JsonSerializer.Serialize(code), "application/json");
+        return Content(JsonSerializer.Serialize(domain.Url("", $"/?a={code}")), "application/json");
     }
 
     /// <summary>GET <c>actionlink/{code}</c> — peek at a code without spending
@@ -159,12 +150,9 @@ public class LinkController(DorkNetDbContext db, ILogger<LinkController> logger)
     [AllowAnonymous]
     public async Task<IActionResult> ActionLinkGet(string code)
     {
-        var row = await FindAsync(ActionPrefix, code);
-        var payload = Decode(row);
-        if (row is null || payload is null) return Ok(ActionLinkResult(0, string.Empty, false));
+        if (await db.FindActionLinkAsync(code) is not { } link) return Ok(ActionLinkResult(0, string.Empty, false));
 
-        var valid = IsUsable(payload);
-        return Ok(ActionLinkResult((int)row.PlayerId, valid ? payload.Data : string.Empty, valid));
+        return Ok(ActionLinkResult((int)link.CreatorId, link.IsUsable ? link.Payload.Data : string.Empty, link.IsUsable));
     }
 
     /// <summary>POST <c>actionlink/{code}/consume</c> — redeem a code.
@@ -205,41 +193,38 @@ public class LinkController(DorkNetDbContext db, ILogger<LinkController> logger)
         // The client sends the code in the path AND as the `id` field; prefer
         // the path, fall back to the field.
         var wanted = string.IsNullOrWhiteSpace(code) ? req.Id : code;
-        var row = await FindAsync(ActionPrefix, wanted);
-        var payload = Decode(row);
-        if (row is null || payload is null)
+        if (await db.FindActionLinkAsync(wanted) is not { } link)
         {
-            logger.LogInformation("[link] actionlink consume miss code={Code}", Normalize(wanted));
+            logger.LogInformation("[link] actionlink consume miss code={Code}", ActionLink.Normalize(wanted));
             return Ok(ActionLinkResult(0, string.Empty, false));
         }
 
-        if (!IsUsable(payload) || payload.CodeType != req.CodeType)
+        var payload = link.Payload;
+        if (!link.IsUsable || payload.CodeType != req.CodeType)
         {
             logger.LogInformation(
                 "[link] actionlink consume rejected code={Code} storedType={StoredType} askedType={AskedType} uses={Uses}/{MaxCount} expires={Expires}",
-                Normalize(wanted), payload.CodeType, req.CodeType, payload.Uses, payload.MaxCount, payload.ExpiresAt);
-            return Ok(ActionLinkResult((int)row.PlayerId, string.Empty, false));
+                ActionLink.Normalize(wanted), payload.CodeType, req.CodeType, payload.Uses, payload.MaxCount, payload.ExpiresAt);
+            return Ok(ActionLinkResult((int)link.CreatorId, string.Empty, false));
         }
 
-        payload.Uses++;
         // AutoRenewHours present ⇒ the code renews rather than ages out.
         // Clamped: this route is anonymous and the value is client-supplied,
         // so an unbounded renewal would let anyone holding the code extend
         // its life indefinitely past what the creator chose.
-        if (req.ValidHours is > 0)
-            payload.ExpiresAt = DateTime.UtcNow.AddHours(Math.Min(req.ValidHours.Value, 720));
-
-        var encoded = JsonSerializer.Serialize(payload);
-        if (encoded.Length <= ValueLimit) row.Value = encoded;
+        link.Use(req.ValidHours is > 0 ? Math.Min(req.ValidHours.Value, 720) : null);
 
         var consumer = this.CurrentPlayerId();
-        await CreditReferralAsync(payload, row.PlayerId, consumer, req.NewPlayer);
+        await CreditReferralAsync(payload, link.CreatorId, consumer, req.NewPlayer);
+        // The game befriends the two with a request of its own after this.
+        if (consumer is { } user && payload.CodeType is ActionLink.Friend or ActionLink.Referral)
+            await db.RememberCodeOfAsync(user, link.CreatorId);
         await db.SaveChangesAsync();
 
         logger.LogInformation(
             "[link] actionlink consumed code={Code} creator={Creator} consumer={Consumer} type={CodeType} uses={Uses} newPlayer={NewPlayer} newInstall={NewInstall}",
-            Normalize(wanted), row.PlayerId, consumer ?? 0, payload.CodeType, payload.Uses, req.NewPlayer, req.NewInstall);
-        return Ok(ActionLinkResult((int)row.PlayerId, payload.Data, true));
+            ActionLink.Normalize(wanted), link.CreatorId, consumer ?? 0, payload.CodeType, payload.Uses, req.NewPlayer, req.NewInstall);
+        return Ok(ActionLinkResult((int)link.CreatorId, payload.Data, true));
     }
 
     // ── datalink ──────────────────────────────────────────────────────────────
@@ -263,11 +248,11 @@ public class LinkController(DorkNetDbContext db, ILogger<LinkController> logger)
     {
         var me = this.RequireCurrentPlayerId();
         var data = req.Data ?? string.Empty;
-        if (data.Length > ValueLimit)
+        if (data.Length > ActionLink.ValueLimit)
         {
             logger.LogWarning(
                 "[link] datalink payload too large player={PlayerId} bytes={Length} limit={Limit}",
-                me, data.Length, ValueLimit);
+                me, data.Length, ActionLink.ValueLimit);
             return BadRequest(new { Error = "Data link payload is too large to store." });
         }
 
@@ -301,24 +286,12 @@ public class LinkController(DorkNetDbContext db, ILogger<LinkController> logger)
     [AllowAnonymous]
     public async Task<IActionResult> DataLinkGet(string code)
     {
-        var row = await FindAsync(DataPrefix, code);
+        var key = DataPrefix + ActionLink.Normalize(code);
+        var row = await db.PlayerSettings.FirstOrDefaultAsync(s => s.Key == key);
         return Ok(new { Data = row?.Value ?? string.Empty });
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────
-
-    /// <summary>Codes are stored uppercase so a player who types their share
-    /// code in lowercase still redeems it.</summary>
-    private static string Normalize(string? code)
-        => (code ?? string.Empty).Trim().ToUpperInvariant();
-
-    private Task<PlayerSettingEntity?> FindAsync(string prefix, string? code)
-    {
-        var normalized = Normalize(code);
-        if (normalized.Length == 0) return Task.FromResult<PlayerSettingEntity?>(null);
-        var key = prefix + normalized;
-        return db.PlayerSettings.FirstOrDefaultAsync(s => s.Key == key);
-    }
 
     /// <summary>Generates a code that is free across every player's rows (the
     /// unique index is on <c>(PlayerId, Key)</c>, but a code has to be globally
@@ -344,27 +317,6 @@ public class LinkController(DorkNetDbContext db, ILogger<LinkController> logger)
         return new string(chars);
     }
 
-    private ActionLinkPayload? Decode(PlayerSettingEntity? row)
-    {
-        if (row is null) return null;
-        try
-        {
-            return JsonSerializer.Deserialize<ActionLinkPayload>(row.Value);
-        }
-        catch (JsonException ex)
-        {
-            logger.LogWarning(ex, "[link] unreadable action-link row id={RowId} key={Key}", row.Id, row.Key);
-            return null;
-        }
-    }
-
-    private static bool IsUsable(ActionLinkPayload payload)
-    {
-        if (payload.ExpiresAt is { } expiry && expiry <= DateTime.UtcNow) return false;
-        if (payload.MaxCount is { } max && payload.Uses >= max) return false;
-        return true;
-    }
-
     /// <summary>Records "<c>consumer</c> was referred by <c>creator</c>" in the
     /// shape <c>IncentivizedReferralsController</c> already reads
     /// (<c>referral:credited:{inviterId}:{inviteeId}</c>, counted by key prefix
@@ -375,7 +327,7 @@ public class LinkController(DorkNetDbContext db, ILogger<LinkController> logger)
     private async Task CreditReferralAsync(
         ActionLinkPayload payload, long creatorId, long? consumerId, bool newPlayer)
     {
-        if (payload.CodeType != CodeTypeReferral) return;
+        if (payload.CodeType != ActionLink.Referral) return;
         if (!newPlayer) return;
         if (consumerId is not { } consumer || consumer == creatorId) return;
 
@@ -397,20 +349,6 @@ public class LinkController(DorkNetDbContext db, ILogger<LinkController> logger)
         Data = data,
         IsValid = isValid,
     };
-
-    /// <summary>Everything the client told us at create time, packed into the
-    /// single <c>PlayerSettings.Value</c> string. Keys are one character each
-    /// to leave as much of the 1024-character budget as possible for
-    /// <see cref="Data"/>.</summary>
-    private sealed class ActionLinkPayload
-    {
-        [JsonPropertyName("d")] public string Data { get; set; } = string.Empty;
-        [JsonPropertyName("e")] public DateTime? ExpiresAt { get; set; }
-        [JsonPropertyName("m")] public int? MaxCount { get; set; }
-        [JsonPropertyName("u")] public int Uses { get; set; }
-        [JsonPropertyName("t")] public int CodeType { get; set; }
-        [JsonPropertyName("x")] public long? ExtraDataId { get; set; }
-    }
 }
 
 /// <summary>Form fields of <c>POST actionlink</c> — CKBKHENHCAN.txt:1234

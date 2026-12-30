@@ -210,6 +210,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ClubService>();
         services.AddScoped<LevelService>();
         services.AddScoped<StoreService>();
+        services.AddSingleton<GameRewardLimit>();
+        services.AddScoped<RoomEntryService>();
         services.AddScoped<SystemNotificationService>();
         services.AddScoped<VoteKickService>();
         services.AddScoped<QuestRewardService>();

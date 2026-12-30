@@ -35,6 +35,7 @@ public class AvatarGiftsController(
     LevelService level,
     StoreService store,
     QuestRewardService questRewards,
+    GameRewardLimit limit,
     PlayerPresenceService presence) : ControllerBase
 {
     [HttpGet("api/avatar/v2/gifts")]
@@ -93,6 +94,7 @@ public class AvatarGiftsController(
         [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] GenerateGiftRequest? req)
     {
         var pid = this.RequireCurrentPlayerId();
+        if (!limit.Allows(pid)) return StatusCode(StatusCodes.Status429TooManyRequests);
         var isGameGift = req?.IsGameGift ?? false;
         var rng = new Random();
 

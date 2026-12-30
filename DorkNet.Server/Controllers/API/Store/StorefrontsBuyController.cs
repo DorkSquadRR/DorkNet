@@ -65,6 +65,11 @@ public class StorefrontsBuyController(
         public int GiftContext { get; set; }
     }
 
+    /// <summary>What the shop, inventions and season tiers cost. Which currency
+    /// a purchase takes is never up to the request: laser tag tickets are paid
+    /// out on the game's word.</summary>
+    private const int Tokens = 2;
+
     /// <summary>Why a purchase went through or didn't (client enum
     /// <c>DCFKEFHJAGC/CABBDKFODEC</c>). The shop screens read it from the
     /// first balance update and show the matching message for anything but
@@ -219,6 +224,7 @@ public class StorefrontsBuyController(
         // Tiers that aren't seeded as StoreItems still cost the catalogue
         // default so the button isn't free on a bare install.
         var cost = Math.Max(0, item?.Price ?? StoreService.StoreItemPrice);
+        req.CurrencyType = item?.CurrencyType ?? Tokens;
 
         var balance = await level.GetBalanceAsync(pid, req.CurrencyType);
         // Stale-price guard: the client sends the price its tile showed.
@@ -246,6 +252,9 @@ public class StorefrontsBuyController(
         if (req is null) return BadRequest("missing body");
         var pid = Me;
         var eliteKey = $"seasonElite:{req.StorefrontType}";
+        var item = await db.StoreItems
+            .FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
+        req.CurrencyType = item?.CurrencyType ?? Tokens;
         var balance = await level.GetBalanceAsync(pid, req.CurrencyType);
 
         // Already upgraded — ack without charging again so a replayed tap
@@ -253,8 +262,6 @@ public class StorefrontsBuyController(
         if (await db.ObjectiveProgress.AnyAsync(o => o.PlayerId == pid && o.Key == eliteKey))
             return Ok(BalanceUpdateResponse(balance, req.CurrencyType));
 
-        var item = await db.StoreItems
-            .FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
         var cost = Math.Max(0, item?.Price ?? StoreService.StoreItemPrice);
         if (req.RequestedPrice is long requested && requested != cost)
             return Ok(Refused(balance, req.CurrencyType, PurchaseResult.PriceChanged));
@@ -421,9 +428,9 @@ public class StorefrontsBuyController(
     [HttpPost("api/storefronts/v2/buyInvention")]
     public async Task<IActionResult> BuyInvention(
         [FromQuery] long inventionId,
-        [FromQuery] long? requestedPrice = null,
-        [FromQuery] int currencyType = 2)
+        [FromQuery] long? requestedPrice = null)
     {
+        const int currencyType = Tokens;
         var pid = Me;
         var balance = await level.GetBalanceAsync(pid, currencyType);
         var inv = await db.Inventions.FirstOrDefaultAsync(
@@ -500,11 +507,9 @@ public class StorefrontsBuyController(
     /// <summary>POST <c>api/storefronts/v1/buyForFreeGiftButton</c> — the
     /// in-room "free gift button" gadget handing an item to whoever pressed it.
     ///
-    /// The handler bound <c>[FromQuery] currencyType/price</c> while the client
-    /// sends everything in the JSON body, so the requested item id never
-    /// arrived and a hardcoded 25-token "FreeGiftButton" package was inserted
-    /// instead — the gadget paid out the wrong reward on every press. Now the
-    /// body is read and the requested StoreItems row is granted directly.
+    /// Whoever sends this pays <c>Count</c> times the shop price.
+    /// <c>RequestedPrice</c> is the total the dialog showed, and only says
+    /// whether that is out of date.
     ///
     /// The value is the plain <c>BalanceResponseDTO</c>
     /// (<c>DCFKEFHJAGC.txt:6008/6055</c>) whose contract is exactly
@@ -516,28 +521,27 @@ public class StorefrontsBuyController(
     [RecNetEnvelope(Noun = "item")]
     public async Task<IActionResult> BuyForFreeGiftButton(
         [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))]
-        FreeGiftButtonRequest req,
-        [FromQuery] int currencyType = 2)
+        FreeGiftButtonRequest req)
     {
+        const int currencyType = Tokens;
         var pid = Me;
         var balance = await level.GetBalanceAsync(pid, currencyType);
         var item = await db.StoreItems
             .FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
-        if (item is null) return NotFound();
+        if (item is null || item.CurrencyType != Tokens || item.AvailableUntil <= DateTime.UtcNow) return NotFound();
 
-        // RequestedPrice is what the gadget quoted, and it is the total for the
-        // press — the gadget is normally free, so the item's catalogue price is
-        // deliberately NOT charged here. CouponConsumablePlayerMappingId is
-        // carried by the DTO but there is no coupon-mapping table to redeem it
-        // against yet, so it is accepted and ignored.
-        var price = Math.Max(0, req.RequestedPrice ?? 0);
+        if (req.Count is < 1 or > 50) return BadRequest(new { Error = "invalid_count" });
+        // CouponConsumablePlayerMappingId is carried by the DTO but there is no
+        // coupon-mapping table to redeem it against, so it is ignored.
+        var price = item.Price * req.Count;
+        if (req.RequestedPrice is { } shown && shown < price) return Conflict(new { Error = "price_changed" });
         if (balance < price) return Conflict(new { Error = "insufficient_funds" });
         var newBalance = price == 0
             ? balance
             : await level.GrantCurrencyAsync(pid, currencyType, -price,
                 $"freeGiftButton:{item.Slug}");
 
-        await store.GiveAsync(pid, item.Slug, Math.Clamp(req.Count, 1, 50));
+        await store.GiveAsync(pid, item.Slug, req.Count);
         return Ok(BalanceResponse(newBalance, currencyType));
     }
 
@@ -572,9 +576,9 @@ public class StorefrontsBuyController(
     [HttpGet("api/storefronts/v1/buyProgressionEventXpBoost")]
     public async Task<IActionResult> BuyProgressionEventXpBoost(
         [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))]
-        ProgressionEventXpBoostRequest req,
-        [FromQuery] int currencyType = 2)
+        ProgressionEventXpBoostRequest req)
     {
+        const int currencyType = Tokens;
         var pid = Me;
         // Price and XP come from the catalogue the sheet was built from. The
         // client's figures only tell us whether its sheet is out of date.
@@ -654,9 +658,9 @@ public class StorefrontsBuyController(
     [RecNetEnvelope(Noun = "item")]
     public async Task<IActionResult> BuyPurchaseReminder(
         [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))]
-        PurchaseReminderRequest req,
-        [FromQuery] int currencyType = 2)
+        PurchaseReminderRequest req)
     {
+        const int currencyType = Tokens;
         var pid = Me;
         var balance = await level.GetBalanceAsync(pid, currencyType);
         var item = await db.StoreItems

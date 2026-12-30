@@ -513,7 +513,10 @@ public class PlaylistsController(
         Dictionary<long, IReadOnlyList<RoomSceneEntity>> scenesByRoom = new();
         if (roomIds.Count > 0)
         {
-            var roomRows = await db.Rooms.Where(r => roomIds.Contains(r.Id)).ToListAsync();
+            // A private room is only listed for its owner.
+            var me = this.CurrentPlayerId();
+            var roomRows = await db.Rooms.Where(r => roomIds.Contains(r.Id) && r.State == 0
+                && (r.Accessibility != 0 || r.CreatorPlayerId == me)).ToListAsync();
             var byId = roomRows.ToDictionary(r => r.Id);
             memberRooms = roomIds
                 .Select(rid => byId.TryGetValue(rid, out var r) ? r : null)

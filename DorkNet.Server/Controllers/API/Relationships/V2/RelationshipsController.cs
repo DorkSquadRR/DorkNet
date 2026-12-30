@@ -52,6 +52,7 @@ public class RelationshipsController(
     DorkNetDbContext db,
     NotificationService notifications,
     SystemNotificationService systemNotifications,
+    PlayerPresenceService presence,
     ServerSettingsService settings) : ControllerBase
 {
     // RelationshipType — int values match Relationship.RelationshipType
@@ -320,7 +321,17 @@ public class RelationshipsController(
         if (pair.Any(r => r.Status == EntityStatus.Blocked) ||
             pair.Any(r => r.Status == EntityStatus.Friend))
             return Ok(BuildMerged(me, id, pair));
+        if (!pair.Any(r => r.RequesterId == id && r.Status == EntityStatus.PendingSent) && !IsNextTo(me, id)
+            && !await db.HasUsedCodeOfAsync(me, id))
+            return await SendFriendRequest(id);
+        return await BecomeFriendsAsync(me, id, pair);
+    }
 
+    private bool IsNextTo(long me, long other) =>
+        presence.GetRoom(me) is { } here && presence.GetRoom(other)?.RoomInstanceId == here.RoomInstanceId;
+
+    private async Task<ActionResult> BecomeFriendsAsync(long me, long id, List<RelationshipEntity> pair)
+    {
         // Promote the caller's own row (preference-only or pending) to Friend,
         // or create one if none exists.
         var existing = pair.FirstOrDefault(r => r.RequesterId == me);
@@ -523,22 +534,24 @@ public class RelationshipsController(
         });
     }
 
+    /// <summary>What the game does with a friend code
+    /// (<c>EEGNOHOELBG.DNLKIEDONFP</c>, called by the friend journey
+    /// <c>LOOIFAJAIHG</c>): both are friends at once, because whoever made the
+    /// code has agreed by handing it out. Anything but a friend in the answer
+    /// shows "Failed to add player as friend using code". The game doesn't
+    /// redeem friend codes at the link host, so the use is counted here.</summary>
     [HttpPost("api/relationships/v1/addfriendwithcode")]
     [HttpGet("api/relationships/v1/addfriendwithcode")]
     public async Task<ActionResult> AddFriendWithCode([FromQuery] string? code, [FromForm] string? formCode)
     {
-        var raw = (code ?? formCode ?? string.Empty).Trim();
-        if (raw.Length == 0) return Ok(EmptyRelationship(0));
-        long? id = long.TryParse(raw, out var parsed) ? parsed : null;
-        if (id is null)
-        {
-            id = await db.Players
-                .Where(p => p.Username == raw)
-                .Select(p => (long?)p.Id)
-                .FirstOrDefaultAsync();
-        }
-        if (id is not long playerId) return Ok(EmptyRelationship(0));
-        return await AddFriend(playerId);
+        if (await db.FindActionLinkAsync(code ?? formCode) is not { IsUsable: true, Payload.CodeType: ActionLink.Friend } link
+            || link.CreatorId == CurrentPlayerId)
+            return Ok(EmptyRelationship(0));
+
+        link.Use();
+        await db.RememberCodeOfAsync(CurrentPlayerId, link.CreatorId);
+        await db.SaveChangesAsync();
+        return await AddFriend(link.CreatorId);
     }
 
     // ── helpers ──────────────────────────────────────────────────────

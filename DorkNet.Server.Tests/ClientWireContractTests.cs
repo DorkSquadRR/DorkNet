@@ -349,13 +349,15 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
                 PlayerId = w.Me, Key = $"roomcomment:{w.Room.Id}:{w.CommentId}",
                 Value = JsonSerializer.Serialize(new { Message = "hi", CreatedAt = now }),
             });
-            db.Add(new RoomRoleEntity { RoomId = w.Room.Id, PlayerId = w.Other, Role = 20 });
+            db.Add(new RoomRoleEntity { RoomId = w.Room.Id, PlayerId = w.Other, Role = RoomRoleRules.StoredCoOwner, Accepted = true });
             await db.SaveChangesAsync();
             await w.ArrangeAsync(db, path);
             if (path.Contains("/xpboosts/") || path.EndsWith("buyProgressionEventXpBoost"))
             {
-                using var boosts = JsonDocument.Parse(await client.GetStringAsync(
-                    $"http://api.{apex}/api/progressionEvents/{ProgressionEvent}/xpboosts"));
+                using var ask = new HttpRequestMessage(HttpMethod.Get, $"http://api.{apex}/api/progressionEvents/{ProgressionEvent}/xpboosts");
+                ask.Headers.Authorization = new AuthenticationHeaderValue("Bearer", w.Token);
+                using var answer = await client.SendAsync(ask);
+                using var boosts = JsonDocument.Parse(await answer.Content.ReadAsStringAsync());
                 w.XpBoost = boosts.RootElement[0].GetProperty("ProgressionEventPurchasableXpBoostId").GetGuid();
                 w.XpBoostCost = boosts.RootElement[0].GetProperty("Cost").GetInt32();
                 w.XpBoostXp = boosts.RootElement[0].GetProperty("XpCap").GetInt32();
@@ -564,7 +566,7 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
                 "api/sanitize/v1/isPure" => new { Value = "hello", Context = "Room Name", Intent = 0, ruleset = 0 },
                 "api/storefronts/v1/buyForFreeGiftButton" => new { PurchasableItemId = Item.Id, CouponConsumablePlayerMappingId = (long?)null, RequestedPrice = Item.Price, CreatorPlayerId = Other, Count = 1 },
                 "api/storefronts/v1/objectives" => new[] { new { objectiveType = 1, completionPercentage = 1.0f, roomId = Room.Id } },
-                "api/storefronts/v2/balance" => new { CurrencyType = 2, BalanceAdds = new[] { new { Multiplier = 1, BalanceAddType = 0 } } },
+                "api/storefronts/v2/balance" => new { CurrencyType = 1, BalanceAdds = new[] { new { Multiplier = 1, BalanceAddType = 0 } } },
                 "api/storefronts/v2/buyItem" or "api/storefronts/v2/buyElite" or "api/storefronts/v2/buyTier" =>
                     new { StorefrontType = 1, CurrencyType = 2, PurchasableItemId = Item.Id, RequestedPrice = Item.Price, CouponConsumablePlayerMappingId = (long?)null, Gift = (object?)null },
                 "api/testcasemanagement/v1/testcase/{x}/comment" => "looks good",

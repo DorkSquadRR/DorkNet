@@ -29,7 +29,8 @@ namespace DorkNet.Server.Controllers.API.GameRewards;
 /// </summary>
 [ApiController]
 [Authorize]
-public class GameRewardsController(DorkNetDbContext db, LevelService level, StoreService store) : ControllerBase
+public class GameRewardsController(
+    DorkNetDbContext db, LevelService level, StoreService store, GameRewardLimit limit) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -54,6 +55,7 @@ public class GameRewardsController(DorkNetDbContext db, LevelService level, Stor
     {
         var req = await ReadRewardRequestAsync();
         var pid = Me;
+        if (!limit.Allows(pid)) return RecNetResults.Fail("You have had enough rewards for now.");
         var row = new GameRewardSelectionEntity
         {
             PlayerId = pid,
