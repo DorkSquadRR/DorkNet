@@ -163,6 +163,61 @@ and (starts_with(http.request.uri.path, "/room/")
 and not any(http.request.headers.names[*] eq "authorization")
 ```
 
+### Only our own clients
+
+Optional. If you only give builds to people you know, Cloudflare Access can
+turn away everything that isn't one of your builds before it reaches the
+server. The PC mod and the Quest build then send a key, an Access service
+token, with every encrypted request to your server's hosts, the WebSocket
+included, and to no others.
+
+The key says "this is our client", not who the player is; players still sign
+in as before. Whoever has a build can dig the key out of it, so give builds
+only to people you trust ([Client downloads](#client-downloads):
+`DorkNet__Downloads__RequireSignIn`), and replace the key if one gets out.
+With `EnableTlsTrustBypass` on, which skips Rec Room's own certificate check, the
+game doesn't check who answers either: somebody in control of a player's network
+could read the key, as they could the player's login.
+
+1. **Make the key.** Zero Trust → Access controls → Service credentials →
+   Service Tokens → Create Service Token. When it expires, every build stops
+   working, so take the longest duration. Copy the Client ID and the Client
+   Secret; the secret is shown only once.
+2. **Put it into the builds.** `AccessClientId` and `AccessClientSecret` in
+   `dorknet-clientmod.json` (PC) and `dorknet-quest.cfg` (Quest). With Jenkins
+   these are the credentials `clientmod-config` and `quest-config`. Never
+   commit either file.
+3. **Hand out the new builds** and wait until everybody has one. Until step 4
+   the key does nothing. A PC player can also add the two lines to
+   `UserData\dorknet-clientmod.json` and start the game again; the MelonLoader
+   log then says `accessKey=True`.
+4. **Close the door.** Zero Trust → Access controls → Applications → Create
+   new application → Self-hosted and private. Add the hosts below as public
+   hostnames and one policy with the action **Service Auth** that includes the
+   token. Under Additional settings turn on **401 Response for Service Auth
+   policies**. Older builds can't connect from this moment on. To open it
+   again, delete the application.
+
+Hosts for the application: `api`, `auth`, `accounts`, `cards`, `cdn`, `chat`,
+`clubs`, `cms`, `commerce`, `data`, `discovery`, `econ`, `leaderboard`, `link`,
+`lists`, `match`, `moderation`, `notify`, `platformnotifications`,
+`playersettings`, `roomcomments`, `rooms`, `storage`, `studio`, each in your
+host style. Start with `cdn` alone and join a room before you add the rest,
+`notify` last: it is a WebSocket, and without it nobody gets past the start.
+
+What has to stay open:
+
+| Address | Why |
+|---|---|
+| `ns` | the game's first request, perhaps before the mod is ready; it only lists the other hosts |
+| `img`, and `/video/*` on `cdn` | pictures on the website, and video players that can't send a key. Plex links are signed. For the path use Destinations → Public path overrides |
+| `/photon/customauth` on `auth`, `/api/auth/v1/photon` on `api` | asked by Photon's servers, if you use custom authentication. Also public path overrides |
+| the apex, `www`, `feed`, `admin` | web pages. The admin page has an application of its own |
+
+**To replace the key**, use Rotate secret on the token. Keep the current secret
+valid for as long as players need to get the new build, or revoke it at once if
+it was leaked.
+
 ### Public Hosts
 
 The client service map and the browser surfaces expect these hosts to

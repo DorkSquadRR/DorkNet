@@ -3,7 +3,7 @@
 
 Bakes the operator's config into the library at compile time. Keys absent from
 the cfg are simply not emitted, so the built-in defaults in config.h apply.
-Secrets (Photon ids, Meta app id) live only in the git-ignored cfg, never in a
+Secrets (Photon ids, Meta app id, access key) live only in the git-ignored cfg, never in a
 committed file.
 
 Usage: gen_config_header.py <dorknet-quest.cfg> <package> <out/config_generated.h>
@@ -21,6 +21,8 @@ KEYS = {
     "PhotonNameServer": ("DN_PHOTON_SERVER", "str"),
     "PhotonNameServerPort": ("DN_PHOTON_PORT", "int"),
     "PhotonRegion": ("DN_PHOTON_REGION", "str"),
+    "AccessClientId": ("DN_ACCESS_CLIENT_ID", "str"),
+    "AccessClientSecret": ("DN_ACCESS_CLIENT_SECRET", "str"),
     "EnableTlsTrustBypass": ("DN_TLS_TRUST_BYPASS", "bool"),
     "AcceptUnsignedImages": ("DN_ACCEPT_UNSIGNED_IMAGES", "bool"),
     "AutoCreateAccount": ("DN_AUTO_CREATE_ACCOUNT", "bool"),

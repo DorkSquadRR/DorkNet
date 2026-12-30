@@ -51,6 +51,14 @@
 #ifndef DN_PHOTON_REGION
 #  define DN_PHOTON_REGION "us"
 #endif
+// Cloudflare Access service token of a server that lets only its own clients
+// in. Sent with every request to that server; never logged.
+#ifndef DN_ACCESS_CLIENT_ID
+#  define DN_ACCESS_CLIENT_ID ""
+#endif
+#ifndef DN_ACCESS_CLIENT_SECRET
+#  define DN_ACCESS_CLIENT_SECRET ""
+#endif
 #ifndef DN_TLS_TRUST_BYPASS
 #  define DN_TLS_TRUST_BYPASS true   // accept a self-hosted TLS chain + skip pinning
 #endif
@@ -94,6 +102,7 @@ void dn_load_runtime_config(char *server_host, size_t server_host_cap,
                             char *photon_realtime, char *photon_voice, char *photon_chat,
                             char *photon_server, size_t photon_server_cap, int *photon_port,
                             char *photon_region, size_t photon_region_cap,
+                            char *access_id, size_t access_id_cap, char *access_secret, size_t access_secret_cap,
                             bool *tls_bypass, bool *accept_images, bool *auto_create_account, bool *watch_page, bool *mpv,
                             bool *log_http, bool *debug_http, int *body_max);
 

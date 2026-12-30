@@ -43,6 +43,7 @@ void dn_load_runtime_config(char *server_host, size_t server_host_cap,
                             char *photon_realtime, char *photon_voice, char *photon_chat,
                             char *photon_server, size_t photon_server_cap, int *photon_port,
                             char *photon_region, size_t photon_region_cap,
+                            char *access_id, size_t access_id_cap, char *access_secret, size_t access_secret_cap,
                             bool *tls_bypass, bool *accept_images, bool *auto_create_account, bool *watch_page, bool *mpv,
                             bool *log_http, bool *debug_http, int *body_max) {
     char path[256];
@@ -70,6 +71,8 @@ void dn_load_runtime_config(char *server_host, size_t server_host_cap,
         else if (!strcasecmp(key, "PhotonNameServer")) set_host(photon_server, photon_server_cap, val);
         else if (!strcasecmp(key, "PhotonNameServerPort")) *photon_port = atoi(val);
         else if (!strcasecmp(key, "PhotonRegion") && *val) { photon_region[0] = '\0'; strncpy(photon_region, val, photon_region_cap - 1); }
+        else if (!strcasecmp(key, "AccessClientId")) snprintf(access_id, access_id_cap, "%s", val);
+        else if (!strcasecmp(key, "AccessClientSecret")) snprintf(access_secret, access_secret_cap, "%s", val);
         else if (!strcasecmp(key, "EnableTlsTrustBypass")) *tls_bypass = as_bool(val, *tls_bypass);
         else if (!strcasecmp(key, "AcceptUnsignedImages")) *accept_images = as_bool(val, *accept_images);
         else if (!strcasecmp(key, "AutoCreateAccount")) *auto_create_account = as_bool(val, *auto_create_account);

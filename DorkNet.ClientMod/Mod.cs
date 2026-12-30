@@ -74,6 +74,10 @@ public class Mod : MelonMod
         public static string ServerHost          = "localhost";
         public static bool   EnableTlsTrustBypass = true;
 
+        // Cloudflare Access service token of a server that lets only its own
+        // clients in (AccessKey.cs). Never log these.
+        public static string AccessClientId = "", AccessClientSecret = "";
+
         // ── Desktop Screen Sharing gadget FPS ──
         // RecRoom.Tools.Productivity.DesktopScreenSharingDisplay broadcasts
         // the shared desktop image. Its cadence is a baked [SerializeField]
@@ -197,7 +201,7 @@ public class Mod : MelonMod
     {
         Instance = this;
         LoadConfig();
-        Log.Msg($"DorkNet ClientMod loaded — host={Cfg.ServerHost}, tlsBypass={Cfg.EnableTlsTrustBypass}");
+        Log.Msg($"DorkNet ClientMod loaded — host={Cfg.ServerHost}, tlsBypass={Cfg.EnableTlsTrustBypass}, accessKey={AccessKey.IsSet}");
         RegisterNetworkPatches();
     }
     public override void OnLateInitializeMelon()
@@ -481,6 +485,11 @@ public class Mod : MelonMod
         complete &= TryPatchByName("BestHTTP.HTTPManager", "SendRequest",
                  args: new[] { ResolveType("BestHTTP.HTTPRequest") ?? typeof(object) },
                  prefix: nameof(UriPatches.HttpManagerSendRequestObject_Prefix));
+        // After the rewrite, so it sees where the request really goes.
+        if (AccessKey.IsSet)
+            complete &= TryPatchByName("BestHTTP.HTTPManager", "SendRequest",
+                     args: new[] { ResolveType("BestHTTP.HTTPRequest") ?? typeof(object) },
+                     prefix: nameof(AccessKey.AddKey_Prefix));
 
         _networkPatchesRegistered = complete;
     }
@@ -555,6 +564,8 @@ public class Mod : MelonMod
             var r = doc.RootElement;
             if (TryGetConfigValue(r, "ServerHost", out var v))           Cfg.ServerHost = v.GetString() ?? Cfg.ServerHost;
             if (TryGetConfigValue(r, "EnableTlsTrustBypass", out v))     Cfg.EnableTlsTrustBypass = v.GetBoolean();
+            if (TryGetConfigValue(r, "AccessClientId", out v))           Cfg.AccessClientId = v.GetString()?.Trim() ?? "";
+            if (TryGetConfigValue(r, "AccessClientSecret", out v))       Cfg.AccessClientSecret = v.GetString()?.Trim() ?? "";
             if (TryGetConfigValue(r, "DesktopScreenShareFps", out v))             Cfg.DesktopScreenShareFps = (float)v.GetDouble();
             if (TryGetConfigValue(r, "DesktopScreenShareRaisePhotonRate", out v)) Cfg.DesktopScreenShareRaisePhotonRate = v.GetBoolean();
             if (TryGetConfigValue(r, "DesktopScreenShareResolution", out v))      Cfg.DesktopScreenShareResolution = v.GetInt32();
@@ -770,7 +781,7 @@ public class Mod : MelonMod
     // The core + feature patch holder classes. Patches are named only by their
     // method, so no two of these may have one of the same name.
     private static readonly Type[] PatchHolders =
-        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(TitleLogo), typeof(SteamVrLoading) };
+        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(TitleLogo), typeof(SteamVrLoading), typeof(AccessKey) };
     private MethodInfo GetPatchMethod(string name)
     {
         var found = PatchHolders.Select(h => h.GetMethod(name, BindingFlags.Public | BindingFlags.Static)).OfType<MethodInfo>().ToList();

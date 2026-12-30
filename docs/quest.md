@@ -32,6 +32,9 @@ Photon-byte-patch jobs with one native library (`libdorknet.so`) injected via a
   hands out every other service URL — same bootstrap as the PC client);
 - injects the operator's Photon app ids and fixed region (`PhotonRegion`; it
   must match the PC clients' `PhotonCloudRegion` or the two never meet);
+- sends the key of a server that
+  [only lets its own clients in](deploy.md#only-our-own-clients), if the build
+  has one (`AccessClientId`, `AccessClientSecret`);
 - accepts the self-hosted TLS chain and image signatures;
 - neutralises the integrity callbacks that would otherwise reject a re-signed,
   hook-loaded sideload;
