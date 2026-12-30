@@ -74,7 +74,7 @@ public sealed class OpenRequestsTests(DorkNetServerFactory factory) : IClassFixt
         using var player = await GetAsync(client, host, path);
         Assert.DoesNotContain(player.StatusCode, Refused);
         // Nothing in between may hand it to somebody else.
-        if (host == "cdn" && player.IsSuccessStatusCode) Assert.True(player.Headers.CacheControl?.Private, player.Headers.CacheControl?.ToString());
+        if (player.IsSuccessStatusCode) Assert.True(player.Headers.CacheControl?.Private, player.Headers.CacheControl?.ToString());
     }
 
     [Theory]

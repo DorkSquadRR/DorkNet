@@ -22,6 +22,9 @@ public sealed class DorkNetServerFactory : WebApplicationFactory<Program>
 
     public string ApexDomain => "dork.test";
 
+    private string TestDatabase(string server) =>
+        $"{server};Database=t{Path.GetFileName(_dataRoot)};Maximum Pool Size=20";
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment("Development");
@@ -38,7 +41,7 @@ public sealed class DorkNetServerFactory : WebApplicationFactory<Program>
                 try { create.ExecuteNonQuery(); } catch (Npgsql.PostgresException ex) when (ex.SqlState == "42P04") { }
             }
             builder.UseSetting("Database:Provider", "postgres");
-            builder.UseSetting("ConnectionStrings:Default", $"{postgres};Database=t{Path.GetFileName(_dataRoot)};Maximum Pool Size=20");
+            builder.UseSetting("ConnectionStrings:Default", TestDatabase(postgres));
         }
         builder.ConfigureAppConfiguration((_, config) =>
         {
@@ -46,6 +49,8 @@ public sealed class DorkNetServerFactory : WebApplicationFactory<Program>
             {
                 ["AllowedHosts"] = "*",
                 ["Database:Provider"] = string.IsNullOrEmpty(postgres) ? "sqlite" : "postgres",
+                // A local settings file must not lead the tests to a real database.
+                ["ConnectionStrings:Default"] = string.IsNullOrEmpty(postgres) ? "" : TestDatabase(postgres),
                 ["Database:SqlitePath"] = Path.Combine(_dataRoot, "dorknet-test.db"),
                 ["Domain:Apex"] = ApexDomain,
                 ["Jwt:Secret"] = JwtSecret,

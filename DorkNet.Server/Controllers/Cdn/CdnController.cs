@@ -167,8 +167,8 @@ public class CdnController(
 
     /// <summary>How long a file may be kept, and by whom: a cache in front of
     /// the server must not hand out what needs a login.</summary>
-    private static string CacheFor(string fileName, int seconds) =>
-        $"{(IsOpen(fileName, isImg: false) ? "public" : "private")}, max-age={seconds}";
+    private static string CacheFor(string fileName, int seconds, bool isImg = false) =>
+        $"{(IsOpen(fileName, isImg) ? "public" : "private")}, max-age={seconds}";
 
     // ── Studio baked Unity asset-bundle download ───────────────────────
     /// <summary>GET <c>unity_assets/{assetId}/{target}/{version}</c> — the
@@ -365,7 +365,7 @@ public class CdnController(
         {
             logger.LogInformation("[img] s3 hit host={Host} path={Path} bytes={Bytes}",
                 Request.Host.Host, safe, s3Bytes.Length);
-            Response.Headers.CacheControl = "public, max-age=300";
+            Response.Headers.CacheControl = CacheFor(safe, 300, isImg: true);
             return RespondWithTransforms(s3Bytes, contentType);
         }
 
@@ -380,7 +380,7 @@ public class CdnController(
             // hours by CF's default image-cache TTL. The watch keeps
             // its own per-session local cache regardless.
             var diskBytes = await System.IO.File.ReadAllBytesAsync(full);
-            Response.Headers.CacheControl = "public, max-age=300";
+            Response.Headers.CacheControl = CacheFor(safe, 300, isImg: true);
             return RespondWithTransforms(diskBytes, contentType);
         }
 
@@ -400,7 +400,7 @@ public class CdnController(
             Request.Host.Host, path, safe, full, Request.QueryString);
         // Don't let CF pin the empty-fallback for hours — once the real
         // image lands on disk the next request should pick it up.
-        Response.Headers.CacheControl = "public, max-age=60";
+        Response.Headers.CacheControl = CacheFor(safe, 60, isImg: true);
         signatures.AddContentSignature(Response, TransparentPng);
         return File(TransparentPng, "image/png");
     }
