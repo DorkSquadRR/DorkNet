@@ -67,6 +67,82 @@ public sealed class ClientSocial2023Tests(DorkNetServerFactory factory) : IClass
         Prop((await by.JsonAsync(HttpMethod.Post, "api", "api/PlayerReporting/v1/instantKick",
             new { GameSessionId = 0, PlayerIds = new[] { target.Id } })).Body, "Success").GetBoolean();
 
+    [Fact]
+    public async Task A_room_ban_sends_who_is_inside_to_their_dorm()
+    {
+        var (server, hub) = WithCapturingHub();
+        var players = await SignInAsync(server, 3);
+        var (owner, guest, other) = (players[0], players[1], players[2]);
+        var room = await RoomAsync(owner);
+        await JoinAsync(room, owner, guest, other);
+
+        Assert.Equal(200, (await owner.FormAsync(HttpMethod.Post, "rooms", $"rooms/{room}/bans",
+            ("banMask", "0"), ("id", guest.Id))).Status);
+        var kick = Assert.Single(Frames(hub, guest, Kicked)).Msg;
+        Assert.Equal("You were banned from this room.", kick.GetProperty("VoteKickReason").GetString());
+        Assert.Empty(Frames(hub, other, Kicked));
+        Assert.Empty(Frames(hub, owner, Kicked));
+    }
+
+    [Fact]
+    public async Task A_party_invite_in_a_chat_leads_to_whoever_sent_it()
+    {
+        using var host = await TestPlayer.SignInAsync(factory);
+        using var friend = await TestPlayer.SignInAsync(factory);
+        using var stranger = await TestPlayer.SignInAsync(factory);
+        var room = await RoomAsync(host);
+        await factory.DbAsync(db => db.Rooms.Where(r => r.Id == room).ExecuteUpdateAsync(s => s.SetProperty(r => r.Accessibility, 0)));
+        await JoinAsync(room, host);
+        var invite = await SayAsync(1, "@Host sent a party invite!");
+        var place = Prop(Prop((await host.GetAsync("match", $"player?id={host.Id}")).Body.EnumerateArray().Single(), "roomInstance"), "roomInstanceId").GetInt64();
+
+        Assert.Equal((78, 0L), await JoinInviteAsync(stranger, invite));
+        // The number of a private place opens nothing.
+        Assert.Equal(78, Prop((await stranger.FormAsync(HttpMethod.Post, "match", $"matchmake/chatinvite/{host.Id}/{place}")).Body, "errorCode").GetInt32());
+        Assert.Equal((0, place), await JoinInviteAsync(friend, invite));
+
+        Assert.Equal((80, 0L), await JoinInviteAsync(friend, await SayAsync(0, "hello")));
+        await factory.DbAsync(db => db.ChatMessages.Where(m => m.Id == invite.Message)
+            .ExecuteUpdateAsync(s => s.SetProperty(m => m.SentAt, DateTime.UtcNow.AddMinutes(-31))));
+        Assert.Equal((40, 0L), await JoinInviteAsync(friend, invite));
+
+        async Task<(long Thread, long Message)> SayAsync(int type, string text)
+        {
+            await host.FormAsync(HttpMethod.Post, "chat", "thread", ("ids", friend.Id),
+                ("messageContents", JsonSerializer.Serialize(new { Type = type, Version = 1, Data = text })));
+            var said = await factory.DbAsync(db => db.ChatMessages.Where(m => m.SenderPlayerId == host.Id).OrderByDescending(m => m.Id).FirstAsync());
+            return (await factory.DbAsync(db => db.ChatThreads.Where(t => t.ThreadKey == said.ThreadKey).Select(t => t.Id).SingleAsync()), said.Id);
+        }
+
+        static async Task<(int Error, long Place)> JoinInviteAsync(TestPlayer who, (long Thread, long Message) what)
+        {
+            var (_, body) = await who.FormAsync(HttpMethod.Post, "match", $"matchmake/chatinvite/{what.Thread}/{what.Message}");
+            var place = Prop(body, "roomInstance");
+            return (Prop(body, "errorCode").GetInt32(), place.ValueKind == JsonValueKind.Object ? Prop(place, "roomInstanceId").GetInt64() : 0);
+        }
+    }
+
+    /// <summary>Every camera photo has savedImageType 1 (ShareCamera); only
+    /// accessibility says whether others may see it.</summary>
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public async Task A_camera_photo_is_as_public_as_the_player_chose(int accessibility, bool seenByOthers)
+    {
+        var players = await SignInAsync(factory, 2);
+        using var form = new MultipartFormDataContent
+        {
+            { new ByteArrayContent([0xFF, 0xD8, 0xFF, 0xE0, 0, 0]), "image", "file.bin" },
+            { new StringContent($$"""{"playerIds":[],"savedImageType":1,"roomId":0,"playerEventId":0,"accessibility":{{accessibility}}}"""), "imgMeta" },
+        };
+        Assert.Equal(200, (await players[0].SendAsync(HttpMethod.Post, "api", "api/images/v4/uploadsaved", form)).Status);
+
+        var album = $"api/images/v5/player/{players[0].Id}";
+        Assert.Equal(seenByOthers ? 1 : 0, (await players[1].GetAsync("api", album)).Body.GetArrayLength());
+        Assert.Equal(accessibility, Prop(Assert.Single((await players[0].GetAsync("api", album)).Body.EnumerateArray()), "Accessibility").GetInt32());
+        Assert.Equal(1, (await players[0].GetAsync("api", "api/images/v1/listsaved")).Body.GetProperty("Images").GetArrayLength());
+    }
+
     // ── Room switches ────────────────────────────────────────────────────
 
     [Fact]

@@ -74,7 +74,6 @@ public class KeepsakesController(DorkNetDbContext db, DomainConfig domain, Level
     private const int KeepsakeXpValue = 25;
 
     [HttpGet("categories")]
-    [AllowAnonymous]
     public IActionResult Categories()
     {
         var results = CategoryConfigs
@@ -301,7 +300,6 @@ public class KeepsakesController(DorkNetDbContext db, DomainConfig domain, Level
     }
 
     [HttpGet("globalconfig")]
-    [AllowAnonymous]
     public IActionResult GlobalConfig() => Ok(new
     {
         KeepsakeFeatureEnabled = true,

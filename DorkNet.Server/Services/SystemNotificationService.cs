@@ -32,7 +32,9 @@ public sealed class SystemNotificationService(DorkNetDbContext db, NotificationS
         /// <summary>FromPlayerId is the player being voted on, Data the
         /// reason.</summary>
         public const int VoteToKick = 5;
+        public const int GameInviteV2 = 6;
         public const int RequestGameInvite = 10;
+        public const int RequestGameInviteDeclined = 11;
         public const int TextMessage = 30;
         public const int FriendRequestAccepted = 40;
         public const int FriendCodeUsed = 41;
@@ -44,15 +46,32 @@ public sealed class SystemNotificationService(DorkNetDbContext db, NotificationS
         public const int RoomCoOwnerRemoved = 61;
         public const int RoomCoOwnerInvited = 62;
         public const int CreatorPublishedNewRoom = 70;
+        /// <summary>The 2023 client shows no row for this one.</summary>
         public const int PlayerAttendingEvent = 80;
         public const int PlayerEventInvitation = 81;
         public const int CoachMessage = 100;
+        /// <summary>"3 new comments in Lobby!". The game reads the RoomId, asks
+        /// <c>comments/unreadcounts</c> for the number and deletes the message
+        /// when the comments are opened.</summary>
+        public const int NewRoomComments = 110;
+        public const int PartyUpRequest = 120;
         public const int FriendIntroduction = 130;
         /// <summary>Data is the club id, for all three invites.</summary>
         public const int ClubMemberInvited = 200;
         public const int ClubModeratorInvited = 201;
         public const int ClubCoOwnerInvited = 202;
+        public const int RoomEarningsCoOwnerAdded = 210;
+        public const int RoomEarningsCoOwnerRemoved = 211;
+        public const int RoomEarningsChanged = 212;
     }
+
+    /// <summary>What a player may send to another one: invites and their
+    /// answers, "is online", texts. The rest tells what the server did (a new
+    /// role, a cheer, a message from Coach) and comes from the server only.</summary>
+    public static bool PlayersMaySend(int type) => type is
+        >= 0 and <= 3 or MessageType.GameInviteV2 or 7 or MessageType.RequestGameInvite
+        or MessageType.RequestGameInviteDeclined or 20
+        or MessageType.TextMessage or MessageType.FriendCodeUsed or MessageType.PartyUpRequest;
 
     /// <summary>Persist and push a system notification to
     /// <paramref name="recipientPlayerId"/>. <paramref name="fromPlayerId"/>

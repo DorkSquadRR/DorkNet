@@ -204,7 +204,6 @@ public class PlatformNotificationsController(DorkNetDbContext db) : ControllerBa
     /// envelope of PlatformNotificationCategoryConfigDTO items.</summary>
     [HttpGet("/config/categories")]
     [HttpGet("/platformnotifications/config/categories")]
-    [AllowAnonymous]
     public IActionResult Categories()
     {
         var categories = CategoryCatalog

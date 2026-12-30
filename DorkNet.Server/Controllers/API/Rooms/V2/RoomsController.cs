@@ -2367,7 +2367,12 @@ public class RoomsController(
     [HttpGet("rooms/createdby/{otherPlayerId:long}")]
     [HttpGet("rooms/ownedby/{otherPlayerId:long}")]
     public async Task<IActionResult> CreatedByOther(long otherPlayerId)
-        => Ok((await rooms.CreatedByAsync(otherPlayerId)).Select(RoomService.ToWireRoom).ToList());
+    {
+        var own = CurrentPlayerId == otherPlayerId;
+        return Ok((await rooms.CreatedByAsync(otherPlayerId))
+            .Where(r => own || r is { Accessibility: 1, IsDormRoom: false })
+            .Select(RoomService.ToWireRoom).ToList());
+    }
 
     /// <summary>Per-player showcase curation, stored in the existing generic
     /// player-settings table as a CSV of room ids. Colon-namespaced to match
@@ -3411,8 +3416,11 @@ public class RoomsController(
         }
         else
         {
+            // A private room is only listed for its owner.
+            var me = this.CurrentPlayerId();
             var roomRows = await db.Rooms
-                .Where(r => roomIds.Contains(r.Id))
+                .Where(r => roomIds.Contains(r.Id) && r.State == 0
+                    && (r.Accessibility != 0 || r.CreatorPlayerId == me))
                 .ToListAsync();
             // Preserve playlist order — db.Rooms.Where doesn't guarantee
             // it matches the OrderBy on PlaylistRooms.OrderIndex.

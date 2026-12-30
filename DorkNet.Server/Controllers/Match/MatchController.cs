@@ -24,6 +24,8 @@ public class MatchController(
     JoinTimeoutService joinTimeouts,
     PresenceBroadcastService presenceFanout,
     RoomService rooms,
+    RoomEntryService entry,
+    NotificationService notifications,
     DorkNetDbContext db,
     ILogger<MatchController> logger) : ControllerBase
 {
@@ -53,6 +55,15 @@ public class MatchController(
             _ => $"Unknown({code})",
         };
         var pid = this.RequireCurrentPlayerId();
+        // Banned while the room was loading: they are not let in after all.
+        var target = joinTimeouts.GetPending(pid)?.TargetRoom ?? presence.GetRoom(pid);
+        if (code == 0 && target?.RoomInstanceId == instanceId
+            && await entry.CheckAsync(target.RoomId, pid) == MatchmakingError.BannedFromRoom)
+        {
+            await joinTimeouts.MarkFailedAsync(pid, instanceId, "Banned");
+            await notifications.KickPlayerAsync(pid, "You were banned from this room.", instanceId);
+            return Ok();
+        }
         if (code == 0)
         {
             var completed = joinTimeouts.MarkCompleted(pid, instanceId, label);
@@ -448,6 +459,8 @@ public class MatchController(
     [HttpPost("/v1/find")]
     public async Task<ActionResult<JoinGameSessionResponse>> Find([FromBody] JoinRandomGameSessionRequest req)
     {
+        if (await entry.IsBannedAsync(req.RoomId, this.RequireCurrentPlayerId()))
+            return Ok(new JoinGameSessionResponse { Result = JoinGameErrorCode.Banned });
         var session = await sessionService.JoinOrCreateAsync(req.RoomId, req.ActivityLevelId, req.RegionId);
         return Ok(new JoinGameSessionResponse { Result = JoinGameErrorCode.Success, GameSession = session });
     }
@@ -457,6 +470,8 @@ public class MatchController(
     {
         var session = await sessionService.GetByIdAsync(sessionId);
         if (session is null) return Ok(new JoinGameSessionResponse { Result = JoinGameErrorCode.NotFound });
+        if (await entry.IsBannedAsync(session.RoomId, this.RequireCurrentPlayerId()))
+            return Ok(new JoinGameSessionResponse { Result = JoinGameErrorCode.Banned });
         if (session.IsFull) return Ok(new JoinGameSessionResponse { Result = JoinGameErrorCode.Full });
         return Ok(new JoinGameSessionResponse { Result = JoinGameErrorCode.Success, GameSession = session });
     }
@@ -472,7 +487,7 @@ public class MatchController(
     public async Task<ActionResult<GameSession>> GetSession(long sessionId)
     {
         var session = await sessionService.GetByIdAsync(sessionId);
-        if (session is null) return NotFound();
+        if (session is null || await entry.IsBannedAsync(session.RoomId, this.RequireCurrentPlayerId())) return NotFound();
         return Ok(session);
     }
 
@@ -509,7 +524,6 @@ public class MatchController(
     /// false; and SubRoomId used the OrderIndex, which does not match the
     /// room details' wire ids.</para></summary>
     [HttpGet("/room/{roomId:long}/instances")]
-    [AllowAnonymous]
     public async Task<IActionResult> RoomInstances(long roomId)
     {
         var pid = this.CurrentPlayerId() ?? 0;

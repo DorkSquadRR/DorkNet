@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Models.Auth;
@@ -92,6 +93,7 @@ public class AuthController(
     //   username so legacy callers don't share accounts.
     [HttpPost("/connect/token")]
     [Consumes("application/x-www-form-urlencoded")]
+    [AllowAnonymous]
     public async Task<IActionResult> Token(
         [FromForm] string? grant_type,
         [FromForm] string? username,
@@ -334,6 +336,7 @@ public class AuthController(
     // DomainConfig so a single DORKNET_DOMAIN env var keeps the
     // OpenID document pointed at the live deployment.
     [HttpGet("/.well-known/openid-configuration")]
+    [AllowAnonymous]
     public IActionResult OpenIdConfig()
     {
         var base_ = $"https://{domain.Sub("auth")}";
@@ -354,6 +357,7 @@ public class AuthController(
     // the rough size of a real EAC handshake nonce.
     [HttpGet("/eac/challenge")]
     [HttpPost("/eac/challenge")]
+    [AllowAnonymous]
     public IActionResult EacChallenge()
         => Content("\"AAAAAAAAAAAAAAAAAAAAAAAA\"", "application/json");
 
@@ -366,6 +370,7 @@ public class AuthController(
     // single-Steam-emu setup that's one row; on a multi-account dev box
     // it's the full list the user has cycled through.
     [HttpGet("/cachedlogin/forplatformid/{platform:int}/{platformId}")]
+    [AllowAnonymous]
     public async Task<IActionResult> CachedLoginsForPlatform(int platform, string platformId)
     {
         var players = await playerService.GetCachedLoginsAsync(platform, platformId);
@@ -380,6 +385,7 @@ public class AuthController(
     /// <c>List&lt;CachedLogin&gt;</c> across every matched id.</summary>
     [HttpPost("/cachedlogin/forplatformids")]
     [HttpGet("/cachedlogin/forplatformids")]
+    [AllowAnonymous]
     public async Task<IActionResult> CachedLoginsForPlatformIds()
     {
         int platform = 0;
@@ -476,6 +482,7 @@ public class AuthController(
 
     [HttpPost("/connect/deviceauthorization")]
     [HttpGet("/connect/deviceauthorization")]
+    [AllowAnonymous]
     public async Task<IActionResult> DeviceAuthorization()
     {
         var created = await DeviceAuthorizations.CreateAsync(db, DateTime.UtcNow);

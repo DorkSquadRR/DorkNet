@@ -33,7 +33,7 @@ public sealed class CharadesWordListTests : IClassFixture<DorkNetServerFactory>
     [InlineData("2")]
     public async Task Words_endpoint_returns_seeded_deck_in_wire_shape(string source)
     {
-        using var client = ApiClient();
+        using var client = await ApiClient().SignedInAsync(_factory.ApexDomain);
         using var res = await client.GetAsync($"/api/activities/charades/v1/words/{source}");
 
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
@@ -52,7 +52,7 @@ public sealed class CharadesWordListTests : IClassFixture<DorkNetServerFactory>
     [Fact]
     public async Task December_noparam_route_serves_the_charades_slot()
     {
-        using var client = ApiClient();
+        using var client = await ApiClient().SignedInAsync(_factory.ApexDomain);
         using var res = await client.GetAsync("/api/activities/charades/v1/words");
 
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
@@ -63,7 +63,7 @@ public sealed class CharadesWordListTests : IClassFixture<DorkNetServerFactory>
     [Fact]
     public async Task Unknown_source_falls_back_to_charades_slot()
     {
-        using var client = ApiClient();
+        using var client = await ApiClient().SignedInAsync(_factory.ApexDomain);
         using var res = await client.GetAsync("/api/activities/charades/v1/words/totally-bogus");
 
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
@@ -75,7 +75,7 @@ public sealed class CharadesWordListTests : IClassFixture<DorkNetServerFactory>
     [Fact]
     public async Task Profanity_filter_is_active_by_default()
     {
-        using var client = ApiClient();
+        using var client = await ApiClient().SignedInAsync(_factory.ApexDomain);
         using var res = await client.PostAsync(
             "/api/sanitize/v1/requestIsStringPure",
             new StringContent("{\"Value\":\"you piece of shit\"}", Encoding.UTF8, "application/json"));

@@ -101,7 +101,6 @@ public class CompatibilityFeatureController(DorkNetDbContext db) : ControllerBas
     }
 
     [HttpGet("api/CampusCard/PS5RecRoomPlusEnabledForAllPlayers")]
-    [AllowAnonymous]
     public IActionResult Ps5RecRoomPlusEnabledForAllPlayers()
         => Content("true", "application/json");
 

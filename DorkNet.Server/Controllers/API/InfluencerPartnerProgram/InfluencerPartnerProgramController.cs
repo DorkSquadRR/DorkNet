@@ -29,7 +29,6 @@ public class InfluencerPartnerProgramController(DorkNetDbContext db) : Controlle
     //     - IBEEFFGHGND.txt:1547-1575 (OELDHDEIFGP) — client sends
     //       take=1000 + continuationToken query params.
     [HttpGet("api/influencerpartnerprogram/influencers")]
-    [AllowAnonymous]
     public async Task<IActionResult> Influencers([FromQuery] int take = 50)
     {
         take = Math.Clamp(take, 1, 1000);
@@ -55,7 +54,6 @@ public class InfluencerPartnerProgramController(DorkNetDbContext db) : Controlle
     //     the literal number 0. A "null"/empty body throws
     //     CHGIJBGGJAG "Response was empty" (Player.log:1947-2031).
     [HttpGet("api/influencerpartnerprogram/influencer")]
-    [AllowAnonymous]
     public async Task<IActionResult> Influencer([FromQuery] long? accountId = null, [FromQuery] string? username = null)
     {
         var playerId = accountId is long id

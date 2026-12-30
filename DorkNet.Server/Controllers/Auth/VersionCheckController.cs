@@ -1,4 +1,5 @@
 using DorkNet.Server.Compat;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 namespace DorkNet.Server.Controllers.Auth;
@@ -59,6 +60,7 @@ public class VersionCheckController(
     [HttpGet("/api/versioncheck")]
     [HttpGet("/api/version/v1")]
     [HttpGet("/api/version")]
+    [AllowAnonymous]
     public IActionResult Check(
         [FromQuery(Name = "v")] string? buildId,
         [FromQuery(Name = "p")] string? platform)

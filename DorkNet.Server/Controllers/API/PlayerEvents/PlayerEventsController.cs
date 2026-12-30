@@ -54,7 +54,6 @@ public class PlayerEventsController(
     /// (<c>CBKANFIOBCF.txt:1305</c>, route literal <c>:1304</c>). Only
     /// <c>[HttpPost]</c> was registered on <c>api/playerevents/v1</c>, so the
     /// whole tab 405'd.</summary>
-    [AllowAnonymous]
     [HttpGet("api/playerevents/v2")]
     [HttpGet("api/playerevents/v1")]
     public async Task<ActionResult> ListUpcoming(
@@ -79,7 +78,6 @@ public class PlayerEventsController(
     /// same object, the detail one just adds <c>Tags</c>, and the Utf8Json
     /// formatters skip unknown keys — so we always emit the superset and no
     /// branch is needed.</summary>
-    [AllowAnonymous]
     [HttpGet("api/playerevents/v2/{eventId:long}")]
     [HttpGet("api/playerevents/v1/{eventId:long}")]
     public async Task<ActionResult> GetOne(long eventId)
@@ -93,7 +91,6 @@ public class PlayerEventsController(
     /// <c>query</c>, <c>sort</c> and <c>scheduleFilter</c>
     /// (<c>CBKANFIOBCF_NestedType_IONCOJJGHNJ.txt:99,113,126</c>); the latter
     /// two are enums sent by name.</summary>
-    [AllowAnonymous]
     [HttpGet("api/playerevents/v1/search")]
     public async Task<ActionResult> Search(
         [FromQuery] string? q = null,
@@ -130,7 +127,6 @@ public class PlayerEventsController(
     /// Head-count comes from the room's live GameSessions rows (their RoomId is
     /// the numeric room id as a string, see
     /// <c>Services/GameSessionService.cs:91-96</c>).</summary>
-    [AllowAnonymous]
     [HttpGet("api/playerevents/v1/searchlive")]
     public async Task<ActionResult> SearchLive(
         [FromQuery] string? q = null,
@@ -181,7 +177,6 @@ public class PlayerEventsController(
         return Ok(wire);
     }
 
-    [AllowAnonymous]
     [HttpGet("api/playerevents/v1/room/{roomId:long}")]
     public async Task<ActionResult> ForRoom(long roomId)
     {
@@ -201,7 +196,6 @@ public class PlayerEventsController(
     /// (<c>CBKANFIOBCF_NestedType_PKDDOCBDBIM.txt:80,89</c>). The token here is
     /// just the next skip offset; empty string means "no more pages" (the
     /// client's field is a plain String, so never emit null).</summary>
-    [AllowAnonymous]
     [HttpGet("api/playerevents/v1/club/{clubId:long}")]
     public async Task<ActionResult> ForClub(
         long clubId,
@@ -228,7 +222,6 @@ public class PlayerEventsController(
     /// club (<c>CBKANFIOBCF_NestedType_LKJFABHPIAN.txt:59</c>); ignoring them
     /// returned every club's events and the watch could not bucket the list.
     /// </summary>
-    [AllowAnonymous]
     [HttpGet("api/playerevents/v1/clubs")]
     [HttpPost("api/playerevents/v1/clubs")]
     public async Task<ActionResult> ClubEvents([FromQuery] int take = 100)
@@ -254,7 +247,6 @@ public class PlayerEventsController(
     /// <c>CBKANFIOBCF.txt:660</c>; the form field is <c>Ids</c>
     /// (<c>CBKANFIOBCF_NestedType_PIKPJPBHOAC.txt:64</c>). GET is kept for the
     /// 2020 client, which puts the ids in the query string.</summary>
-    [AllowAnonymous]
     [HttpPost("api/playerevents/v1/bulk")]
     [HttpGet("api/playerevents/v1/bulk")]
     public async Task<ActionResult> Bulk()
@@ -271,7 +263,6 @@ public class PlayerEventsController(
     /// three String lists: <c>PinnedFilters</c>, <c>PopularFilters</c> and
     /// <c>TrendingFilters</c> (<c>HMDONHHKKGA.txt:279-346</c>). A missing key
     /// leaves the list null and the chips UI NREs when it enumerates.</summary>
-    [AllowAnonymous]
     [HttpGet("api/playerevents/v1/tagfilters")]
     public IActionResult TagFilters() => Ok(new
     {
@@ -287,7 +278,6 @@ public class PlayerEventsController(
     /// <c>{PlayerEvent, PlayerEventResponse}</c> (<c>HJKLIIPPPEM.txt:215-258</c>)
     /// — a flat response row leaves <c>PlayerEvent</c> null and the My Events
     /// page NREs.</summary>
-    [AllowAnonymous]
     [HttpGet("api/playerevents/v1/all")]
     public async Task<ActionResult> AllPlayerEvents()
     {
@@ -297,7 +287,6 @@ public class PlayerEventsController(
         return await AllForPlayerAsync(me);
     }
 
-    [AllowAnonymous]
     [HttpGet("api/playerevents/v1/all/{accountId:long}")]
     public Task<ActionResult> AllPlayerEventsForAccount(long accountId)
         => AllForPlayerAsync(accountId);
@@ -346,7 +335,6 @@ public class PlayerEventsController(
     /// (<c>CBKANFIOBCF.txt:1699</c>, route literal <c>:1689</c>) and reads
     /// <c>List&lt;JPIKCIGABBI&gt;</c>; the path was registered POST-only, so
     /// the list 405'd.</summary>
-    [AllowAnonymous]
     [HttpGet("api/playerevents/v1/{eventId:long}/responses")]
     public async Task<ActionResult> ResponsesForEvent(long eventId)
     {
@@ -391,7 +379,6 @@ public class PlayerEventsController(
     /// (persisted in <see cref="EventExtras"/>). Sub-room hops allocate their
     /// own instance ids and photon rooms, so when the event names a sub-room we
     /// only surface instances sitting in it.</summary>
-    [AllowAnonymous]
     [HttpGet("/event/{eventId:long}/instances")]
     public async Task<IActionResult> EventInstances(long eventId)
     {

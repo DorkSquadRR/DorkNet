@@ -226,6 +226,7 @@ public class AccountsController(
     [HttpPost("/account/v1/create")]
     [HttpPost("/account/v1")]
     [HttpPost("/account/v2/create")]
+    [AllowAnonymous]
     public async Task<IActionResult> CreateAccount(
         [FromForm] int platform,
         [FromForm] string? platformId,
@@ -281,7 +282,6 @@ public class AccountsController(
     // required) so the front-facing site can call it directly.
     [HttpGet("/account/search")]
     [HttpGet("/account/v1/search")]
-    [Microsoft.AspNetCore.Authorization.AllowAnonymous]
     // The 2023-03-21 client names the search term "name"; binding only "query"
     // meant every player search came back empty (the handler short-circuited on
     // a null term before it ever reached the service).
@@ -317,6 +317,7 @@ public class AccountsController(
     // list (List<BLOJAFNJPJI>) as account/bulk. Both suffixes 404'd.
     [HttpPost("/account/bulk/email")]
     [HttpPost("/account/bulk/phone")]
+    [AllowAnonymous]
     public async Task<IActionResult> Bulk()
     {
         // The watch calls this route family with payloads keyed by
@@ -346,6 +347,9 @@ public class AccountsController(
             }
         }
         catch { /* form parse may fail on non-form bodies */ }
+        // Before sign-in the title screen asks for the accounts this device
+        // remembers, by id. Nobody else may look up who an address belongs to.
+        if (this.CurrentPlayerId() is null) rawEmails = rawPhones = null;
         rawIds ??= NonEmptyOrNull(Request.Query["Ids"].ToString())
                 ?? NonEmptyOrNull(Request.Query["ids"].ToString())
                 ?? NonEmptyOrNull(Request.Query["Id"].ToString())
@@ -430,6 +434,7 @@ public class AccountsController(
     [HttpGet("/account/v1/namegen")]
     [HttpGet("/account/v1/namegeneration")]
     [HttpGet("/namegen/options")]
+    [AllowAnonymous]
     public IActionResult NameGen()
     {
         var nouns = new[]
@@ -898,8 +903,6 @@ public class AccountsController(
         {
             Success = true,
             Error = string.Empty,
-            Code = code,
-            ExpiresAt = expiresAt,
         });
     }
 

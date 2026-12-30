@@ -148,7 +148,7 @@ obscure the mirror relationship.
 | `Accounts/` | Account creation, login, profile updates |
 | `Admin/` | Admin SPA backend, gated by `AdminOnlyAttribute`. `AdminOperationsController` serves the dashboard from the data `Services/Operations` records ([details](admin.md#operations-data)); `AdminStoreController` serves the store page |
 | `Auth/` | Photon custom-auth (`/photon/customauth`), version-check `/api/versioncheck/v4` |
-| `Cdn/` | Image transforms, room blob serving, Plex video links |
+| `Cdn/` | Image transforms, room blob serving (signed-in players only), Plex video links |
 | `Clubs/` | `clubs.{apex}/*` — clubs surface |
 | `Commerce/` | `commerce.{apex}/*` — monetization catalog |
 | `Discovery/` | `discovery.{apex}/*` — room discovery + search |
@@ -190,7 +190,9 @@ Middleware ordering matters in ASP.NET Core; the pipeline order in
    returns 426 on mismatch. Apex + admin/site/feed subdomains skip
    the gate (humans on browsers don't carry a client version).
 7. **JWT authentication** — `UseAuthentication`.
-8. **Authorization** — role/policy checks.
+8. **Authorization** — role/policy checks. Controllers need a signed-in
+   caller unless an action says `[AllowAnonymous]`; `OpenRequestsTests`
+   has the list of those, so opening another one is a decision.
 9. **Player-ban check** (`BanCheckMiddleware`) — after auth so it can
    see `ctx.User`.
 10. **MapControllers** — route to controller actions.

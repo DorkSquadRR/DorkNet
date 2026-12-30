@@ -11,7 +11,6 @@ namespace DorkNet.Server.Controllers.API.AppIntegrity;
 public class AppIntegrityController(DorkNetDbContext db) : ControllerBase
 {
     [HttpGet("api/AppIntegrity/v1/iosproducts")]
-    [AllowAnonymous]
     public async Task<IActionResult> IosProducts()
     {
         var rows = await db.StoreItems

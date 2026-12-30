@@ -193,7 +193,7 @@ public sealed class RoomConsumablesShopTests : IClassFixture<DorkNetServerFactor
         // The 2023 client calls these WITHOUT the api/ prefix on startup;
         // a 404 here surfaces as "CleanupPendingTransactions failed" +
         // unobserved-HTTP-404 crash reports in Player.log.
-        using var client = ApiClient();
+        using var client = await ApiClient().SignedInAsync(_factory.ApexDomain);
 
         using var cleanup = await client.PostAsync("/purchase/v1/cleanuppending",
             new StringContent("", Encoding.UTF8, "application/x-www-form-urlencoded"));

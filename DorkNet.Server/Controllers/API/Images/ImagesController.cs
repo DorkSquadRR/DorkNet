@@ -93,7 +93,9 @@ public class ImagesController(
         if (roomId == 0 && imageMeta?.RoomId is > 0) roomId = imageMeta.RoomId.Value;
         if (roomId == 0) roomId = presence.GetRoom(pid)?.RoomId ?? 0;
         var explicitPublic = form is null ? null : TryReadBool(form["IsPublic"].ToString());
-        var isPublic = explicitPublic ?? (imageMeta?.Accessibility == 1 || imageMeta?.SavedImageType == 1);
+        // The player's own choice in the camera (0 = Private, 1 = Public). The
+        // image type says nothing about it: every camera photo is type 1.
+        var isPublic = explicitPublic ?? imageMeta?.Accessibility == 1;
         var isProfileThumbnail = IsProfileThumbnail(form);
         LogUploadForm("uploadsaved", pid, form, isProfileThumbnail);
 
@@ -315,7 +317,6 @@ public class ImagesController(
     /// reader. Not found (or private + not the owner) → 404 so the promise
     /// rejects cleanly rather than delivering a wrong-shaped body.</summary>
     [HttpGet("api/images/v6")]
-    [AllowAnonymous]
     public async Task<IActionResult> ImagesV6([FromQuery] string? name)
     {
         if (string.IsNullOrWhiteSpace(name)) return NotFound();
@@ -351,7 +352,6 @@ public class ImagesController(
     /// 404 on every photo-detail open. Visibility matches the by-name lookup:
     /// public photos to anyone, private ones only to their uploader.</summary>
     [HttpGet("api/images/v6/{id:long}")]
-    [AllowAnonymous]
     public async Task<IActionResult> ImageByIdV6(long id)
     {
         var pid = this.CurrentPlayerId();
@@ -396,6 +396,7 @@ public class ImagesController(
     /// endpoints above still win route matching; this only handles CDN-shaped
     /// image paths.</summary>
     [HttpGet("api/images/{*path}", Order = 100)]
+    [AllowAnonymous]
     public async Task<IActionResult> ServeImageFromApiHost(string? path)
     {
         var fileName = Path.GetFileName(path ?? string.Empty);
@@ -435,9 +436,9 @@ public class ImagesController(
         return File(TransparentPng, "image/png");
     }
 
-    /// <summary>GET api/images/v{2-5}/byaccount/{accountId} — list a
-    /// player's PUBLIC photos. Drives the "their album" tab in
-    /// the watch's player profile.</summary>
+    /// <summary>GET api/images/v{2-5}/byaccount/{accountId} — a player's
+    /// photos: the public ones, and for their owner also the private ones.
+    /// Drives "My Photos" and the photos on a player's profile.</summary>
     [HttpGet("api/images/v2/byaccount/{accountId:long}")]
     [HttpGet("api/images/v3/byaccount/{accountId:long}")]
     [HttpGet("api/images/v4/byaccount/{accountId:long}")]
@@ -451,8 +452,9 @@ public class ImagesController(
     {
         take = Math.Clamp(take, 1, 200);
         skip = Math.Max(0, skip);
+        var me = this.CurrentPlayerId();
         var query = db.Photos
-            .Where(p => p.UploaderPlayerId == accountId && p.IsPublic && p.DeletedAt == null)
+            .Where(p => p.UploaderPlayerId == accountId && (p.IsPublic || p.UploaderPlayerId == me) && p.DeletedAt == null)
             .AsQueryable();
         query = ParseSort(sort) switch
         {
@@ -583,7 +585,9 @@ public class ImagesController(
     public async Task<IActionResult> ReportPhoto(long id)
     {
         var reporter = this.RequireCurrentPlayerId();
-        var photo = await db.Photos.FirstOrDefaultAsync(p => p.Id == id && p.DeletedAt == null);
+        // Nobody else gets to see a private photo, so there is nothing to report.
+        var photo = await db.Photos.FirstOrDefaultAsync(p => p.Id == id && p.DeletedAt == null
+            && (p.IsPublic || p.UploaderPlayerId == reporter));
         if (photo is null) return NotFound();
 
         // ReportEntity has no TargetPhotoId column, so the photo id + blob name
@@ -1124,7 +1128,6 @@ public class ImagesController(
 
     private sealed class ParsedImageMeta
     {
-        public int? SavedImageType { get; init; }
         public int? Accessibility { get; init; }
         public long? RoomId { get; init; }
         public IReadOnlyList<long> PlayerIds { get; init; } = Array.Empty<long>();
@@ -1148,7 +1151,6 @@ public class ImagesController(
 
             return new ParsedImageMeta
             {
-                SavedImageType = TryGetInt(doc.RootElement, "savedImageType", "SavedImageType", "imageType", "ImageType"),
                 Accessibility = TryGetInt(doc.RootElement, "accessibility", "Accessibility"),
                 RoomId = TryGetLong(doc.RootElement, "roomId", "RoomId"),
                 PlayerIds = TryGetLongArray(doc.RootElement, "playerIds", "PlayerIds"),

@@ -145,6 +145,24 @@ tunnel target Cloudflare gives you.
 Do not point the tunnel at individual service containers. All public
 traffic should go to `http://gateway:8080`.
 
+### Keeping strangers out
+
+The server only answers signed-in players, on the CDN hosts as well: room,
+invention and recording files need the login the game sends with every
+request. Pictures, videos and the loading tips are open. Room files are sent
+with `Cache-Control: private`, so don't add a cache rule that overrides it.
+
+To stop such requests before they reach the server, add a WAF custom rule in
+Cloudflare (Security rules, action Block):
+
+```text
+http.host eq "cdn.yourdomain.com"
+and (starts_with(http.request.uri.path, "/room/")
+  or starts_with(http.request.uri.path, "/invention/")
+  or starts_with(http.request.uri.path, "/unity_assets/"))
+and not any(http.request.headers.names[*] eq "authorization")
+```
+
 ### Public Hosts
 
 The client service map and the browser surfaces expect these hosts to

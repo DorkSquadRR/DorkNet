@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using DorkNet.Server.Services;
 
@@ -16,6 +17,7 @@ public class RootController(ConfigService configService) : ControllerBase
 
     // Serve images from data/images/
     [HttpGet("img/{name}")]
+    [AllowAnonymous]
     public ActionResult GetImage(string name)
     {
         var safeFileName = Path.GetFileName(name); // prevent path traversal

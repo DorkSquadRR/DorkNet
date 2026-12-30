@@ -104,7 +104,6 @@ public class PurchaseController(StoreService store, ILogger<PurchaseController> 
     [HttpPost("api/purchase/v2/cancelpurchase")]
     [HttpPost("api/purchase/v3/cancelpurchase")]
     [HttpPost("purchase/v1/cancelpurchase")]
-    [AllowAnonymous]
     public IActionResult Cancel() =>
         Ok(new { success = true, error = "" });
 
@@ -116,7 +115,6 @@ public class PurchaseController(StoreService store, ILogger<PurchaseController> 
     [HttpPost("api/purchase/v2/cleanuppending")]
     [HttpPost("api/purchase/v3/cleanuppending")]
     [HttpPost("purchase/v1/cleanuppending")]
-    [AllowAnonymous]
     public IActionResult CleanupPending() =>
         Ok(new { success = true, error = "" });
 
@@ -127,7 +125,6 @@ public class PurchaseController(StoreService store, ILogger<PurchaseController> 
     [HttpGet("purchase/v1/hasspentmoney")]
     [HttpPost("purchase/v1/hasspentmoney")]
     [HttpGet("api/purchase/v1/hasspentmoney")]
-    [AllowAnonymous]
     public IActionResult HasSpentMoney() => Content("false", "application/json");
 
     /// <summary>GET <c>reminder/currentTokenBundles/v2</c> — rotating
@@ -136,7 +133,6 @@ public class PurchaseController(StoreService store, ILogger<PurchaseController> 
     /// genuinely empty.</summary>
     [HttpGet("reminder/currentTokenBundles/v2")]
     [HttpGet("reminder/currentTokenBundles")]
-    [AllowAnonymous]
     public IActionResult CurrentTokenBundles() => Ok(Array.Empty<object>());
 
     /// <summary>POST <c>subscription/v1/*</c> — Rec Room+. The private

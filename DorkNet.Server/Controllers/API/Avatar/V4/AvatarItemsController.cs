@@ -349,7 +349,6 @@ public class AvatarItemsController(
         !string.IsNullOrEmpty(guid) && BaseAvatarItemIds.ContainsKey(guid);
 
     [HttpGet("api/avatar/v1/defaultbaseavataritems")]
-    [AllowAnonymous]
     public IActionResult DefaultBaseAvatarItems()
     {
         var items = _catalog.Value.Items;
@@ -389,7 +388,6 @@ public class AvatarItemsController(
     /// minus ownership. We resolve against the safe runtime catalog so
     /// unknown GUIDs never reach the client parser.</summary>
     [HttpGet("api/avatar/v1/lockeditems")]
-    [AllowAnonymous]
     public async Task<IActionResult> LockedItems()
     {
         var requested = RequestedAvatarItemGuids().ToList();

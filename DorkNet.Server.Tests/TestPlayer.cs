@@ -35,7 +35,7 @@ public sealed class TestPlayer(HttpClient client, GameClientSession session, str
     public Task<(int Status, JsonElement Body)> JsonAsync(HttpMethod method, string host, string path, object body) =>
         SendAsync(method, host, path, new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json"));
 
-    private async Task<(int, JsonElement)> SendAsync(HttpMethod method, string host, string path, HttpContent? content)
+    public async Task<(int Status, JsonElement Body)> SendAsync(HttpMethod method, string host, string path, HttpContent? content)
     {
         using var request = new HttpRequestMessage(method, $"http://{host}.{apex}/{path}") { Content = content };
         using var response = await client.SendAsync(request);
@@ -56,6 +56,14 @@ public sealed class TestPlayer(HttpClient client, GameClientSession session, str
 
 public static class TestHelpers
 {
+    /// <summary>The value of an answer that must be a success.</summary>
+    public static JsonElement Value((int Status, JsonElement Body) answer)
+    {
+        Assert.Equal(200, answer.Status);
+        Assert.True(Prop(answer.Body, "success").GetBoolean(), answer.Body.ToString());
+        return Prop(answer.Body, "value");
+    }
+
     /// <summary>A property by name, ignoring case: the client's readers accept
     /// more than one casing.</summary>
     public static JsonElement Prop(JsonElement element, string name) => element.EnumerateObject()

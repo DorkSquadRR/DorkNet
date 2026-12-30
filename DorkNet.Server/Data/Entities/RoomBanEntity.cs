@@ -15,8 +15,9 @@ public class RoomBanEntity
     public long BannedPlayerId { get; set; }
     public long BannedByPlayerId { get; set; }
 
-    /// <summary>BanType enum mirror: 0 = Soft (kick), 1 = Permanent,
-    /// 2 = Temporary (until <see cref="Until"/>).</summary>
+    /// <summary>BanType enum mirror: 1 = Permanent, 2 = Temporary (until
+    /// <see cref="Until"/>). A kick (0) is not stored; older rows can carry
+    /// any number and are bans all the same.</summary>
     public int BanType { get; set; }
 
     public DateTime? Until { get; set; }

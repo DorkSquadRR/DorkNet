@@ -285,6 +285,68 @@ public sealed class RoomRoles2023Tests : IClassFixture<DorkNetServerFactory>
             && m.Type == SystemNotificationService.MessageType.RoomCoOwnerRemoved));
     }
 
+    /// <summary>The client shows its ban button from Moderator up.</summary>
+    [Fact]
+    public async Task Moderators_ban_players_below_them_and_import_bans_from_their_rooms()
+    {
+        using var owner = await TestPlayer.SignInAsync(_factory);
+        using var moderator = await TestPlayer.SignInAsync(_factory);
+        using var host = await TestPlayer.SignInAsync(_factory);
+        using var guest = await TestPlayer.SignInAsync(_factory);
+        var roomId = await SeedRoomAsync(owner.Id,
+            (moderator.Id, RoomRoleRules.StoredModerator), (host.Id, RoomRoleRules.StoredHost));
+        var ownId = await SeedRoomAsync(moderator.Id);
+
+        async Task<List<long>> BanAsync(TestPlayer by, params long[] ids)
+        {
+            await by.FormAsync(HttpMethod.Post, "rooms", $"rooms/{roomId}/bans",
+                [("banMask", 1), .. ids.Select(id => ("id", (object?)id))]);
+            return await _factory.DbAsync(db => db.RoomBans.Where(b => b.RoomId == roomId)
+                .Select(b => b.BannedPlayerId).OrderBy(id => id).ToListAsync());
+        }
+        Assert.Empty(await BanAsync(host, guest.Id));
+        Assert.Empty(await BanAsync(moderator, owner.Id, moderator.Id));
+        Assert.Equal(new[] { host.Id, guest.Id }.Order(), await BanAsync(moderator, owner.Id, host.Id, guest.Id));
+
+        // The same rule for the older requests.
+        Assert.Equal(403, (await moderator.JsonAsync(HttpMethod.Post, "api", "api/rooms/v2/banfromroom",
+            new { RoomId = roomId, PlayerId = owner.Id })).Status);
+        await moderator.JsonAsync(HttpMethod.Post, "api", "api/rooms/v1/importroombans",
+            new { RoomId = roomId, Bans = new[] { new { RoomId = roomId, PlayerId = owner.Id } } });
+
+        Assert.Equal(2, (await moderator.GetAsync("rooms", $"rooms/{roomId}/bans")).Body.GetArrayLength());
+        Assert.NotEqual(JsonValueKind.Array, (await guest.GetAsync("rooms", $"rooms/{roomId}/bans")).Body.ValueKind);
+
+        await moderator.FormAsync(HttpMethod.Post, "rooms", $"rooms/{ownId}/bans/import", ("sourceRoomId", roomId));
+        Assert.Equal(2, await _factory.DbAsync(db => db.RoomBans.CountAsync(b => b.RoomId == ownId)));
+        await moderator.FormAsync(HttpMethod.Delete, "rooms", $"rooms/{roomId}/bans/{guest.Id}", ("banMask", 1));
+        Assert.Equal([host.Id], await BanAsync(host));
+    }
+
+    [Fact]
+    public async Task Only_the_creator_hands_a_room_over_to_a_co_owner_and_stays_co_owner()
+    {
+        using var owner = await TestPlayer.SignInAsync(_factory);
+        using var coOwner = await TestPlayer.SignInAsync(_factory);
+        using var guest = await TestPlayer.SignInAsync(_factory);
+        var roomId = await SeedRoomAsync(owner.Id, (coOwner.Id, RoomRoleRules.StoredCoOwner));
+        Task<(int Status, JsonElement Body)> GiveAsync(TestPlayer by, TestPlayer to) =>
+            by.FormAsync(HttpMethod.Put, "rooms", $"rooms/{roomId}/creator", ("accountId", to.Id));
+
+        // A co-owner can't take the room, and a guest can't be given it.
+        Assert.False(TestHelpers.Prop((await GiveAsync(coOwner, coOwner)).Body, "success").GetBoolean());
+        Assert.False(TestHelpers.Prop((await GiveAsync(owner, guest)).Body, "success").GetBoolean());
+
+        var given = TestHelpers.Value(await GiveAsync(owner, coOwner));
+        Assert.Equal(coOwner.Id, given.GetProperty("CreatorAccountId").GetInt64());
+        Assert.Equal(255, RoleOf(given, coOwner.Id).GetProperty("Role").GetInt32());
+        Assert.Equal(30, RoleOf(given, owner.Id).GetProperty("Role").GetInt32());
+
+        var back = TestHelpers.Value(await GiveAsync(coOwner, owner));
+        Assert.Equal(owner.Id, back.GetProperty("CreatorAccountId").GetInt64());
+        Assert.Equal(30, RoleOf(back, coOwner.Id).GetProperty("Role").GetInt32());
+    }
+
     [Fact]
     public async Task Creator_saves_co_owner_and_creator_permissions_and_reads_them_back()
     {

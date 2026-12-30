@@ -548,8 +548,8 @@ public class ProgressionController(
         {
             10 or 11 or 12 => (Math.Max(xp, 25), 25, $"daily-objective:{objectiveType}"),
             13 => (Math.Max(xp, 150), 150, "all-daily-objectives"),
-            14 => (Math.Max(xp, 50), 50, "complete-any-daily"),
-            15 => (Math.Max(xp, 75), 75, "complete-any-weekly"),
+            14 => (Math.Max(xp, 50), 0, "complete-any-daily"),
+            15 => (Math.Max(xp, 75), 0, "complete-any-weekly"),
             25 => (Math.Max(xp, 25), 25, "nux-punchcard-objective"),
             26 => (Math.Max(xp, 100), 100, "nux-all-punchcard-objectives"),
             _ => (xp, 0, $"objective:{objectiveType}"),

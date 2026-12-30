@@ -1,7 +1,9 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Text;
 using System.Text.Json;
+using DorkNet.Server.Auth;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
@@ -121,6 +123,7 @@ public class CdnController(
     // through the same bare-filename catch-all.
     [Route("/{path:regex(^[[^/]]+\\.(png|jpg|jpeg|webp|gif|dat|bin|holotar|inv|room|htr|assetbundle|mp4|webm|mov|m4v)$)}")]
     [AcceptVerbs("GET", "HEAD")]
+    [AllowAnonymous]
     public async Task<IActionResult> Serve(string? path)
     {
         // Defence-in-depth host check. Without the prior global wildcard
@@ -141,9 +144,31 @@ public class CdnController(
         // which of the multiple [Route] templates above matched.
         var fullPath = (Request.Path.Value ?? string.Empty).TrimStart('/');
 
+        if (!IsOpen(fullPath, isImg) && this.CurrentPlayerId() is null) return Unauthorized();
+
         if (isImg) return await ServeImage(fullPath);
         return await ServeCdn(fullPath);
     }
+
+    /// <summary>What goes out to anybody: pictures, videos (Unity's VideoPlayer
+    /// and the website send no login with those), and what the game loads before
+    /// it has signed in. The rest is what players built: rooms, inventions,
+    /// recordings. The game sends its login with every request to a host from
+    /// the name server's list (PAPLNIPKAMG.KPBOHOBOHLB), so for those it is
+    /// asked for.</summary>
+    private static bool IsOpen(string path, bool isImg)
+    {
+        var name = Path.GetFileName(path);
+        if (IsImageName(name) || (isImg && !name.Contains('.'))) return true;
+        return !isImg && (path.Equals("config/LoadingScreenTipData", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWith("sigs/", StringComparison.OrdinalIgnoreCase)
+            || MimeFromName(name).StartsWith("video/", StringComparison.Ordinal));
+    }
+
+    /// <summary>How long a file may be kept, and by whom: a cache in front of
+    /// the server must not hand out what needs a login.</summary>
+    private static string CacheFor(string fileName, int seconds, bool isImg = false) =>
+        $"{(IsOpen(fileName, isImg) ? "public" : "private")}, max-age={seconds}";
 
     // ── Studio baked Unity asset-bundle download ───────────────────────
     /// <summary>GET <c>unity_assets/{assetId}/{target}/{version}</c> — the
@@ -225,7 +250,7 @@ public class CdnController(
 
         logger.LogInformation("[unity_assets] hit assetId={AssetId} target={Target} version={Version} file={File} bytes={Bytes}",
             assetId, target, version, pick.Filename, bytes.Length);
-        Response.Headers.CacheControl = "public, max-age=3600";
+        Response.Headers.CacheControl = "private, max-age=3600";
         signatures.AddContentSignature(Response, bytes);
         return new FileContentResult(bytes, "application/octet-stream");
     }
@@ -340,7 +365,7 @@ public class CdnController(
         {
             logger.LogInformation("[img] s3 hit host={Host} path={Path} bytes={Bytes}",
                 Request.Host.Host, safe, s3Bytes.Length);
-            Response.Headers.CacheControl = "public, max-age=300";
+            Response.Headers.CacheControl = CacheFor(safe, 300, isImg: true);
             return RespondWithTransforms(s3Bytes, contentType);
         }
 
@@ -355,7 +380,7 @@ public class CdnController(
             // hours by CF's default image-cache TTL. The watch keeps
             // its own per-session local cache regardless.
             var diskBytes = await System.IO.File.ReadAllBytesAsync(full);
-            Response.Headers.CacheControl = "public, max-age=300";
+            Response.Headers.CacheControl = CacheFor(safe, 300, isImg: true);
             return RespondWithTransforms(diskBytes, contentType);
         }
 
@@ -375,7 +400,7 @@ public class CdnController(
             Request.Host.Host, path, safe, full, Request.QueryString);
         // Don't let CF pin the empty-fallback for hours — once the real
         // image lands on disk the next request should pick it up.
-        Response.Headers.CacheControl = "public, max-age=60";
+        Response.Headers.CacheControl = CacheFor(safe, 60, isImg: true);
         signatures.AddContentSignature(Response, TransparentPng);
         return File(TransparentPng, "image/png");
     }
@@ -521,15 +546,13 @@ public class CdnController(
 
             logger.LogInformation("[cdn] s3 hit host={Host} file={File} bytes={Bytes}",
                 Request.Host.Host, fileName, s3Bytes.Length);
-            // Allow CF edge to cache for an hour. RoomDataBlobs are
+            // Keep it for an hour. RoomDataBlobs are
             // content-addressed by hash so the same BlobName never
             // serves different bytes — safe to cache aggressively.
             // Overlaid/clamped responses depend on runtime settings, so
-            // keep their edge TTL short enough that admin toggles land
+            // keep those short enough that admin toggles land
             // within a minute.
-            Response.Headers.CacheControl = overlaidRoomRoleData || clampedRoomVersions
-                ? "public, max-age=60"
-                : "public, max-age=3600";
+            Response.Headers.CacheControl = CacheFor(fileName, overlaidRoomRoleData || clampedRoomVersions ? 60 : 3600);
             signatures.AddContentSignature(Response, s3Bytes);
             return new FileContentResult(s3Bytes, MimeFromName(fileName));
         }
@@ -570,7 +593,7 @@ public class CdnController(
                 Request.Host.Host, fileName, rroRoom.Id, rroRoom.LocationReplicationId);
             var rroBlob = roomDataBlob.GetRroEditableBlob(rroRoom.LocationReplicationId, rroRoom.Name);
             rroBlob = ClampForClientUnlessDisabled(rroBlob, fileName);
-            Response.Headers.CacheControl = "public, max-age=60";
+            Response.Headers.CacheControl = CacheFor(fileName, 60);
             signatures.AddContentSignature(Response, rroBlob);
             return new FileContentResult(rroBlob, "application/octet-stream");
         }
