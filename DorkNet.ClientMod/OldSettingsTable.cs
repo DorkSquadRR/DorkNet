@@ -124,6 +124,8 @@ internal static class OldSettingsTable
         // Ours, in the place of the one the game dropped.
         new(Experience, Stops, "Theme", OldSettingsKey.Theme, "The colors of the new menus, wherever you still see one. The old watch keeps its own.")
             { When = If(OldSettingsHas.Themes), Names = new[] { "Light", "Dark", "DorkNet", "DorkNet Light" }, Later = true },
+        new(Experience, Stops, "Login screen", OldSettingsKey.LoginScreen, "What you see before you log in, from the next time on. The old one is a 3D room.")
+            { When = d => Screen(d) && OldLogin.CanPick, Names = new[] { "New", "Old" }, Later = true },
         new(Experience, Link, "Language", OldSettingsKey.Language, "This setting is device-specific.")
             { View = "pick:Language", When = If(OldSettingsHas.Languages), Detail = d => NameOf(d, OldSettingsKey.Language), Later = true },
         new(Experience, Switch, "Tutorial subtitles", OldSettingsKey.TutorialSubtitles, "Enable/Disable subtitles for tutorial voice over.") { When = Vr, Later = true },
