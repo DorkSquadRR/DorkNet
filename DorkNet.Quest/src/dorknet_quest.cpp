@@ -313,8 +313,10 @@ static bool is_our_host(const char *host) {
     char ending[sizeof(g_server_host) + 1];
     if (token) snprintf(ending, sizeof(ending), "%s", token + sizeof(kServiceToken) - 1);
     else snprintf(ending, sizeof(ending), ".%s", g_server_host);
+    size_t start = token ? (size_t)(token - g_server_host) : 0;
     size_t n = strlen(host), e = strlen(ending);
-    return e > 1 && n > e && strcasecmp(host + n - e, ending) == 0;
+    return e > 1 && n > start + e && strncasecmp(host, g_server_host, start) == 0
+        && strcasecmp(host + n - e, ending) == 0;
 }
 
 static void set_header(void *request, const char *name, const char *value) {

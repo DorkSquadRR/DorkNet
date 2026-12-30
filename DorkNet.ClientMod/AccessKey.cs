@@ -35,8 +35,10 @@ internal static class AccessKey
         var ours = Mod.Cfg.ServerHost;
         const string service = "{service}";
         var at = ours.IndexOf(service, StringComparison.Ordinal);
-        var ending = at < 0 ? "." + ours : ours[(at + service.Length)..];
-        return ending.Length > 1 && host.EndsWith(ending, StringComparison.OrdinalIgnoreCase);
+        var (start, ending) = at < 0 ? ("", "." + ours) : (ours[..at], ours[(at + service.Length)..]);
+        return ending.Length > 1 && host.Length > start.Length + ending.Length
+            && host.StartsWith(start, StringComparison.OrdinalIgnoreCase)
+            && host.EndsWith(ending, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>Harmony prefix on BestHTTP.HTTPManager.SendRequest(HTTPRequest),
