@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Binding;
+using DorkNet.Server.Controllers.Auth;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
@@ -195,7 +196,7 @@ public class LinkController(DorkNetDbContext db, DomainConfig domain, ILogger<Li
         var wanted = string.IsNullOrWhiteSpace(code) ? req.Id : code;
         if (await db.FindActionLinkAsync(wanted) is not { } link)
         {
-            logger.LogInformation("[link] actionlink consume miss code={Code}", ActionLink.Normalize(wanted));
+            logger.LogInformation("[link] actionlink consume miss code={Code}", AuthController.ForLog(wanted));
             return Ok(ActionLinkResult(0, string.Empty, false));
         }
 
@@ -204,7 +205,7 @@ public class LinkController(DorkNetDbContext db, DomainConfig domain, ILogger<Li
         {
             logger.LogInformation(
                 "[link] actionlink consume rejected code={Code} storedType={StoredType} askedType={AskedType} uses={Uses}/{MaxCount} expires={Expires}",
-                ActionLink.Normalize(wanted), payload.CodeType, req.CodeType, payload.Uses, payload.MaxCount, payload.ExpiresAt);
+                link.Code, payload.CodeType, req.CodeType, payload.Uses, payload.MaxCount, payload.ExpiresAt);
             return Ok(ActionLinkResult((int)link.CreatorId, string.Empty, false));
         }
 
@@ -223,7 +224,7 @@ public class LinkController(DorkNetDbContext db, DomainConfig domain, ILogger<Li
 
         logger.LogInformation(
             "[link] actionlink consumed code={Code} creator={Creator} consumer={Consumer} type={CodeType} uses={Uses} newPlayer={NewPlayer} newInstall={NewInstall}",
-            ActionLink.Normalize(wanted), link.CreatorId, consumer ?? 0, payload.CodeType, payload.Uses, req.NewPlayer, req.NewInstall);
+            link.Code, link.CreatorId, consumer ?? 0, payload.CodeType, payload.Uses, req.NewPlayer, req.NewInstall);
         return Ok(ActionLinkResult((int)link.CreatorId, payload.Data, true));
     }
 

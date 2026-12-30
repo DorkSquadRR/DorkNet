@@ -36,9 +36,10 @@ public sealed class DorkNetServerFactory : WebApplicationFactory<Program>
             using (var admin = new Npgsql.NpgsqlConnection($"{postgres};Database=postgres;Pooling=false"))
             {
                 admin.Open();
-                using var create = new Npgsql.NpgsqlCommand($"CREATE DATABASE t{Path.GetFileName(_dataRoot)} TEMPLATE template0", admin);
                 // WithWebHostBuilder comes through here again for the same data.
-                try { create.ExecuteNonQuery(); } catch (Npgsql.PostgresException ex) when (ex.SqlState == "42P04") { }
+                using var find = new Npgsql.NpgsqlCommand($"SELECT 1 FROM pg_database WHERE datname = 't{Path.GetFileName(_dataRoot)}'", admin);
+                using var create = new Npgsql.NpgsqlCommand($"CREATE DATABASE t{Path.GetFileName(_dataRoot)} TEMPLATE template0", admin);
+                if (find.ExecuteScalar() is null) create.ExecuteNonQuery();
             }
             builder.UseSetting("Database:Provider", "postgres");
             builder.UseSetting("ConnectionStrings:Default", TestDatabase(postgres));

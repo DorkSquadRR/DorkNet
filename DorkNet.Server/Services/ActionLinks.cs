@@ -21,6 +21,7 @@ public sealed class ActionLink(PlayerSettingEntity row, ActionLinkPayload payloa
     /// Room=5, Influencer=6, Photo=7.</summary>
     public const int Friend = 0, Referral = 1;
 
+    public string Code => row.Key[KeyPrefix.Length..];
     public long CreatorId => row.PlayerId;
     public ActionLinkPayload Payload => payload;
 
