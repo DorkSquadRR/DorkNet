@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Binding;
+using DorkNet.Server.Controllers.API.Avatar.V4;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
@@ -88,7 +89,7 @@ public class CustomAvatarItemsController(
             Name = name,
             Description = description,
             Price = Math.Max(MinPublicItemPrice, req.Price ?? MinPublicItemPrice),
-            BaseAvatarItemId = req.BaseAvatarItemId ?? 0,
+            BaseAvatarItemId = TemplateId(req.BaseAvatarItemId),
             Color = Trim(req.BaseAvatarItemColor, 64),
         };
         SetAccessibility(item, req.Accessibility ?? WireAccessibility.Private);
@@ -401,7 +402,7 @@ public class CustomAvatarItemsController(
         return Ok(new
         {
             CreatorAccountId = (int)pid,
-            design.BaseAvatarItemId,
+            BaseAvatarItemId = TemplateId(design.BaseAvatarItemId),
             DesignFilename = design.ImageName,
             BaseAvatarItemColor = design.Color,
         });
@@ -480,8 +481,11 @@ public class CustomAvatarItemsController(
     /// arrives as a query param and is validated against the item's real price
     /// so a tampered client can't buy at its own number.
     ///
-    /// The value is JEFHGGIDKEG {Balance, CurrencyType, BalanceType, Data}. A
-    /// refusal is <c>success:false</c> in the envelope around it.</summary>
+    /// The value is JEFHGGIDKEG {Balance, CurrencyType, BalanceType, Data},
+    /// where Data is the bought item (KCMDEFMLDJF reads it with ANNOJCNMHIG,
+    /// the item's own reader). Without it the game takes the purchase for
+    /// failed and still shows "Buy". A refusal is <c>success:false</c> in the
+    /// envelope around it. The creator gets what the buyer pays.</summary>
     [HttpPost("/econ/customAvatarItems/v1/{id:guid}/purchase")]
     [HttpPost("{id:guid}/purchase")]
     [Authorize]
@@ -489,11 +493,16 @@ public class CustomAvatarItemsController(
     public async Task<IActionResult> Purchase(Guid id)
     {
         var pid = this.RequireCurrentPlayerId();
+        // Two clicks wait for each other here, so the second one sees that
+        // it is paid for already.
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await db.CurrencyBalances.Where(c => c.PlayerId == pid && c.CurrencyType == TokenCurrency)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, DateTime.UtcNow));
         var item = await db.CustomAvatarItems.FirstOrDefaultAsync(i => i.PublicId == id
             && (i.IsPublic || i.ItemType == (int)WireAccessibility.Unlisted));
         if (item is null) return NotFound();
         if (await db.CustomAvatarItemOwnership.AnyAsync(o => o.PlayerId == pid && o.CustomAvatarItemId == item.Id))
-            return Ok(BalanceWire(await level.GetBalanceAsync(pid, TokenCurrency)));
+            return Ok(BoughtWire(await level.GetBalanceAsync(pid, TokenCurrency), item));
 
         // requestedPrice is baked into the URL the client formats —
         // "{0}/v1/{1}/purchase/?requestedPrice={2}"
@@ -514,17 +523,19 @@ public class CustomAvatarItemsController(
         item.PurchaseCount += 1;
         item.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-        return Ok(BalanceWire(newBalance));
+        await level.GrantCurrencyAsync(item.CreatorPlayerId, TokenCurrency, item.Price, $"sellCustomAvatarItem:{item.PublicId}");
+        await tx.CommitAsync();
+        return Ok(BoughtWire(newBalance, item));
     }
 
     private const int TokenCurrency = 2;
 
-    private static object BalanceWire(long balance) => new
+    private static object BoughtWire(long balance, CustomAvatarItemEntity item) => new
     {
         Balance = balance,
         CurrencyType = TokenCurrency,
         BalanceType = 0,
-        Data = string.Empty,
+        Data = ToWire(item),
     };
 
     /// <summary>POST api/customAvatarItems/v1/{id}/report — file a moderation
@@ -873,13 +884,17 @@ public class CustomAvatarItemsController(
         item.Price,
         Accessibility = item.IsPublic ? (int)WireAccessibility.Public : item.ItemType,
         item.IsFeatured,
-        item.BaseAvatarItemId,
+        BaseAvatarItemId = TemplateId(item.BaseAvatarItemId),
         BaseAvatarItemColor = item.Color,
         DesignFilename = item.AssetName,
         ThumbnailImageFilename = item.ImageName,
         item.CreatedAt,
         ModifiedAt = item.UpdatedAt,
     };
+
+    /// <summary>What was made while the server didn't send the client the
+    /// id of the shirt template has 0, which is no template.</summary>
+    private static int TemplateId(int? sent) => sent is > 0 ? sent.Value : AvatarItemsController.CustomShirtId;
 
     private static string Trim(string? value, int max)
     {

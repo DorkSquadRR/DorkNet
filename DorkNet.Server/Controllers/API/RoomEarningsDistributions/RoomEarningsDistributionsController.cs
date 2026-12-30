@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Data;
-using DorkNet.Server.Data.Entities;
+using DorkNet.Server.Services;
 
 namespace DorkNet.Server.Controllers.API.RoomEarningsDistributions;
 
@@ -20,16 +20,13 @@ namespace DorkNet.Server.Controllers.API.RoomEarningsDistributions;
 ///   <item>POST the bare <c>.../v1/earningsDistribution</c> with that object
 ///   to save.</item>
 /// </list>
-/// Persisted as JSON on the room creator's settings row, keyed per room.
+/// Kept and paid out by <see cref="RoomEarningsService"/>.
 /// </summary>
 [ApiController]
 [Authorize]
-public class RoomEarningsDistributionsController(DorkNetDbContext db) : ControllerBase
+public class RoomEarningsDistributionsController(DorkNetDbContext db, RoomEarningsService earnings,
+    SystemNotificationService systemNotifications) : ControllerBase
 {
-    private const int MethodEqual = 0;
-    private const int MethodCustom = 1;
-    private static string SettingKey(long roomId) => $"room:earningsdist:{roomId}";
-
     /// <summary>GET the split config for one room (client's per-room GET).</summary>
     [HttpGet("api/roomEarningsDistributions/v1/earningsDistribution/{roomId:long}")]
     [RecNetEnvelope]
@@ -37,7 +34,7 @@ public class RoomEarningsDistributionsController(DorkNetDbContext db) : Controll
     {
         var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId);
         if (room is null) return NotFound();
-        var (method, mapping) = await LoadAsync(room.CreatorPlayerId, roomId, room.CreatorPlayerId);
+        var (method, mapping) = await earnings.LoadAsync(roomId, room.CreatorPlayerId);
         return Ok(BuildDto(roomId, method, mapping));
     }
 
@@ -56,7 +53,7 @@ public class RoomEarningsDistributionsController(DorkNetDbContext db) : Controll
         var result = new List<object>();
         foreach (var r in rooms)
         {
-            var (method, mapping) = await LoadAsync(me, r.Id, r.CreatorPlayerId);
+            var (method, mapping) = await earnings.LoadAsync(r.Id, r.CreatorPlayerId);
             result.Add(BuildDto(r.Id, method, mapping));
         }
         return Ok(result);
@@ -78,46 +75,26 @@ public class RoomEarningsDistributionsController(DorkNetDbContext db) : Controll
         if (room is null) return NotFound();
         if (room.CreatorPlayerId != me) return Forbid();
 
-        var payload = JsonSerializer.Serialize(new StoredDistribution
+        if (method == RoomEarningsService.MethodCustom
+            && (mapping.Values.Any(p => p is < 0 or > 100) || mapping.Values.Sum() != 100))
+            return BadRequest(new { error = "The shares must add up to 100%." });
+
+        var (oldMethod, oldMapping) = await earnings.LoadAsync(roomId, me);
+        await earnings.SaveAsync(roomId, me, method, mapping);
+        var (newMethod, newMapping) = await earnings.LoadAsync(roomId, me);
+        if (newMethod != oldMethod || newMapping.Count != oldMapping.Count || newMapping.Except(oldMapping).Any())
         {
-            Method = method,
-            Mapping = mapping,
-        });
-        var key = SettingKey(roomId);
-        var row = await db.PlayerSettings
-            .FirstOrDefaultAsync(s => s.PlayerId == room.CreatorPlayerId && s.Key == key);
-        if (row is null)
-            db.PlayerSettings.Add(new PlayerSettingEntity
-            {
-                PlayerId = room.CreatorPlayerId, Key = key, Value = payload,
-            });
-        else
-            row.Value = payload;
-        await db.SaveChangesAsync();
+            var coOwners = await db.RoomRoles
+                .Where(r => r.RoomId == roomId && r.Accepted && r.Role == RoomRoleRules.StoredCoOwner && r.PlayerId != me)
+                .Select(r => r.PlayerId).Distinct().ToListAsync();
+            foreach (var id in coOwners)
+                await systemNotifications.SendAsync(id, SystemNotificationService.MessageType.RoomEarningsChanged, me, roomId: roomId);
+        }
 
         return Ok(BuildDto(roomId, method, mapping));
     }
 
     // ── helpers ──────────────────────────────────────────────────────────
-
-    private async Task<(int Method, Dictionary<long, int> Mapping)> LoadAsync(
-        long ownerId, long roomId, long creatorId)
-    {
-        var row = await db.PlayerSettings
-            .FirstOrDefaultAsync(s => s.PlayerId == ownerId && s.Key == SettingKey(roomId));
-        if (row is not null)
-        {
-            try
-            {
-                var stored = JsonSerializer.Deserialize<StoredDistribution>(row.Value);
-                if (stored is not null)
-                    return (stored.Method, stored.Mapping ?? new Dictionary<long, int>());
-            }
-            catch { /* fall through to default */ }
-        }
-        // Default: Equal method, creator takes 100% (solo room).
-        return (MethodEqual, new Dictionary<long, int> { [creatorId] = 100 });
-    }
 
     private static object BuildDto(long roomId, int method, Dictionary<long, int> mapping)
     {
@@ -141,7 +118,7 @@ public class RoomEarningsDistributionsController(DorkNetDbContext db) : Controll
     private async Task<(long RoomId, int Method, Dictionary<long, int> Mapping)> ReadBodyAsync()
     {
         long roomId = 0;
-        int method = MethodEqual;
+        int method = RoomEarningsService.MethodEqual;
         var mapping = new Dictionary<long, int>();
 
         if (Request.HasFormContentType)
@@ -162,7 +139,7 @@ public class RoomEarningsDistributionsController(DorkNetDbContext db) : Controll
                 if (root.ValueKind == JsonValueKind.Object)
                 {
                     roomId = ReadLong(root, "RoomId", "roomId") ?? 0;
-                    method = (int)(ReadLong(root, "EarningsDistributionMethod", "earningsDistributionMethod") ?? MethodEqual);
+                    method = (int)(ReadLong(root, "EarningsDistributionMethod", "earningsDistributionMethod") ?? RoomEarningsService.MethodEqual);
                     if (TryGetProp(root, out var map, "EarningsDistributionMapping", "earningsDistributionMapping")
                         && map.ValueKind == JsonValueKind.Object)
                     {
@@ -176,7 +153,7 @@ public class RoomEarningsDistributionsController(DorkNetDbContext db) : Controll
         }
 
         if (roomId == 0 && long.TryParse(Request.Query["roomId"], out var rq)) roomId = rq;
-        if (mapping.Count == 0 && method == MethodCustom) method = MethodEqual;
+        if (mapping.Count == 0 && method == RoomEarningsService.MethodCustom) method = RoomEarningsService.MethodEqual;
         return (roomId, method, mapping);
     }
 
@@ -193,11 +170,5 @@ public class RoomEarningsDistributionsController(DorkNetDbContext db) : Controll
             if (root.TryGetProperty(n, out value)) return true;
         value = default;
         return false;
-    }
-
-    private sealed class StoredDistribution
-    {
-        public int Method { get; set; }
-        public Dictionary<long, int>? Mapping { get; set; }
     }
 }

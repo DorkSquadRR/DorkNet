@@ -142,8 +142,8 @@ export function Settings() {
     async v => ({ ...v, names: (await post<{ names: string[] }>('/settings/base-rooms', { Names: v.names })).names }),
     async v => ({ ...v, names: (await post<{ names: string[] }>('/settings/base-rooms', { Names: [] })).names }));
   const weekly = useSection<Weekly>('Weekly challenges', '/settings/weekly-challenges',
-    v => post('/settings/weekly-challenges', { CompletedRequired: v.completedRequired, Challenges: v.challenges, Reward: v.reward }),
-    () => post('/settings/weekly-challenges', { CompletedRequired: true, Challenges: [] }));
+    v => post('/settings/weekly-challenges', { Challenges: v.automatic ? [] : v.challenges, Reward: v.reward }),
+    () => post('/settings/weekly-challenges', { Challenges: [] }));
   const game = useSection<GameConfig>('Game settings', '/settings/gameconfigs',
     v => post('/settings/gameconfigs', v), () => post('/settings/gameconfigs', defaultGameConfig()));
   const circuits = useSection<CircuitLimits>('Circuit limits', '/settings/circuits-limits',
@@ -157,7 +157,7 @@ export function Settings() {
     { id: 'play-menu', s: tags, blurb: 'The filters in the Play menu on the watch.', body: tags.value && <PlayMenuSettings value={tags.value} onChange={tags.set} /> },
     { id: 'doors', s: doors, blurb: 'What each door in the Rec Center is called and which rooms are behind it.', body: doors.value && <DoorSettings value={doors.value} onChange={doors.set} /> },
     { id: 'base-rooms', s: base, blurb: 'What players can start from when they make a room, in this order. MakerRoom is the empty one.', body: base.value && <BaseRoomSettings value={base.value} onChange={base.set} /> },
-    { id: 'weekly', s: weekly, blurb: 'Shown on the watch. Players start each new one from zero.', body: weekly.value && <WeeklySettings value={weekly.value} onChange={weekly.set} options={options} /> },
+    { id: 'weekly', s: weekly, blurb: 'Shown on the watch. Three finished ones earn the reward; every Sunday starts from zero.', body: weekly.value && <WeeklySettings value={weekly.value} onChange={weekly.set} options={options} /> },
     { id: 'game', s: game, blurb: 'Read by the game when it starts.', body: game.value && <GameSettings value={game.value} onChange={game.set} /> },
     { id: 'circuits', s: circuits, blurb: 'Far above what Rec Room allowed. Players have to join their room again to get a change.', body: circuits.value && <CircuitSettings value={circuits.value} onChange={circuits.set} /> },
   ];

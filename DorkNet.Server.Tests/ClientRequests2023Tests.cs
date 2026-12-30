@@ -115,7 +115,7 @@ public sealed class ClientRequests2023Tests(DorkNetServerFactory factory) : ICla
     [Theory]
     [InlineData(0, 40, 2)]   // can't afford it
     [InlineData(100, 1, 6)]  // the tile showed an old price
-    [InlineData(100, 40, 0)]
+    [InlineData(100, 36, 0)] // 40 with the member discount
     public async Task Buying_says_why_when_it_did_not_happen(long balance, int shownPrice, int reason)
     {
         using var player = await TestPlayer.SignInAsync(factory);
@@ -128,8 +128,8 @@ public sealed class ClientRequests2023Tests(DorkNetServerFactory factory) : ICla
             new { StorefrontType = 1, CurrencyType = 2, PurchasableItemId = item.Id, RequestedPrice = shownPrice });
 
         Assert.Equal((200, reason), (status, Prop(Prop(body, "BalanceUpdates")[0], "UpdateResponse").GetInt32()));
-        Assert.Equal(reason == 0, await factory.DbAsync(db => db.PlayerInventory.AnyAsync(i => i.PlayerId == player.Id && i.ItemSlug == slug)));
-        Assert.Equal(reason == 0 ? balance - 40 : balance, await BalanceAsync(player));
+        Assert.Equal(reason == 0, await factory.DbAsync(db => db.GiftPackages.AnyAsync(g => g.RecipientPlayerId == player.Id && g.SourceStoreItemId == item.Id)));
+        Assert.Equal(reason == 0 ? balance - 36 : balance, await BalanceAsync(player));
     }
 
     [Fact]

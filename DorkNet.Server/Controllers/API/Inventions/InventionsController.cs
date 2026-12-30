@@ -135,45 +135,59 @@ public class InventionsController(
 
     [HttpGet("api/inventions/v3/saved")]
     [Authorize]
-    public async Task<ActionResult> Saved([FromQuery] int take = 50)
+    public Task<ActionResult> Saved([FromQuery] int take = 50) => MineAsync(Math.Clamp(take, 1, 100), []);
+
+    private async Task<ActionResult> MineAsync(int take, List<long> bought)
     {
-        take = Math.Clamp(take, 1, 100);
         var pid = CurrentPlayerId;
         var rows = await db.Inventions
-            .Where(i => !i.IsDeleted && i.CreatorPlayerId == pid)
+            .Where(i => !i.IsDeleted && (i.CreatorPlayerId == pid || bought.Contains(i.Id)))
             .OrderByDescending(i => i.UpdatedAt)
             .Take(take)
             .ToListAsync();
         return Ok(rows.Select(ToWire));
     }
 
+    /// <summary>What isn't published is for its creator and for those who got
+    /// it before.</summary>
+    private async Task<bool> MayUseAsync(InventionEntity i) =>
+        i.IsPublished || (CurrentPlayerIdOrNull is { } me && await db.OwnsInventionAsync(me, i));
+
     [HttpGet("api/inventions/v3/created")]
     [Authorize]
     public Task<ActionResult> Created([FromQuery] int take = 50) => Saved(take);
 
-    /// <summary><c>GetLocalPlayerInventions</c> — same as Saved but
-    /// at v1 path. Watch hits both depending on tab.</summary>
+    /// <summary><c>GetLocalPlayerInventions</c> — what the player made and
+    /// what they bought: the game downloads this again after a purchase,
+    /// shows "Owned" for everything in it and puts it in the Maker Pen's
+    /// palette. Where only the player's own ones are wanted it picks them out
+    /// by creator itself (<c>InventionListModel.RefreshCacheInternal</c>).
+    /// No limit: what is missing here can't be used.</summary>
     [HttpGet("api/inventions/v1/mine")]
     [HttpGet("api/inventions/v2/mine")]
     [Authorize]
-    public Task<ActionResult> Mine() => Saved(100);
+    public async Task<ActionResult> Mine() => await MineAsync(int.MaxValue, await db.BoughtInventionIdsAsync(CurrentPlayerId));
 
     /// <summary>The 2023 client sends value + skip + take on every store
     /// search (OEGFNFEAAGO.txt:10805/10820/10832 — three AFGEDDANEKP pairs
     /// on a verb-0 request). Ignoring skip/take pinned every page to the
-    /// first 50 rows, so scrolling the store re-showed the same tiles.</summary>
+    /// first 50 rows, so scrolling the store re-showed the same tiles.
+    ///
+    /// The value is what the player typed, a space, and the picked filters as
+    /// "#tag" (InventionListModel.BNPOKIGDCDI). "Trending" and the Maker Pen's
+    /// store row ask the same without any words: that means everything, the
+    /// most cheered first.</summary>
     [HttpGet("api/inventions/v1/search")]
     [HttpGet("api/inventions/v2/search")]
     public async Task<ActionResult> Search(
-        [FromQuery] string value = "",
+        [FromQuery] string? value = null,
         [FromQuery] int skip = 0,
         [FromQuery] int take = 100)
     {
         skip = Math.Max(0, skip);
         take = Math.Clamp(take, 1, 200);
 
-        if (string.IsNullOrWhiteSpace(value))
-            return Ok(Array.Empty<object>());
+        value = value?.Trim() ?? string.Empty;
 
         // The watch's @-prefix means "search by player". Two callers
         // use this with different payload shapes — both end up here:
@@ -199,19 +213,27 @@ public class InventionsController(
             var byCreator = await db.Inventions
                 .Where(i => !i.IsDeleted && i.IsPublished && i.Accessibility != UnlistedInvention
                             && creators.Contains(i.CreatorPlayerId))
-                .OrderByDescending(i => i.CheerCount)
+                .OrderByDescending(i => i.CheerCount).ThenByDescending(i => i.Id)
                 .Skip(skip)
                 .Take(take)
                 .ToListAsync();
             return Ok(byCreator.Select(ToWire));
         }
 
-        var v = value.ToLowerInvariant();
-        var rows = await db.Inventions
-            .Where(i => !i.IsDeleted && i.IsPublished && i.Accessibility != UnlistedInvention
-                        && (i.Name.ToLower().Contains(v)
-                            || i.TagsCsv.ToLower().Contains(v)))
-            .OrderByDescending(i => i.CheerCount)
+        var found = db.Inventions.Where(i => !i.IsDeleted && i.IsPublished && i.Accessibility != UnlistedInvention);
+        // "#a#b" are two tags, and a tag has to match as a whole.
+        foreach (var word in value.ToLowerInvariant().Replace("#", " #").Split(' ', StringSplitOptions.RemoveEmptyEntries).Take(12))
+        {
+            if (word is "#" or "#all") continue;
+            if (word[0] == '#')
+            {
+                var tag = "," + word[1..] + ",";
+                found = found.Where(i => ("," + i.TagsCsv.ToLower() + ",").Contains(tag));
+            }
+            else found = found.Where(i => i.Name.ToLower().Contains(word) || i.TagsCsv.ToLower().Contains(word));
+        }
+        var rows = await found
+            .OrderByDescending(i => i.CheerCount).ThenByDescending(i => i.Id)
             .Skip(skip)
             .Take(take)
             .ToListAsync();
@@ -559,7 +581,7 @@ public class InventionsController(
     {
         var i = await db.Inventions.FirstOrDefaultAsync(x => x.Id == inventionId && !x.IsDeleted);
         if (i is null) return NotFound();
-        if (!i.IsPublished && i.CreatorPlayerId != CurrentPlayerIdOrNull)
+        if (!await MayUseAsync(i))
             return Forbid();
         return Ok(ToWire(i));
     }
@@ -586,7 +608,7 @@ public class InventionsController(
         var inventionId = await ReadLongFieldAsync("inventionId") ?? 0;
         var i = await db.Inventions.FirstOrDefaultAsync(x => x.Id == inventionId && !x.IsDeleted);
         if (i is null) return NotFound();
-        if (!i.IsPublished && i.CreatorPlayerId != CurrentPlayerIdOrNull)
+        if (!await MayUseAsync(i))
             return Forbid();
 
         if (CurrentPlayerIdOrNull is long me)
@@ -622,7 +644,7 @@ public class InventionsController(
     {
         var i = await db.Inventions.FirstOrDefaultAsync(x => x.Id == inventionId && !x.IsDeleted);
         if (i is null) return NotFound();
-        if (!i.IsPublished && i.CreatorPlayerId != CurrentPlayerIdOrNull)
+        if (!await MayUseAsync(i))
             return Forbid();
         var versions = await db.InventionVersions
             .Where(v => v.InventionId == inventionId)

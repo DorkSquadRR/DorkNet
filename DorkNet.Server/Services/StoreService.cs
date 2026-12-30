@@ -18,7 +18,8 @@ namespace DorkNet.Server.Services;
 /// purchases (CurrencyType=1) are intentionally not wired up — this is
 /// a private server.
 /// </summary>
-public class StoreService(DorkNetDbContext db, LevelService level, IConfiguration config)
+public class StoreService(
+    DorkNetDbContext db, LevelService level, IConfiguration config, NotificationService notifications)
 {
     public const long StoreItemPrice = 1;
     public const string AllStorefrontKey = "all";
@@ -41,7 +42,7 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         new("watch", 3, "Watch gift-drop shelf", "watch"),
         new(AllStorefrontKey, null, "All storefront shelves", "shared"),
         new(RroStorefrontKey, null, "All RRO and Rec Center shelves", "shared"),
-        new("season:1", null, "Season 1", "season"),
+        new("season:200", null, "Rec Royale season tiers", "season"),
         new("giftdrop:1", 1, "Laser Tag", "room"),
         new("giftdrop:2", 2, "Rec Center", "room"),
         new("giftdrop:100", 100, "Quest - Lost Skulls", "room"),
@@ -68,30 +69,30 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
     public static string StorefrontKeyForType(int storefrontType) =>
         storefrontType == 3 ? "watch" : $"giftdrop:{storefrontType}";
 
-    private static readonly (string Slug, string Name, string ConsumableDesc, string HairColorGuid)[] PermanentHairDyes =
+    private static readonly (string Slug, string Name, string HairColorGuid)[] PermanentHairDyes =
     {
-        ("hairdye-red", "Permanent KREQ Red Hair Dye", "[hairdyepotionconsumable_red]", "xyHGGFKNWEOTnXloDFahPQ"),
-        ("hairdye-dark-red", "Permanent Cauldron Crimson Hair Dye", "[hairdyepotionconsumable_darkred]", "XCwNFMT1i0i9Q9gJYTLPUQ"),
-        ("hairdye-orange", "Permanent Bucket Orange Hair Dye", "[hairdyepotionconsumable_orange]", "1I8AD333gku-iOQlS6WWlw"),
-        ("hairdye-yellow", "Permanent Pirate Gold Hair Dye", "[hairdyepotionconsumable_yellow]", "pQNfh-3DsEGWfiIls6Qf6g"),
-        ("hairdye-green", "Permanent Goblin Green Hair Dye", "[hairdyepotionconsumable_green]", "TylV8M6zjUaadhxHPWAS-w"),
-        ("hairdye-teal", "Permanent EDM Emerald Hair Dye", "[hairdyepotionconsumable_teal]", "wXJZbYCkZE-NMbPVf2YuFA"),
-        ("hairdye-cyan", "Permanent H2Oasis Blue Hair Dye", "[hairdyepotionconsumable_cyan]", "Bjsgo9ddeUCk3zW1-DdJbw"),
-        ("hairdye-blue", "Permanent Butterfly Blue Hair Dye", "[hairdyepotionconsumable_blue]", "yTdx1nVVtECU8Vh7EC8dGA"),
-        ("hairdye-dark-blue", "Permanent Ranger Roy-Al Blue Hair Dye", "[hairdyepotionconsumable_darkblue]", "3ksu_FLaukeJ-YE90jb4Ow"),
-        ("hairdye-purple", "Permanent Propulsion Purple Hair Dye", "[hairdyepotionconsumable_purple]", "53y1prYATU2drZDS-jpaqg"),
-        ("hairdye-dark-purple", "Permanent Gizmo Grape Hair Dye", "[hairdyepotionconsumable_darkpurple]", "QmgjYhH_L0q58eF5SWeDhQ"),
-        ("hairdye-pink", "Permanent Mousebot Magenta Hair Dye", "[hairdyepotionconsumable_pink]", "8k_gZA_lrEyJxI19GrcAZg"),
-        ("hairdye-dark-pink", "Permanent Recreational Raspberry Hair Dye", "[hairdyepotionconsumable_darkpink]", "yejur5BbR0mevbH-rzgXYA"),
-        ("hairdye-pastel-red", "Permanent Rebel Rose Hair Dye", "[hairdyepotionconsumable_pastelred]", "aziIarpSREmcT6vihduPwA"),
-        ("hairdye-pastel-orange", "Permanent PVPeach Hair Dye", "[hairdyepotionconsumable_pastelorange]", "0RUmjv2bL0ydbKU61dlqlg"),
-        ("hairdye-pastel-yellow", "Permanent Standee Sandy Hair Dye", "[hairdyepotionconsumable_pastelyellow]", "H65ddsxAY0m2sccMrF48Aw"),
-        ("hairdye-pastel-green", "Permanent Frontier Forest Hair Dye", "[hairdyepotionconsumable_pastelgreen]", "LBz3a9520kiOOMMOwsTExg"),
-        ("hairdye-pastel-teal", "Permanent Jungle Jade Hair Dye", "[hairdyepotionconsumable_pastelteal]", "Sc8S3QiTIUuXNJZD6geY1Q"),
-        ("hairdye-pastel-cyan", "Permanent Circuit Cerulean Hair Dye", "[hairdyepotionconsumable_pastelcyan]", "W5E2gDCKY0SXaKytP89-OA"),
-        ("hairdye-pastel-blue", "Permanent Paula's Periwinkle Hair Dye", "[hairdyepotionconsumable_pastelblue]", "_2QGtfHzuUSq0eyI84rImw"),
-        ("hairdye-pastel-purple", "Permanent Lounge Lavender Hair Dye", "[hairdyepotionconsumable_pastelpurple]", "qp_vRXZQPU2rlx_IU1Vr8Q"),
-        ("hairdye-pastel-pink", "Permanent Maker Mauve Hair Dye", "[hairdyepotionconsumable_pastelpink]", "G129V_kVXkSLN2OG8EjSqQ"),
+        ("hairdye-red", "Permanent KREQ Red Hair Dye", "xyHGGFKNWEOTnXloDFahPQ"),
+        ("hairdye-dark-red", "Permanent Cauldron Crimson Hair Dye", "XCwNFMT1i0i9Q9gJYTLPUQ"),
+        ("hairdye-orange", "Permanent Bucket Orange Hair Dye", "1I8AD333gku-iOQlS6WWlw"),
+        ("hairdye-yellow", "Permanent Pirate Gold Hair Dye", "pQNfh-3DsEGWfiIls6Qf6g"),
+        ("hairdye-green", "Permanent Goblin Green Hair Dye", "TylV8M6zjUaadhxHPWAS-w"),
+        ("hairdye-teal", "Permanent EDM Emerald Hair Dye", "wXJZbYCkZE-NMbPVf2YuFA"),
+        ("hairdye-cyan", "Permanent H2Oasis Blue Hair Dye", "Bjsgo9ddeUCk3zW1-DdJbw"),
+        ("hairdye-blue", "Permanent Butterfly Blue Hair Dye", "yTdx1nVVtECU8Vh7EC8dGA"),
+        ("hairdye-dark-blue", "Permanent Ranger Roy-Al Blue Hair Dye", "3ksu_FLaukeJ-YE90jb4Ow"),
+        ("hairdye-purple", "Permanent Propulsion Purple Hair Dye", "53y1prYATU2drZDS-jpaqg"),
+        ("hairdye-dark-purple", "Permanent Gizmo Grape Hair Dye", "QmgjYhH_L0q58eF5SWeDhQ"),
+        ("hairdye-pink", "Permanent Mousebot Magenta Hair Dye", "8k_gZA_lrEyJxI19GrcAZg"),
+        ("hairdye-dark-pink", "Permanent Recreational Raspberry Hair Dye", "yejur5BbR0mevbH-rzgXYA"),
+        ("hairdye-pastel-red", "Permanent Rebel Rose Hair Dye", "aziIarpSREmcT6vihduPwA"),
+        ("hairdye-pastel-orange", "Permanent PVPeach Hair Dye", "0RUmjv2bL0ydbKU61dlqlg"),
+        ("hairdye-pastel-yellow", "Permanent Standee Sandy Hair Dye", "H65ddsxAY0m2sccMrF48Aw"),
+        ("hairdye-pastel-green", "Permanent Frontier Forest Hair Dye", "LBz3a9520kiOOMMOwsTExg"),
+        ("hairdye-pastel-teal", "Permanent Jungle Jade Hair Dye", "Sc8S3QiTIUuXNJZD6geY1Q"),
+        ("hairdye-pastel-cyan", "Permanent Circuit Cerulean Hair Dye", "W5E2gDCKY0SXaKytP89-OA"),
+        ("hairdye-pastel-blue", "Permanent Paula's Periwinkle Hair Dye", "_2QGtfHzuUSq0eyI84rImw"),
+        ("hairdye-pastel-purple", "Permanent Lounge Lavender Hair Dye", "qp_vRXZQPU2rlx_IU1Vr8Q"),
+        ("hairdye-pastel-pink", "Permanent Maker Mauve Hair Dye", "G129V_kVXkSLN2OG8EjSqQ"),
     };
 
     /// <summary>Every permanent hair-dye store slug — used by the admin
@@ -181,10 +182,11 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
             foreach (var row in stale)
             {
                 var guid = row.Slug.Substring("wardrobe-".Length);
-                // Custom-clothing templates aren't sold; drop rows seeded
-                // before they were excluded.
-                if (!safe.Contains(guid) ||
-                    DorkNet.Server.Controllers.API.Avatar.V4.AvatarItemsController.IsBaseAvatarItemGuid(guid))
+                // Custom-clothing templates and the clothes everybody has
+                // from the start aren't sold; drop rows seeded before they
+                // were excluded.
+                if (!safe.Contains(guid) || AvatarItemsController.IsBaseAvatarItemGuid(guid)
+                    || AvatarItemsController.IsDefaultUnlocked(guid))
                     toDelete.Add(row.Id);
             }
             if (toDelete.Count > 0)
@@ -213,7 +215,7 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
                 .Select(i => new { i.Id, i.Slug })
                 .ToListAsync();
             var coloredToDelete = orphanColored
-                .Where(r => !validColored.Contains(r.Slug))
+                .Where(r => !validColored.Contains(r.Slug) || IsFree(r.Slug))
                 .Select(r => r.Id)
                 .ToList();
             if (coloredToDelete.Count > 0)
@@ -251,6 +253,92 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         await SeedEquipmentSkinsAsync(existingSet);
         await SeedClothingFromGameAsync(existingSet);
         await SeedColorVariantsAsync(existingSet);
+        await ApplyCatalogAsync();
+    }
+
+    // ── Names, prices and rarities ─────────────────────────────────────
+    // Source: data/store_catalog.json (tools/build-store-catalog.py), what
+    // the real shop called each item and what it charged. The game's own
+    // files only have asset names ("Shirt_50sDress") and no prices.
+    // Free: every player has it from the start.
+    public sealed record CatalogInfo(string Name, long Price, int Rarity, bool Free = false);
+
+    private static readonly Lazy<Dictionary<string, CatalogInfo>> _catalogInfo = new(() =>
+    {
+        var path = new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() }
+            .SelectMany(root => new[] { "data", "Data" }.Select(dir => Path.Combine(root, dir, "store_catalog.json")))
+            .FirstOrDefault(File.Exists);
+        if (path is null) return new();
+        using var fs = File.OpenRead(path);
+        return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, CatalogInfo>>(fs,
+            new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true }) ?? new();
+    });
+
+    public static bool TryGetCatalogInfo(string slug, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out CatalogInfo? info) =>
+        _catalogInfo.Value.TryGetValue(slug, out info);
+
+    private static bool IsFree(string slug) => TryGetCatalogInfo(slug, out var info) && info.Free;
+
+    /// <summary>The colours every player has from the start, by the id the
+    /// game knows them by. The plain items are in the game's own list, which
+    /// doesn't say which colours belong to it.</summary>
+    public static IEnumerable<string> FreeColours() =>
+        _variantCatalog.Value.Where(v => IsFree(v.Key)).Select(v => v.Value.descriptor);
+
+    /// <summary>Skins seeded earlier that this build of the game doesn't have.</summary>
+    private static readonly string[] MissingSkins =
+    [
+        EquipmentSkinSlug("[Arrow]", "b862383e-0de3-492d-8f72-25e756287687"),
+        EquipmentSkinSlug("[CrossbowBolt]", "17fe7b44-3169-4bbc-b176-c104b8c2c167"),
+    ];
+
+    /// <summary>Gives every built-in row its real name and price, also rows a
+    /// running server already had. A row an admin changed keeps its values;
+    /// only one that still has its old asset name gets the real name, and the
+    /// real price if it was never priced.</summary>
+    private async Task ApplyCatalogAsync()
+    {
+        await db.StoreItems.Where(i => MissingSkins.Contains(i.Slug)).ExecuteDeleteAsync();
+
+        foreach (var item in await db.StoreItems.ToListAsync())
+        {
+            if (!TryGetCatalogInfo(item.Slug, out var info)) continue;
+            // Both dates are set together when a row is made.
+            var edited = item.UpdatedAt - item.CreatedAt > TimeSpan.FromSeconds(1);
+            if (edited && (item.DisplayName == info.Name || item.DisplayName != AssetName(item.Slug))) continue;
+            item.DisplayName = info.Name;
+            item.Description = string.Empty;
+            if (!edited || (item.Price == StoreItemPrice && item.CurrencyType == 2)) item.Price = info.Price;
+        }
+
+        // Gift boxes saved with the old food ids, which the game can't look up.
+        foreach (var gift in await db.GiftPackages.Where(g => g.ConsumableItemDesc.StartsWith("[")).ToListAsync())
+            gift.ConsumableItemDesc = ConsumableIdFor(gift.ConsumableItemDesc);
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>The name a row was seeded with, made from the asset name.</summary>
+    private static string AssetName(string slug)
+    {
+        if (_variantCatalog.Value.TryGetValue(slug, out var variant)) return $"{VariantItemName(variant)} — {variant.color}";
+        if (_equipmentSkinCatalog.Value.TryGetValue(slug, out var skin)) return skin.display_name;
+        if (ConsumableCatalog.TryGetValue(slug, out var food)) return food.name;
+        if (PermanentHairDyes.FirstOrDefault(d => d.Slug == slug).Name is { } dye) return dye;
+        return slug.StartsWith(WardrobePrefix, StringComparison.Ordinal)
+            && AvatarItemsController.Catalog.TryGetValue(slug[WardrobePrefix.Length..], out var item)
+            ? item.FriendlyName : string.Empty;
+    }
+
+    private static string VariantItemName(ColorVariantEntry entry)
+    {
+        var name = (entry.item_name ?? string.Empty).Trim('(', ')');
+        foreach (var slot in new[] { "Hat_", "Shirt_", "Head_", "Hair_", "Eye_", "Wrist_",
+                                     "Neck_", "Beard_", "Pants_", "Feet_", "Accessory_",
+                                     "Belt_", "Hand_" })
+        {
+            if (name.StartsWith(slot)) { name = name[slot.Length..]; break; }
+        }
+        return name.Replace('_', ' ').Trim();
     }
 
     private async Task SeedGameCatalogAdditionsAsync(HashSet<string> existingSlugs)
@@ -264,7 +352,6 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
             {
                 Slug = dye.Slug,
                 DisplayName = dye.Name,
-                Description = "Permanent hair dye.",
                 Category = "consumable",
                 Price = StoreItemPrice,
                 CurrencyType = 2,
@@ -279,9 +366,7 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
 
         // Food / KO / camera-film / potion consumables from the client's
         // baked ConsumableCollectionRuntimeConfig (data/consumables.json).
-        // These populate the watch Shop's Consumables tab; each carries the
-        // client's literal ConsumableItemDesc ("[FoodConsumable_RootBeer]")
-        // so the tile binds to the right baked consumable prefab.
+        // These populate the watch Shop's Consumables tab.
         foreach (var c in ConsumableCatalog.Values)
         {
             if (existingSlugs.Contains(c.slug)) continue;
@@ -289,7 +374,6 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
             {
                 Slug = c.slug,
                 DisplayName = c.name,
-                Description = $"{c.family_label} consumable.",
                 Category = "consumable",
                 Price = StoreItemPrice,
                 CurrencyType = 2,
@@ -308,9 +392,9 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
     // ── Consumables (food / potions / KO / camera film) ────────────────
     // Source: data/consumables.json, extracted offline from the client's
     // ConsumableCollectionRuntimeConfig MonoBehaviour (resources.assets).
-    // The <c>consumable_desc</c> is the client's literal item key, fed
-    // verbatim into the gift-drop's ConsumableItemDesc so the Shop tile
-    // resolves to the baked consumable — same mechanism as hair dyes.
+    // The client looks a consumable up by its guid (the dictionary
+    // EDLDOHCMJNI builds), so that is what ConsumableItemDesc carries;
+    // <c>consumable_desc</c> is the prefab name.
     public sealed class ConsumableEntry
     {
         public string slug { get; set; } = string.Empty;
@@ -319,6 +403,52 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         public string guid { get; set; } = string.Empty;
         public string family { get; set; } = string.Empty;
         public string family_label { get; set; } = "Consumable";
+        /// <summary>LimitType / LimitCount of the game's ConsumableInfo: what
+        /// one of it holds, "uses" (LimitType Usage) or "seconds" (Time).
+        /// The game takes our Count as exactly that.</summary>
+        public string limit_type { get; set; } = "uses";
+        public int limit_count { get; set; } = 1;
+        public bool InSeconds => limit_type == "seconds";
+    }
+
+    /// <summary>What one of an item holds; null for what is counted one by
+    /// one.</summary>
+    private static ConsumableEntry? LimitOf(string slug) =>
+        ConsumableCatalog.TryGetValue(slug, out var item) && item.limit_count > 1 ? item : null;
+
+    /// <summary>Whether the game keeps every single one of this item apart,
+    /// each with its own time left.</summary>
+    public static bool IsBottle(string slug, out int seconds)
+    {
+        var limit = LimitOf(slug);
+        seconds = limit?.limit_count ?? 0;
+        return limit is { InSeconds: true };
+    }
+
+    /// <summary>An unsaved full one of an item the player has none of.</summary>
+    public static PlayerInventoryEntity FirstOf(long playerId, string slug)
+    {
+        var limit = LimitOf(slug);
+        return new() { PlayerId = playerId, ItemSlug = slug, Quantity = limit?.limit_count ?? 1, Bottle = limit is null ? 0 : 1 };
+    }
+
+    /// <summary>Items from before uses and seconds were counted: a film gave
+    /// one photo, a potion one second. Each becomes a full one. Such a row has
+    /// no bottle number yet, so this changes it only once.</summary>
+    public static async Task CountOldItemsInUsesAsync(DorkNetDbContext db)
+    {
+        var slugs = ConsumableCatalog.Keys.Where(s => LimitOf(s) is not null).ToList();
+        foreach (var row in await db.PlayerInventory.Where(p => p.Bottle == 0 && slugs.Contains(p.ItemSlug)).ToListAsync())
+        {
+            var limit = LimitOf(row.ItemSlug)!;
+            var had = Math.Max(1, row.Quantity);
+            row.Bottle = 1;
+            row.Quantity = limit.InSeconds ? limit.limit_count : had * limit.limit_count;
+            if (!limit.InSeconds) continue;
+            for (var bottle = 2; bottle <= had; bottle++)
+                db.PlayerInventory.Add(new() { PlayerId = row.PlayerId, ItemSlug = row.ItemSlug, Quantity = limit.limit_count, Bottle = bottle, AcquiredAt = row.AcquiredAt });
+        }
+        await db.SaveChangesAsync();
     }
 
     private static readonly Lazy<Dictionary<string, ConsumableEntry>> _consumableCatalog =
@@ -348,7 +478,7 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
             var bySlug = new Dictionary<string, ConsumableEntry>(StringComparer.OrdinalIgnoreCase);
             foreach (var row in rows)
             {
-                if (string.IsNullOrWhiteSpace(row.slug) || string.IsNullOrWhiteSpace(row.consumable_desc))
+                if (string.IsNullOrWhiteSpace(row.slug) || string.IsNullOrWhiteSpace(row.guid))
                     continue;
                 bySlug[row.slug] = row;
             }
@@ -371,11 +501,6 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         public string prefab_name { get; set; } = string.Empty;
         public string modification_guid { get; set; } = string.Empty;
         public string display_name { get; set; } = string.Empty;
-        public string tooltip { get; set; } = string.Empty;
-        public int rarity { get; set; }
-        public string storefront { get; set; } = "main";
-        public long price { get; set; } = StoreItemPrice;
-        public string image_name { get; set; } = string.Empty;
     }
 
     private sealed class EquipmentSkinFile
@@ -477,24 +602,15 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         foreach (var (slug, entry) in catalog)
         {
             if (existingSlugs.Contains(slug)) continue;
-            var storefront = string.IsNullOrWhiteSpace(entry.storefront) ? "main" : entry.storefront;
-
             db.StoreItems.Add(new StoreItemEntity
             {
                 Slug = slug,
-                DisplayName = string.IsNullOrWhiteSpace(entry.display_name)
-                    ? $"{entry.prefab_name} skin"
-                    : entry.display_name,
-                Description = string.IsNullOrWhiteSpace(entry.tooltip)
-                    ? "Equipment skin."
-                    : entry.tooltip,
+                DisplayName = entry.display_name,
                 Category = "weapon",
                 Price = StoreItemPrice,
                 CurrencyType = 2,
-                ImageName = entry.image_name,
-                Storefront = storefront,
+                Storefront = "main",
                 IsActive = true,
-                IsLimitedTime = storefront.StartsWith("giftdrop:", StringComparison.OrdinalIgnoreCase),
             });
             existingSlugs.Add(slug);
             added = true;
@@ -594,26 +710,12 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         var added = false;
         foreach (var (slug, entry) in catalog)
         {
-            if (existingSlugs.Contains(slug)) continue;
-
-            // Friendlier display name: strip parens + slot prefix from
-            // the item name, then suffix the color. So
-            // "(Shirt_Lumberjack)" + "Blue" → "Lumberjack — Blue".
-            var inner = (entry.item_name ?? string.Empty).Trim('(', ')');
-            foreach (var s in new[] { "Hat_", "Shirt_", "Head_", "Hair_", "Eye_", "Wrist_",
-                                       "Neck_", "Beard_", "Pants_", "Feet_", "Accessory_",
-                                       "Belt_", "Hand_" })
-            {
-                if (inner.StartsWith(s)) { inner = inner[s.Length..]; break; }
-            }
-            inner = inner.Replace('_', ' ').Trim();
-            var displayName = $"{inner} — {entry.color}";
+            if (existingSlugs.Contains(slug) || IsFree(slug)) continue;
 
             db.StoreItems.Add(new StoreItemEntity
             {
                 Slug = slug,
-                DisplayName = displayName,
-                Description = $"{entry.color} variant of {inner}.",
+                DisplayName = AssetName(slug),
                 Category = ColorVariantCategory(entry.item_outfit_type),
                 Price = StoreItemPrice,
                 CurrencyType = 2,
@@ -670,8 +772,9 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         foreach (var (guid, dto) in catalog)
         {
             // The UGC templates are the base of custom clothing, not shop
-            // items (the real store never listed them).
-            if (dto.IsBaseAvatarItem) continue;
+            // items (the real store never listed them), and nobody has to
+            // buy what every player has from the start.
+            if (dto.IsBaseAvatarItem || AvatarItemsController.IsDefaultUnlocked(guid)) continue;
             var slug = $"wardrobe-{guid}";
             if (existingSlugs.Contains(slug)) continue;
             existingSlugs.Add(slug);
@@ -679,7 +782,6 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
             {
                 Slug         = slug,
                 DisplayName  = string.IsNullOrEmpty(dto.FriendlyName) ? guid : dto.FriendlyName,
-                Description  = "Wardrobe item.",
                 // Category just routes the tile to a tab in the Shop
                 // UI; we map AvatarItemsController.Slot codes to
                 // human-readable category labels.
@@ -825,19 +927,81 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
     }
 
     /// <summary>Grant a store item to a player WITHOUT charging currency —
-    /// the payout path for game rewards (RRO quest / Stunt Runner loot).
-    /// Skips the balance check and the debit. Unique items are given once;
-    /// consumables stack.</summary>
+    /// what is in a gift box or a game reward. Skips the balance check and the
+    /// debit, and also gives what has left the store since: it was paid for or
+    /// won before. Unique items are given once; consumables stack.</summary>
     public async Task<PurchaseResult> GrantItemAsync(long playerId, long itemId)
     {
         var item = await GetByIdAsync(itemId);
-        if (item is null || !item.IsActive)
+        if (item is null)
             return new(false, "item_not_available", null, null);
 
         if (!IsStackable(item) && await OwnsAsync(playerId, item.Slug))
             return new(true, "already_owned", null, item.Slug);
         await GiveAsync(playerId, item.Slug);
         return new(true, null, null, item.Slug);
+    }
+
+    /// <summary>Whether the player can't get this item (again) now: it waits in
+    /// a gift box they haven't opened, or they own it. Food and potions stack,
+    /// so only an unopened box stands in the way of buying more; somebody else
+    /// can still give them one.</summary>
+    public async Task<bool> HasOrAwaitsAsync(long playerId, StoreItemEntity item, bool asGift = false)
+    {
+        var stacks = IsStackable(item);
+        if (stacks && asGift) return false;
+        return await db.GiftPackages.AnyAsync(g => g.RecipientPlayerId == playerId && !g.Consumed && g.SourceStoreItemId == item.Id)
+            || (!stacks && await OwnsAsync(playerId, item.Slug));
+    }
+
+    /// <summary>An unsaved gift box with a store item in it. The player gets the
+    /// item when they open the box (<c>gifts/consume</c>), not before; until
+    /// then the box is in their gift list, also after a restart.</summary>
+    public static GiftPackageEntity BoxWith(StoreItemEntity item, long recipientId)
+    {
+        var box = new GiftPackageEntity
+        {
+            RecipientPlayerId = recipientId,
+            SourceStoreItemId = item.Id,
+            Platform = -1,
+            PackageVariant = "Standard",
+        };
+        // The game matches clothes against api/avatar/v4/items by the EXACT
+        // text after opening, so this is the 4-part "{guid},,," and never the
+        // bare guid; a hair dye is matched by its colour.
+        if (TryGetAvatarItemPayload(item.Slug, out var avatarItemType, out var avatarItemDesc))
+            (box.AvatarItemType, box.AvatarItemDescOrHairDyeDesc) = (avatarItemType, avatarItemDesc);
+        else if (TryGetHairDyePayload(item.Slug, out var hairColor))
+            (box.AvatarItemType, box.AvatarItemDescOrHairDyeDesc) = (1, hairColor);
+        else if (TryGetEquipmentPayload(item.Slug, out var prefab, out var modification))
+            (box.EquipmentPrefabName, box.EquipmentModificationGuid) = (prefab, modification);
+        else if (TryGetConsumableItemDesc(item.Slug, out var consumable))
+            box.ConsumableItemDesc = consumable;
+        return box;
+    }
+
+    /// <summary>Gives what a box says is in it, for one that doesn't name a
+    /// store item or whose store item is gone.</summary>
+    public async Task GiveContentsAsync(GiftPackageEntity box)
+    {
+        var playerId = box.RecipientPlayerId;
+        if (box.AvatarItemDescOrHairDyeDesc is { Length: > 0 } worn)
+        {
+            if (PermanentHairDyes.FirstOrDefault(d => d.HairColorGuid == worn).Slug is { } dye) await GiveOnceAsync(dye);
+            else await AddToWardrobeAsync(playerId, InventoryAvatarItemDesc(BoxedAvatarItemDesc(worn)));
+        }
+        if (!string.IsNullOrWhiteSpace(box.EquipmentModificationGuid))
+            await GiveOnceAsync(EquipmentSkinSlug(box.EquipmentPrefabName, box.EquipmentModificationGuid));
+        else if (!string.IsNullOrWhiteSpace(box.EquipmentPrefabName))
+            await GiveOnceAsync(box.EquipmentPrefabName);
+        if (box.ConsumableItemDesc is { Length: > 0 } food
+            && ConsumableCatalog.FirstOrDefault(c => c.Value.guid == food).Key is { } slug)
+            await AddToInventoryAsync(playerId, slug);
+
+        async Task GiveOnceAsync(string slug)
+        {
+            if (!await OwnsAsync(playerId, slug)) await AddToInventoryAsync(playerId, slug);
+        }
     }
 
     /// <summary>Hair dyes are in the consumables category too, but one is
@@ -850,8 +1014,10 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
     {
         if (!TryGetAvatarItemPayload(slug, out _, out var avatarItemDesc))
             return await db.PlayerInventory.AnyAsync(p => p.PlayerId == playerId && p.ItemSlug == slug && p.Quantity > 0);
+        var worn = InventoryAvatarItemDesc(avatarItemDesc);
+        if (AvatarItemsController.IsDefaultUnlocked(worn)) return true;
         var json = await db.Avatars.Where(a => a.PlayerId == playerId).Select(a => a.InventoryJson).FirstOrDefaultAsync();
-        return ParseWardrobeInventory(json).Contains(InventoryAvatarItemDesc(avatarItemDesc), StringComparer.OrdinalIgnoreCase);
+        return ParseWardrobeInventory(json).Contains(worn, StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>Puts a store item where the game looks for it: clothes in the
@@ -893,37 +1059,6 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(owned);
         avatar.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-    }
-
-    private async Task AddToInventoryAsync(long playerId, string slug, int count)
-    {
-        await db.SaveChangesAsync();
-        var row = await db.PlayerInventory
-            .FirstOrDefaultAsync(p => p.PlayerId == playerId && p.ItemSlug == slug);
-        if (row is null)
-        {
-            row = new PlayerInventoryEntity { PlayerId = playerId, ItemSlug = slug, Quantity = Math.Max(1, count) };
-            db.PlayerInventory.Add(row);
-            try
-            {
-                await db.SaveChangesAsync();
-                return;
-            }
-            catch (DbUpdateException)
-            {
-                // The first two of an item at the same moment: the other one
-                // made the row. Without it this was a different error.
-                db.Entry(row).State = EntityState.Detached;
-                row = await db.PlayerInventory.FirstOrDefaultAsync(p => p.PlayerId == playerId && p.ItemSlug == slug);
-                if (row is null) throw;
-                // A dye or a skin is owned or not; only food and potions add up.
-                if (TryGetHairDyePayload(slug, out _, out _) || slug.StartsWith(EquipmentSkinPrefix)) return;
-            }
-        }
-        // Added in the database: another box may be opened at the same time.
-        await db.PlayerInventory.Where(p => p.Id == row.Id)
-            .ExecuteUpdateAsync(s => s.SetProperty(p => p.Quantity, p => p.Quantity + Math.Max(1, count)));
-        await db.Entry(row).ReloadAsync();
     }
 
     /// <summary>Repairs the wardrobes that rewards, the admin "Give item" and
@@ -983,26 +1118,155 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         return repaired;
     }
 
-    /// <summary>Pick <paramref name="count"/> distinct renderable store
-    /// items to offer as a game-reward choice. Deterministic given the
-    /// seed (we key off the reward-selection id) so re-fetching the same
-    /// pending reward always offers the same items.</summary>
-    public async Task<List<StoreItemEntity>> PickRewardItemsAsync(int count, int seed)
+    public async Task AddToInventoryAsync(long playerId, string slug, int count = 1)
     {
-        var pool = await db.StoreItems
-            .Where(i => i.IsActive &&
-                (i.AvailableUntil == null || i.AvailableUntil > DateTime.UtcNow))
-            .ToListAsync();
-        var renderable = pool.Where(IsRenderableGiftDrop).ToList();
-        if (renderable.Count == 0) return new();
+        count = Math.Max(1, count);
+        await db.SaveChangesAsync();
+        if (IsBottle(slug, out _))
+        {
+            var bottles = new List<PlayerInventoryEntity>();
+            for (var attempt = 1; bottles.Count == 0; attempt++)
+            {
+                var last = await db.PlayerInventory.Where(p => p.PlayerId == playerId && p.ItemSlug == slug)
+                    .MaxAsync(p => (int?)p.Bottle) ?? 0;
+                bottles = Enumerable.Range(last + 1, count).Select(number =>
+                {
+                    var bottle = FirstOf(playerId, slug);
+                    bottle.Bottle = number;
+                    return bottle;
+                }).ToList();
+                db.PlayerInventory.AddRange(bottles);
+                try
+                {
+                    await db.SaveChangesAsync();
+                }
+                catch (DbUpdateException) when (attempt < 10)
+                {
+                    // Another box opened at the same moment took the number.
+                    foreach (var bottle in bottles) db.Entry(bottle).State = EntityState.Detached;
+                    bottles = [];
+                }
+            }
+            foreach (var bottle in bottles) await notifications.ConsumableStackChanged(bottle, isNew: true);
+            return;
+        }
 
-        // Stable shuffle: order by a hash of (id, seed) so the same seed
-        // reproduces the same picks without persisting the offered set.
-        var picked = renderable
-            .OrderBy(i => HashCode.Combine(i.Id, seed))
-            .Take(Math.Min(count, renderable.Count))
-            .ToList();
-        return picked;
+        var row = await db.PlayerInventory
+            .FirstOrDefaultAsync(p => p.PlayerId == playerId && p.ItemSlug == slug);
+        var isNew = row is null;
+        var more = count * (LimitOf(slug)?.limit_count ?? 1);
+        if (row is null)
+        {
+            row = FirstOf(playerId, slug);
+            row.Quantity = more;
+            db.PlayerInventory.Add(row);
+            try
+            {
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                // The first two of an item at the same moment: the other one
+                // made the row. Without it this was a different error.
+                db.Entry(row).State = EntityState.Detached;
+                row = await db.PlayerInventory.FirstOrDefaultAsync(p => p.PlayerId == playerId && p.ItemSlug == slug);
+                if (row is null) throw;
+                // A dye or a skin is owned or not; only food and potions add up.
+                if (TryGetHairDyePayload(slug, out _) || slug.StartsWith(EquipmentSkinPrefix)) return;
+                isNew = false;
+            }
+        }
+        if (!isNew)
+        {
+            // Added in the database: another box may be opened at the same time.
+            await db.PlayerInventory.Where(p => p.Id == row.Id)
+                .ExecuteUpdateAsync(s => s.SetProperty(p => p.Quantity, p => p.Quantity + more));
+            await db.Entry(row).ReloadAsync();
+        }
+
+        // Food and potions show up in the backpack right away. A hair dye is
+        // in the wardrobe instead.
+        if (TryGetConsumableItemDesc(slug, out _) && !TryGetHairDyePayload(slug, out _))
+            await notifications.ConsumableStackChanged(row, isNew);
+    }
+
+    /// <summary>Picks <paramref name="count"/> different items to offer as a
+    /// reward, the same ones for the same seed. With a player, only items they
+    /// don't have yet (unless they have them all).</summary>
+    public async Task<List<StoreItemEntity>> PickRewardItemsAsync(
+        int count, int seed, long? playerId = null, Func<StoreItemEntity, bool>? ofKind = null)
+    {
+        var items = await RewardItemsAsync();
+        if (ofKind is not null) items = items.Where(ofKind).ToList();
+        if (playerId is { } id && await WithoutOwnedAsync(id, items) is { Count: > 0 } missing) items = missing;
+        var picked = items.ToArray();
+        new Random(seed).Shuffle(picked);
+        return picked.Take(count).ToList();
+    }
+
+    /// <summary>An unsaved gift box with a random item for the end of a game or
+    /// from a friend: something to eat when the game asks for that
+    /// (<see cref="GivesFood"/>), otherwise clothes the player doesn't have
+    /// yet. Whoever has all of them gets food. Null when the shop is
+    /// empty.</summary>
+    public async Task<GiftPackageEntity?> RandomBoxAsync(long playerId, int giftContext)
+    {
+        var items = await RewardItemsAsync();
+        var clothes = GivesFood(giftContext) ? [] : await WithoutOwnedAsync(playerId,
+            items.Where(i => i.Slug.StartsWith(WardrobePrefix, StringComparison.Ordinal)).ToList());
+        var pool = clothes.Count > 0 ? clothes : items.Where(IsStackable).ToList();
+        if (pool.Count == 0) return null;
+
+        var rarity = RollRarity();
+        var ofRarity = pool.Where(i => RarityOf(i.Slug, i.Category) == rarity).ToList();
+        if (ofRarity.Count > 0) pool = ofRarity;
+        var item = pool[Random.Shared.Next(pool.Count)];
+        var box = BoxWith(item, playerId);
+        box.GiftContext = giftContext;
+        box.GiftRarity = RarityOf(item.Slug, item.Category);
+        box.Message = $"Enjoy your new {item.DisplayName}!";
+        return box;
+    }
+
+    /// <summary>The game's gift contexts that name a consumable: any
+    /// (Unassigned_Consumable, Consumable) and the one each quest and Stunt
+    /// Runner has (Quest_Goblin_Consumable and so on).</summary>
+    private static bool GivesFood(int giftContext) =>
+        giftContext is 12 or 110000 or 4004 or 4014 or 4105 or 4205 or 4504 or 11006;
+
+    /// <summary>Common 65, Uncommon 25, Rare 8, Epic 1.8, Legendary 0.2
+    /// percent.</summary>
+    private static int RollRarity() => Random.Shared.NextDouble() switch
+    {
+        < 0.65 => 0,
+        < 0.90 => 10,
+        < 0.98 => 20,
+        < 0.998 => 30,
+        _ => 50,
+    };
+
+    private async Task<List<StoreItemEntity>> RewardItemsAsync() =>
+        (await db.StoreItems.AsNoTracking()
+            .Where(i => i.IsActive && (i.AvailableUntil == null || i.AvailableUntil > DateTime.UtcNow))
+            .OrderBy(i => i.Id)
+            .ToListAsync())
+        .Where(IsRenderableGiftDrop).ToList();
+
+    /// <summary>The items <see cref="HasOrAwaitsAsync"/> says no to, for many
+    /// at once.</summary>
+    private async Task<List<StoreItemEntity>> WithoutOwnedAsync(long playerId, List<StoreItemEntity> items)
+    {
+        var awaited = (await db.GiftPackages.Where(g => g.RecipientPlayerId == playerId && !g.Consumed)
+            .Select(g => g.SourceStoreItemId).ToListAsync()).ToHashSet();
+        var slugs = (await db.PlayerInventory.Where(p => p.PlayerId == playerId && p.Quantity > 0)
+            .Select(p => p.ItemSlug).ToListAsync()).ToHashSet();
+        var json = await db.Avatars.Where(a => a.PlayerId == playerId).Select(a => a.InventoryJson).FirstOrDefaultAsync();
+        var clothes = ParseWardrobeInventory(json).Concat(AvatarItemsController.DefaultUnlockedGuids)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return items.Where(i => !awaited.Contains(i.Id) && (IsStackable(i)
+            || !(TryGetAvatarItemPayload(i.Slug, out _, out var desc)
+                ? clothes.Contains(InventoryAvatarItemDesc(desc))
+                : slugs.Contains(i.Slug)))).ToList();
     }
 
     private static List<string> ParseWardrobeInventory(string? json)
@@ -1087,8 +1351,7 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         {
             StorefrontType = storefrontType,
             StorefrontName = name,
-            // Items carry no SubscriberPrices, so no discount is advertised.
-            SubscriberDiscountPercent = 0,
+            SubscriberDiscountPercent = RecRoomPlus.DiscountPercent,
             // NOT year 9999: that overflows the watch's local-timezone date
             // parse in some DST timezones → "malformed RecNet response" and a
             // broken store for that player only. See WireDates.
@@ -1103,6 +1366,7 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
     public static bool IsBuiltIn(string slug) =>
         StarterItems.Any(i => string.Equals(i.Slug, slug, StringComparison.OrdinalIgnoreCase))
         || TryGetConsumableItemDesc(slug, out _)
+        || TryGetHairDyePayload(slug, out _)
         || TryGetEquipmentPayload(slug, out _, out _)
         || TryGetAvatarItemPayload(slug, out _, out _);
 
@@ -1210,20 +1474,20 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         // here too.
         TryGetAvatarItemPayload(i.Slug, out var avatarItemType, out var avatarItemDesc);
         TryGetConsumableItemDesc(i.Slug, out var consumableItemDesc);
-        TryGetEquipmentPayload(i.Slug, out var equipmentPrefabName, out var equipmentModificationGuid, out var equipmentEntry);
-        var isHairDye = TryGetHairDyePayload(i.Slug, out var consumableHairDyeDesc, out var hairDyeColorGuid);
+        TryGetEquipmentPayload(i.Slug, out var equipmentPrefabName, out var equipmentModificationGuid);
+        var isHairDye = TryGetHairDyePayload(i.Slug, out var hairDyeColorGuid);
+        var rarity = RarityOf(i.Slug, i.Category);
         if (isHairDye)
         {
             avatarItemType = StoreAvatarItemTypeHairDye;
             avatarItemDesc = hairDyeColorGuid;
-            consumableItemDesc = consumableHairDyeDesc;
         }
 
         return new
         {
             // REQUIRED.
             GiftDropId   = giftDropId,
-            Rarity       = MapRarity(i.Category),
+            Rarity       = rarity,
             // 2023 additions (EMBCEDNHFLB formatter): TagList is a CSV
             // string, Currency is the CurrencyType enum repeated, ItemSet*
             // group multi-part outfits (we don't sell sets).
@@ -1253,7 +1517,7 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
             Level                     = 1,
             Context                   = 0,
             Content                   = isHairDye ? GiftBoxContentHairDye : 0,
-            EquipmentRarity           = equipmentEntry?.rarity ?? 0,
+            EquipmentRarity           = string.IsNullOrEmpty(equipmentPrefabName) ? 0 : rarity,
         };
     }
 
@@ -1280,13 +1544,28 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         foreach (var row in rows)
         {
             string desc;
-            if (TryGetHairDyePayload(row.Slug, out _, out var hairColorGuid)) desc = hairColorGuid;
+            if (TryGetHairDyePayload(row.Slug, out var hairColorGuid)) desc = hairColorGuid;
             else if (!TryGetAvatarItemPayload(row.Slug, out _, out desc)) continue;
             if (string.IsNullOrEmpty(desc)) continue;
-            info.TryAdd(desc, new AvatarItemStoreInfo(row.DisplayName ?? string.Empty, row.Description ?? string.Empty, MapRarity(row.Category)));
+            info.TryAdd(desc, new AvatarItemStoreInfo(row.DisplayName ?? string.Empty, row.Description ?? string.Empty, RarityOf(row.Slug, row.Category)));
         }
+        // What isn't for sale, such as the clothes everybody starts with, has
+        // a name too.
+        foreach (var (desc, named) in _namedClothes.Value) info.TryAdd(desc, named);
         return info;
     }
+
+    private static readonly Lazy<Dictionary<string, AvatarItemStoreInfo>> _namedClothes = new(() =>
+    {
+        var named = new Dictionary<string, AvatarItemStoreInfo>(StringComparer.Ordinal);
+        foreach (var (slug, item) in _catalogInfo.Value)
+            if (TryGetAvatarItemPayload(slug, out _, out var desc) && desc.Length > 0)
+                named.TryAdd(desc, new AvatarItemStoreInfo(item.Name, string.Empty, item.Rarity));
+        return named;
+    });
+
+    public static int RarityOf(string slug, string? category) =>
+        TryGetCatalogInfo(slug, out var info) ? info.Rarity : MapRarity(category);
 
     /// <summary>GiftManager.GiftRarity wire values:
     /// None=-1, Common=0, Uncommon=10, Rare=20, Epic=30, Legendary=50.</summary>
@@ -1335,6 +1614,18 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         return false;
     }
 
+    /// <summary>The full id of the clothes in a saved box. Boxes from the end
+    /// of a game used to name a colour by its shop slug
+    /// ("colored-{guid}-blue,,,").</summary>
+    public static string BoxedAvatarItemDesc(string? saved)
+    {
+        if (string.IsNullOrWhiteSpace(saved)) return string.Empty;
+        if (saved.StartsWith("colored-", StringComparison.OrdinalIgnoreCase)
+            && TryGetAvatarItemPayload(WardrobePrefix + saved.TrimEnd(','), out _, out var desc))
+            return desc;
+        return saved.Contains(',') ? saved : saved + ",,,";
+    }
+
     public static string InventoryAvatarItemDesc(string avatarItemDesc)
     {
         if (string.IsNullOrWhiteSpace(avatarItemDesc)) return string.Empty;
@@ -1348,24 +1639,21 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         consumableItemDesc = string.Empty;
         if (string.IsNullOrWhiteSpace(slug)) return false;
 
-        if (TryGetHairDyePayload(slug, out consumableItemDesc, out _)) return true;
-
-        // Food / KO / camera / potion consumables — the wire desc is the
-        // client's literal item key from data/consumables.json.
-        if (ConsumableCatalog.TryGetValue(slug, out var entry)
-            && !string.IsNullOrWhiteSpace(entry.consumable_desc))
-        {
-            consumableItemDesc = entry.consumable_desc;
-            return true;
-        }
-
-        return false;
+        if (!ConsumableCatalog.TryGetValue(slug, out var entry)) return false;
+        consumableItemDesc = entry.guid;
+        return true;
     }
 
-    public static bool TryGetHairDyePayload(string? slug, out string hairDyeDesc)
-    {
-        return TryGetHairDyePayload(slug, out _, out hairDyeDesc);
-    }
+    /// <summary>The id for a consumable saved under its prefab name
+    /// ("[FoodConsumable_RootBeer]"); anything else comes back as it is, and
+    /// a hair dye, which is an avatar item, as nothing.</summary>
+    public static string ConsumableIdFor(string saved) =>
+        saved.StartsWith("[hairdye", StringComparison.OrdinalIgnoreCase) ? string.Empty
+        : ConsumableCatalog.Values.FirstOrDefault(c => c.consumable_desc == saved)?.guid ?? saved;
+
+    /// <summary>Whether an avatar item id is a hair dye's colour.</summary>
+    public static bool IsHairDyeColor(string avatarItemDesc) =>
+        PermanentHairDyes.Any(d => d.HairColorGuid == avatarItemDesc);
 
     public static bool TryGetHairDyeName(string? slug, out string name)
     {
@@ -1375,23 +1663,23 @@ public class StoreService(DorkNetDbContext db, LevelService level, IConfiguratio
         foreach (var dye in PermanentHairDyes)
         {
             if (!string.Equals(slug, dye.Slug, StringComparison.OrdinalIgnoreCase)) continue;
-            name = dye.Name;
+            name = TryGetCatalogInfo(dye.Slug, out var info) ? info.Name : dye.Name;
             return true;
         }
 
         return false;
     }
 
-    public static bool TryGetHairDyePayload(string? slug, out string consumableDesc, out string hairColorGuid)
+    /// <summary>A permanent hair dye is an avatar item (type HairDye) whose
+    /// id is the hair colour.</summary>
+    public static bool TryGetHairDyePayload(string? slug, out string hairColorGuid)
     {
-        consumableDesc = string.Empty;
         hairColorGuid = string.Empty;
         if (string.IsNullOrWhiteSpace(slug)) return false;
 
         foreach (var dye in PermanentHairDyes)
         {
             if (!string.Equals(slug, dye.Slug, StringComparison.OrdinalIgnoreCase)) continue;
-            consumableDesc = dye.ConsumableDesc;
             hairColorGuid = dye.HairColorGuid;
             return true;
         }

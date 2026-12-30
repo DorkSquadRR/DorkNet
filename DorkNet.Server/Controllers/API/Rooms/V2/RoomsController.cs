@@ -4726,6 +4726,15 @@ public class RoomsController(
                     SystemNotificationService.MessageType.RoomCoOwnerRemoved, me, roomId: roomId);
         }
 
+        // The split of the room's earnings is the creator's to set, so they hear
+        // of a co-owner who came or went without them.
+        if (wasCoOwner != isCoOwnerNow
+            && await db.Rooms.Where(r => r.Id == roomId).Select(r => r.CreatorPlayerId).FirstAsync() is var creator
+            && creator != me && creator != playerId)
+            await systemNotifications.SendAsync(creator, isCoOwnerNow
+                ? SystemNotificationService.MessageType.RoomEarningsCoOwnerAdded
+                : SystemNotificationService.MessageType.RoomEarningsCoOwnerRemoved, playerId, roomId: roomId);
+
         if (hadCoOwnerInvite && !hasCoOwnerInviteNow)
             await MarkCoOwnerInviteMessagesReadAsync(playerId, roomId);
 

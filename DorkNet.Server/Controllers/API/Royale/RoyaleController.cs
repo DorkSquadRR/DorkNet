@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
+using DorkNet.Server.Services;
 
 namespace DorkNet.Server.Controllers.API.Royale;
 
@@ -28,39 +29,40 @@ namespace DorkNet.Server.Controllers.API.Royale;
 /// roll the per-player <see cref="RoyalePlayerProgressEntity"/>.
 /// </summary>
 [ApiController]
-public class RoyaleController(DorkNetDbContext db) : ControllerBase
+public class RoyaleController(DorkNetDbContext db, LevelService level) : ControllerBase
 {
-    // Rank ladder names (from the watch's RankIdx → RankName mapping).
-    // Approximated; the client's ladder isn't exposed in the dump but
-    // these are the standard 2020-era Royale tiers.
+    /// <summary>The names of the seven rank badges the game has
+    /// (<c>RecRoyaleUI</c>); RankIdx picks the badge, so there can't be an
+    /// eighth.</summary>
     private static readonly string[] RankNames =
-    {
-        "Recruit", "Cadet", "Sergeant", "Lieutenant", "Captain",
-        "Major", "Colonel", "Commander", "Champion", "Legend",
-    };
+        ["Recruit", "Camper", "Tracker", "Hunter", "Survivalist", "Ranger", "Beekeeper"];
 
-    private static long XpForLevel(int level) => 100L * level * level;
+    /// <summary>The XP a level starts at: 0, 100, 400, 900 and so on. The
+    /// game's bar is (TotalXP - CurrentLevelXPThreshold) / (next - current), so
+    /// level 1 has to start at 0.</summary>
+    private static long XpForLevel(int level) => 100L * (level - 1) * (level - 1);
 
-    private static (int level, int rankIdx, string rankName, long currentThreshold, long nextThreshold, int reward)
-        Compute(long totalXp)
+    private static int LevelFor(long totalXp)
     {
-        int lvl = 1;
-        while (XpForLevel(lvl + 1) <= totalXp) lvl++;
-        var rankIdx = Math.Min(RankNames.Length - 1, lvl / 5);
-        var current = XpForLevel(lvl);
-        var next = XpForLevel(lvl + 1);
-        var reward = 50 + 10 * lvl;
-        return (lvl, rankIdx, RankNames[rankIdx], current, next, reward);
+        var level = 1;
+        while (XpForLevel(level + 1) <= totalXp) level++;
+        return level;
     }
+
+    private static int RankFor(int level) => Math.Min(RankNames.Length - 1, level / 5);
+
+    /// <summary>A tier of the season costs ten: two levels for the first one,
+    /// later about one each.</summary>
+    private static int AcornsFor(int level) =>
+        Math.Min(SeasonPassService.TierAcorns, 5 + level);
 
     [HttpGet("api/royale/v1/current")]
     public async Task<IActionResult> Current()
     {
         var pid = this.CurrentPlayerId();
-        if (pid is not long me) return Ok(BlankProgress());
-        var row = await db.RoyalePlayerProgress.FirstOrDefaultAsync(p => p.PlayerId == me);
-        if (row is null) return Ok(BlankProgress());
-        return Ok(ToWireProgress(row));
+        var totalXp = pid is not { } me ? 0
+            : await db.RoyalePlayerProgress.Where(p => p.PlayerId == me).Select(p => p.TotalXP).FirstOrDefaultAsync();
+        return Ok(Progress(totalXp, LevelFor(totalXp)));
     }
 
     public sealed class MatchCompleteStats
@@ -76,12 +78,19 @@ public class RoyaleController(DorkNetDbContext db) : ControllerBase
         public int SecondsInAir { get; set; }
     }
 
+    private const int MostEliminations = 100;
+    private const int LongestMatch = 60 * 60;
+
     [HttpPost("api/royale/v2/matchcomplete")]
     [Authorize]
     public async Task<IActionResult> MatchComplete([FromBody] MatchCompleteStats body)
     {
         var pid = this.RequireCurrentPlayerId();
         if (body is null) return BadRequest("missing body");
+        // XP turns into acorns, and those into items: no more than a match can give.
+        body.Rank = Math.Max(body.Rank, 0);
+        body.NumEliminations = Math.Clamp(body.NumEliminations, 0, MostEliminations);
+        body.SecondsAlive = Math.Clamp(body.SecondsAlive, 0, LongestMatch);
 
         var match = new RoyaleMatchEntity
         {
@@ -133,44 +142,41 @@ public class RoyaleController(DorkNetDbContext db) : ControllerBase
             row = new RoyalePlayerProgressEntity { PlayerId = pid };
             db.RoyalePlayerProgress.Add(row);
         }
+        var oldLevel = LevelFor(row.TotalXP);
         row.TotalXP += totalAward;
-        var (lvl, rankIdx, rankName, current, next, reward) = Compute(row.TotalXP);
-        row.Level = lvl;
-        row.RankIdx = rankIdx;
-        row.RankName = rankName;
-        row.CurrentLevelXPThreshold = current;
-        row.NextLevelXPThreshold = next;
-        row.NextLevelAcornReward = reward;
+        row.Level = LevelFor(row.TotalXP);
+        row.RankIdx = RankFor(row.Level);
+        row.RankName = RankNames[row.RankIdx];
+        row.CurrentLevelXPThreshold = XpForLevel(row.Level);
+        row.NextLevelXPThreshold = XpForLevel(row.Level + 1);
+        row.NextLevelAcornReward = AcornsFor(row.Level);
         row.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
+
+        // The game plays these one after the other: a full bar for each level
+        // that is done, with its acorns, and then where the player is now.
+        var steps = Enumerable.Range(oldLevel, row.Level - oldLevel)
+            .Select(done => Progress(XpForLevel(done + 1), done))
+            .Append(Progress(row.TotalXP, row.Level)).ToList();
+        await level.GrantCurrencyAsync(pid, SeasonPassService.Acorns,
+            Enumerable.Range(oldLevel, row.Level - oldLevel).Sum(AcornsFor), $"royale_level:{row.Level}");
 
         return Ok(new
         {
             XPAwardStrings = awards.Select(a => $"+{a.xp} XP — {a.label}").ToList(),
             TotalXPAwarded = (long)totalAward,
-            NewProgress = new[] { ToWireProgress(row) },
+            NewProgress = steps,
         });
     }
 
-    private static object ToWireProgress(RoyalePlayerProgressEntity p) => new
+    private static object Progress(long totalXp, int level) => new
     {
-        p.TotalXP,
-        p.Level,
-        p.RankIdx,
-        p.RankName,
-        p.CurrentLevelXPThreshold,
-        p.NextLevelXPThreshold,
-        p.NextLevelAcornReward,
-    };
-
-    private static object BlankProgress() => new
-    {
-        TotalXP = 0L,
-        Level = 1,
-        RankIdx = 0,
-        RankName = "Recruit",
-        CurrentLevelXPThreshold = 0L,
-        NextLevelXPThreshold = 100L,
-        NextLevelAcornReward = 50,
+        TotalXP = totalXp,
+        Level = level,
+        RankIdx = RankFor(level),
+        RankName = RankNames[RankFor(level)],
+        CurrentLevelXPThreshold = XpForLevel(level),
+        NextLevelXPThreshold = XpForLevel(level + 1),
+        NextLevelAcornReward = AcornsFor(level),
     };
 }

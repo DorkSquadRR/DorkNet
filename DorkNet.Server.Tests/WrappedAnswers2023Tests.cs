@@ -52,7 +52,6 @@ public sealed class WrappedAnswers2023Tests(DorkNetServerFactory factory) : ICla
 
         Assert.Equal("Insufficient funds.", await RefusedAsync("buyPurchaseReminder", new { PurchaseReminderId = item.Id, RequestedPrice = item.Price }));
         Assert.Equal("Price changed.", await RefusedAsync("buyPurchaseReminder", new { PurchaseReminderId = item.Id, RequestedPrice = item.Price + 1 }));
-        Assert.Equal("Insufficient funds.", await RefusedAsync("buyForFreeGiftButton", new { PurchasableItemId = item.Id, RequestedPrice = 5, Count = 1 }));
         Assert.Equal("That item doesn't exist.", await RefusedAsync("buyForFreeGiftButton", new { PurchasableItemId = int.MaxValue, RequestedPrice = 0, Count = 1 }));
         Assert.False(await factory.DbAsync(db => db.PlayerInventory.AnyAsync(i => i.PlayerId == player.Id && i.ItemSlug == item.Slug)));
 

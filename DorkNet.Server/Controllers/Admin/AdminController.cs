@@ -1,7 +1,9 @@
+using DorkNet.Models.Config;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Models.Notification;
+using DorkNet.Server.Controllers.API.Avatar.V4;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
@@ -1884,7 +1886,6 @@ public class AdminController(
         {
             row.SignupsDisabled,
             row.GlobalFriendsEnabled,
-            row.WeeklyChallengesCompletedRequired,
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
@@ -1913,7 +1914,6 @@ public class AdminController(
         {
             row.SignupsDisabled,
             row.GlobalFriendsEnabled,
-            row.WeeklyChallengesCompletedRequired,
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
@@ -1941,7 +1941,6 @@ public class AdminController(
         {
             row.SignupsDisabled,
             row.GlobalFriendsEnabled,
-            row.WeeklyChallengesCompletedRequired,
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
@@ -1970,7 +1969,6 @@ public class AdminController(
         {
             row.SignupsDisabled,
             row.GlobalFriendsEnabled,
-            row.WeeklyChallengesCompletedRequired,
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
@@ -1995,7 +1993,6 @@ public class AdminController(
         {
             row.SignupsDisabled,
             row.GlobalFriendsEnabled,
-            row.WeeklyChallengesCompletedRequired,
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
@@ -2112,7 +2109,6 @@ public class AdminController(
         {
             row.SignupsDisabled,
             row.GlobalFriendsEnabled,
-            row.WeeklyChallengesCompletedRequired,
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
@@ -2137,7 +2133,6 @@ public class AdminController(
         {
             row.SignupsDisabled,
             row.GlobalFriendsEnabled,
-            row.WeeklyChallengesCompletedRequired,
             row.ProfanityFilterDisabled,
             row.AllAvatarItemsOwned,
             row.RoomBlobVersionClampDisabled,
@@ -2180,6 +2175,7 @@ public class AdminController(
 
         var avatarItems = rows
             .Select(i => StoreService.TryGetAvatarItemPayload(i.Slug, out _, out var desc)
+                    || StoreService.TryGetHairDyePayload(i.Slug, out desc)
                 ? Option("avatar", i, avatarItemDesc: desc)
                 : null)
             .Where(o => o is not null)
@@ -2204,20 +2200,18 @@ public class AdminController(
             AvatarItems = avatarItems,
             Consumables = consumables,
             Equipment = equipment,
+            WeeklyChallengeCatalog.Places,
         });
     }
 
     public sealed record WeeklyChallengeSettingsRequest(
-        bool? CompletedRequired,
         List<WeeklyChallengeTemplate>? Challenges,
         WeeklyChallengeReward? Reward);
 
     [HttpPost("settings/weekly-challenges")]
     public async Task<ActionResult> SetWeeklyChallenges([FromBody] WeeklyChallengeSettingsRequest body)
     {
-        var completedRequired = body.CompletedRequired ?? true;
-        var challenges = body.Challenges ?? ServerSettingsService.DefaultWeeklyChallenges();
-        var weekly = await serverSettings.SetWeeklyChallengesAsync(completedRequired, challenges, body.Reward);
+        var weekly = await serverSettings.SetWeeklyChallengesAsync(body.Challenges ?? [], body.Reward);
         await LogAsync("weekly_challenges_updated", "system", 0, "");
         await db.SaveChangesAsync();
         return Ok(weekly);
@@ -2827,7 +2821,7 @@ public class AdminController(
         foreach (var slug in allSlugs)
         {
             if (string.IsNullOrWhiteSpace(slug) || !slugSet.Add(slug)) continue;
-            db.PlayerInventory.Add(new PlayerInventoryEntity { PlayerId = id, ItemSlug = slug, Quantity = 1 });
+            db.PlayerInventory.Add(StoreService.FirstOf(id, slug));
             addedSlugs++;
         }
 
@@ -2921,10 +2915,10 @@ public class AdminController(
         var p = await db.Players.FirstOrDefaultAsync(x => x.Id == id);
         if (p is null) return NotFound();
 
-        var newLevel = Math.Clamp(body.Level, 1, 100);
+        var newLevel = Math.Clamp(body.Level, 1, LevelProgressionEntry.MaxLevel);
         var previous = p.Level;
         p.Level = newLevel;
-        p.XP = MinimumXpForLevel(newLevel);
+        p.XP = LevelProgressionEntry.TotalXpFor(newLevel);
 
         await LogAsync("set_level", "player", id, $"{previous} -> {newLevel}");
         await db.SaveChangesAsync();
@@ -2937,8 +2931,7 @@ public class AdminController(
     }
 
     /// <summary>Insert one <see cref="CheerEntity"/> row per cheer Type
-    /// (0=General, 1=Helpful, 2=GreatHost, 3=Sportsman, 4=Creative,
-    /// 5=Credit) so the player has at least one received cheer in every
+    /// (<see cref="ReputationService.Categories"/>) so the player has at least one received cheer in every
     /// category. The watch's pinned-cheer picker (see
     /// <see cref="DorkNet.Server.Controllers.API.PlayerCheer.PlayerCheerController.SetSelectedCheer"/>)
     /// only lets a player pin a category they've actually received — this
@@ -2956,8 +2949,7 @@ public class AdminController(
         var p = await db.Players.FirstOrDefaultAsync(x => x.Id == id);
         if (p is null) return NotFound();
 
-        // RoomieCheerType enum mirror — see CheerEntity.Type docblock.
-        var allTypes = new[] { 0, 1, 2, 3, 4, 5 };
+        var allTypes = ReputationService.Categories;
         var existingTypes = await db.Cheers
             .Where(c => c.TargetPlayerId == id && c.TargetRoomId == 0
                      && c.TargetPhotoId == 0 && c.TargetInventionId == 0)
@@ -3066,12 +3058,6 @@ public class AdminController(
         return Ok(new { p.Id, p.Username });
     }
 
-    private static int MinimumXpForLevel(int level)
-    {
-        var normalized = Math.Max(1, level);
-        return 100 * (normalized - 1) * (normalized - 1);
-    }
-
     // ── Avatar catalog (gifting picker source) ───────────────────────────
 
     /// <summary>One giftable avatar item for the Gift picker. <c>Desc</c> is
@@ -3080,50 +3066,30 @@ public class AdminController(
     /// colour variant. <c>Slot</c> is the real OutfitType (head/torso/…),
     /// not the always-Outfit AvatarItemType.</summary>
     private sealed record GiftItemRow(
-        string Desc, string Guid, int Slot, string FriendlyName, string? Color, bool IsVariant);
+        string Desc, string Guid, int Slot, string FriendlyName);
 
-    /// <summary>GET <c>api/admin/v1/avatar-items</c> — every giftable avatar
-    /// item: each base item (default colour) PLUS every colour variant the
-    /// store seeds from <c>data/color_variants.json</c>. Backs the Gift
-    /// page's item picker so admins can browse by friendly name + colour
-    /// instead of pasting descs by hand. Read-only. Base catalog source is
-    /// <c>data/avatar_item_lookup.json</c>, parsed once at startup by
-    /// <see cref="DorkNet.Server.Controllers.API.Avatar.V4.AvatarItemsController"/>;
-    /// variants come from <see cref="DorkNet.Server.Services.StoreService.ColorVariantCatalog"/>.</summary>
+    /// <summary>GET <c>api/admin/v1/avatar-items</c>: every piece of clothing
+    /// and every colour of it with its shop name, for the item picker of the
+    /// Gift page. <c>Desc</c> is the id the game knows it by. The clothes every
+    /// player has from the start are left out: that box would be empty.</summary>
     [HttpGet("avatar-items")]
-    public ActionResult ListAvatarItems()
+    public async Task<ActionResult> ListAvatarItems()
     {
-        var catalog = DorkNet.Server.Controllers.API.Avatar.V4.AvatarItemsController.Catalog;
-        var safe = DorkNet.Server.Controllers.API.Avatar.V4.AvatarItemsController.SafeGuids;
-        var rows = new List<GiftItemRow>(catalog.Count + DorkNet.Server.Services.StoreService.ColorVariantCatalog.Count);
+        var names = await StoreService.LoadAvatarItemStoreInfoAsync(db);
+        string Name(string desc, string otherwise) =>
+            names.TryGetValue(desc, out var info) && info.FriendlyName.Length > 0 ? info.FriendlyName : otherwise;
 
-        // Base items (default colour). Real slot from the bundled lookup —
-        // the DTO's AvatarItemType is always Outfit, which is useless as a
-        // slot filter, so resolve the actual OutfitType per GUID.
-        foreach (var kv in catalog)
-        {
-            if (!safe.Contains(kv.Key)) continue; // GUIDs the watch can't render
-            var slot = DorkNet.Server.Controllers.API.Avatar.V4.AvatarItemsController
-                .TryGetOutfitType(kv.Key, out var s) ? s : 0;
-            rows.Add(new GiftItemRow(kv.Key, kv.Key, slot, kv.Value.FriendlyName, null, false));
-        }
+        var catalog = AvatarItemsController.Catalog;
+        var plain = catalog
+            .Where(i => !i.Value.IsBaseAvatarItem && !AvatarItemsController.IsDefaultUnlocked(i.Key))
+            .Select(i => new GiftItemRow(i.Key, i.Key, AvatarItemsController.TryGetOutfitType(i.Key, out var slot) ? slot : 0,
+                Name(i.Key + ",,,", i.Value.FriendlyName)));
+        var colours = StoreService.ColorVariantCatalog.Values
+            .Where(v => catalog.ContainsKey(v.item_guid) && !AvatarItemsController.IsDefaultUnlocked(v.descriptor))
+            .Select(v => new GiftItemRow(v.descriptor, v.item_guid, v.item_outfit_type ?? 0,
+                Name(v.descriptor, $"{v.item_name} — {v.color}")));
 
-        // Colour variants — the "dozens of headphones" the admin sees in the
-        // store but not here. Each gifts as "{item},{swatch},{mask}," so the
-        // recipient gets the exact swatch, not the default colour.
-        foreach (var v in DorkNet.Server.Services.StoreService.ColorVariantCatalog.Values)
-        {
-            if (string.IsNullOrEmpty(v.item_guid) || string.IsNullOrEmpty(v.swatch_guid)) continue;
-            if (!safe.Contains(v.item_guid)) continue; // base must be renderable
-            var baseName = catalog.TryGetValue(v.item_guid, out var bd) && !string.IsNullOrEmpty(bd.FriendlyName)
-                ? bd.FriendlyName
-                : v.item_name;
-            var desc = $"{v.item_guid},{v.swatch_guid},{v.mask_guid},";
-            rows.Add(new GiftItemRow(desc, v.item_guid,
-                v.item_outfit_type ?? 0, $"{baseName} — {v.color}", v.color, true));
-        }
-
-        return Ok(rows
+        return Ok(plain.Concat(colours)
             .OrderBy(r => r.Slot)
             .ThenBy(r => r.FriendlyName, StringComparer.OrdinalIgnoreCase)
             .ToList());
@@ -3207,7 +3173,7 @@ public class AdminController(
             FromPlayerId = null,
             AvatarItemType = hasItem ? (body.AvatarItemType ?? 0) : (int?)null,
             AvatarItemDescOrHairDyeDesc = hasItem
-                ? NormalizeAvatarItemDesc(body.AvatarItemGuid!.Trim())
+                ? body.AvatarItemType == 1 ? body.AvatarItemGuid!.Trim() : StoreService.BoxedAvatarItemDesc(body.AvatarItemGuid!.Trim())
                 : string.Empty,
             CurrencyType = hasCurrency ? body.CurrencyType!.Value : 0,
             Currency = hasCurrency ? body.Currency!.Value : 0,
@@ -3239,17 +3205,7 @@ public class AdminController(
             throw;
         }
 
-        // GiftPackageReceivedImmediate (31), NOT GiftPackageReceived (30).
-        // GiftManager.OnGiftPackageReceivedEvent (GiftManager.txt:501) takes
-        // a `showImmediately` bool — true for id 31, false for id 30. When
-        // false the handler returns *without* calling ReceiveGifts, so no
-        // box pops. Admin gifts want the box now, not "next time you open
-        // the gift inbox", so push 31. The watch's RecNet.Avatars handler
-        // registers BOTH ids (Avatars.txt:177 + 192), and 31 is the only
-        // one that ends up invoking the GiftManager popup path.
-        await notifications.NotifyAsync(id,
-            PushNotificationId.GiftPackageReceivedImmediate,
-            DorkNet.Server.Controllers.API.Avatar.V2.AvatarGiftsController.ToWire(gift));
+        await notifications.GiftArrivedAsync(gift);
 
         return Ok(new { gift.Id, gift.RecipientPlayerId });
     }
@@ -3261,19 +3217,6 @@ public class AdminController(
             .Where(g => g.RecipientPlayerId == recipientId && g.RequestId == requestId)
             .Select(g => new { g.Id, g.RecipientPlayerId }).FirstOrDefaultAsync();
         return gift is null ? null : Ok(gift);
-    }
-
-    /// <summary>Pad a bare avatar item GUID with three empty default
-    /// customisations so the watch's <c>AvatarItem.FromRecNetString</c>
-    /// doesn't crash on <c>ArraySegment(parts, 1, 3)</c> when the
-    /// string only contains the GUID. Idempotent — descs that already
-    /// have at least 4 comma-separated parts are returned untouched.</summary>
-    private static string NormalizeAvatarItemDesc(string descOrGuid)
-    {
-        if (string.IsNullOrWhiteSpace(descOrGuid)) return string.Empty;
-        var commaCount = 0;
-        foreach (var ch in descOrGuid) if (ch == ',') commaCount++;
-        return commaCount >= 3 ? descOrGuid : descOrGuid + new string(',', 3 - commaCount);
     }
 
     // ── Pending gift inbox (clean-up) ────────────────────────────────────

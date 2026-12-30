@@ -99,6 +99,13 @@ function Announcement({ state, setState }: SectionProps) {
               placeholder="https://…"
             />
           </Field>
+          <PictureRow
+            img={{ imageName: a.imageName ?? '', imageUrl: '' }}
+            noLink
+            onChange={next => setState({ ...state, currentAnnouncement: { ...a, imageName: next.imageName } })}
+            onRemove={() => setState({ ...state, currentAnnouncement: { ...a, imageName: '' } })}
+          />
+          <p className="text-xs text-ink-400">The picture shows in the watch&apos;s news, not on the board.</p>
         </div>
       )}
     </Section>
@@ -210,7 +217,7 @@ function InstagramImages({ state, setState }: SectionProps) {
     <Section title="Pictures" blurb="Shown on the board. The link opens when someone picks the picture.">
       <div className="flex flex-col gap-2">
         {state.instagramImages.map((img, i) => (
-          <InstagramImageRow
+          <PictureRow
             key={i}
             img={img}
             onChange={next => {
@@ -233,12 +240,14 @@ function InstagramImages({ state, setState }: SectionProps) {
   );
 }
 
-function InstagramImageRow({
+function PictureRow({
   img,
+  noLink = false,
   onChange,
   onRemove,
 }: {
   img: { imageName: string; imageUrl: string };
+  noLink?: boolean;
   onChange: (next: { imageName: string; imageUrl: string }) => void;
   onRemove: () => void;
 }) {
@@ -307,13 +316,13 @@ function InstagramImageRow({
             {img.imageName || <span className="font-sans">No picture yet</span>}
           </span>
         </div>
-        <input
+        {!noLink && <input
           value={img.imageUrl}
           onChange={e => onChange({ ...img, imageUrl: e.target.value })}
           placeholder="https://… (optional link)"
           aria-label="Link"
           className="input text-xs"
-        />
+        />}
       </div>
       <button
         type="button"
@@ -412,7 +421,7 @@ async function captureFirstFrame(videoFile: File): Promise<Blob | null> {
 }
 
 // Single editable row for a community-board video. Mirrors
-// InstagramImageRow's click-to-upload pattern with two pickers (the
+// PictureRow's click-to-upload pattern with two pickers (the
 // video itself + a thumbnail). The video upload caps at 100 MB to dodge
 // Cloudflare's edge limit on non-chunked POSTs — anything larger should
 // be hosted externally and pasted into SourceUrl.
@@ -542,7 +551,7 @@ function VideoRow({
   return (
     <div className="space-y-3 border-t border-ink-800 pt-3 first:border-0 first:pt-0">
       <div className="flex gap-3 items-start">
-        {/* Thumbnail tile — click-to-pick like InstagramImageRow */}
+        {/* Thumbnail tile — click-to-pick like PictureRow */}
         <button
           type="button"
           className="shrink-0 size-20 rounded bg-ink-850 overflow-hidden flex items-center justify-center"

@@ -80,7 +80,7 @@ public class RoomKeysController(DorkNetDbContext db) : ControllerBase
             return Ok(RoomKeyResponse(RoomKeyStatus.PermissionDenied, null));
 
         var activeCount = await db.RoomKeys.CountAsync(k => k.RoomId == room.Id && !k.IsDeleted);
-        if (activeCount >= 100)
+        if (activeCount >= DorkNet.Models.Config.RoomKeyConfig.MaxKeys)
             return Ok(RoomKeyResponse(RoomKeyStatus.RoomKeyLimitReached, null));
 
         var duplicate = await db.RoomKeys.AnyAsync(k =>

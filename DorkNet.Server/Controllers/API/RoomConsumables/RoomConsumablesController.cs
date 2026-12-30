@@ -46,7 +46,7 @@ namespace DorkNet.Server.Controllers.API.RoomConsumables;
 /// <c>{ Status, InventoryItem }</c> — see TokenResponse below.
 /// </summary>
 [ApiController]
-public class RoomConsumablesController(DorkNetDbContext db, LevelService level) : ControllerBase
+public class RoomConsumablesController(DorkNetDbContext db, LevelService level, RoomEarningsService earnings) : ControllerBase
 {
     /// <summary>RoomConsumableStatus (client enum DLDNGEDFMOJ).</summary>
     private static class Status
@@ -266,18 +266,14 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level) 
         // price the client showed the buyer.
         if (item.CurrencyId is not null)
             return Ok(TokenResponse(null, Status.ConsumableCannotBePurchasedWithTokens, balance));
-        if (!hasPrice || price != item.Price)
+        if (await earnings.PriceForAsync(item.RoomId, me, item.Price, hasPrice ? price : null) is not long toPay)
             return Ok(TokenResponse(
                 TokenOp.RequestedPriceDoesNotMatch, Status.RequestedPriceDoesNotMatch, balance));
-        if (balance < item.Price)
+        if (balance < toPay)
             return Ok(TokenResponse(TokenOp.NotEnoughCredit, Status.PurchaseFailed, balance));
 
-        var newBalance = item.Price == 0
-            ? balance
-            : await level.GrantCurrencyAsync(me, TokenCurrencyType, -item.Price, $"roomConsumable:{item.PublicId}");
-        if (item.Price > 0 && item.CreatorPlayerId != me)
-            await level.GrantCurrencyAsync(item.CreatorPlayerId, TokenCurrencyType, item.Price,
-                $"sellRoomConsumable:{item.PublicId}");
+        var newBalance = await level.GrantCurrencyAsync(me, TokenCurrencyType, -toPay, $"roomConsumable:{item.PublicId}");
+        await earnings.PayOutAsync(item.RoomId, toPay, $"sellRoomConsumable:{item.PublicId}");
 
         var own = await AddToInventoryAsync(me, item, newCode);
         await db.SaveChangesAsync();
@@ -321,19 +317,19 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level) 
             .FirstOrDefaultAsync(b => b.PlayerId == me && b.RoomCurrencyId == currency.Id);
         var balance = balanceRow?.Balance ?? 0;
 
-        if (!hasPrice || price != item.Price)
+        if (await earnings.PriceForAsync(item.RoomId, me, item.Price, hasPrice ? price : null) is not long toPay)
             return Ok(CurrencyResponse(
                 null, Status.RequestedPriceDoesNotMatch, me, currencyPublicId, balance));
         if (requestedCurrency is Guid reqCur && reqCur != currencyPublicId)
             return Ok(CurrencyResponse(
                 null, Status.RequestedCurrencyDoesNotMatch, me, currencyPublicId, balance));
-        if (balance < item.Price)
+        if (balance < toPay)
             return Ok(CurrencyResponse(
                 CurrencyOp.NotEnoughCredit, Status.PurchaseFailed, me, currencyPublicId, balance));
 
-        if (item.Price > 0)
+        if (toPay > 0)
         {
-            balanceRow!.Balance -= item.Price;
+            balanceRow!.Balance -= toPay;
             balanceRow.UpdatedAt = DateTime.UtcNow;
         }
         var own = await AddToInventoryAsync(me, item, newCode);
@@ -569,7 +565,8 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level) 
 
     /// <summary>Read <c>{ Price, CurrencyId }</c> from the body, whether it
     /// arrives nested under <paramref name="wrapper"/> /
-    /// <c>PriceAndCurrency</c> or flattened at the root.</summary>
+    /// <c>PriceAndCurrency</c> or flattened at the root. All zeros is no
+    /// room currency, i.e. tokens, as for room keys.</summary>
     private static (long Price, Guid? CurrencyId, bool HasPrice) ReadPriceAndCurrency(
         Dictionary<string, JsonElement> fields, string wrapper = "PriceAndCurrency")
     {
@@ -580,7 +577,8 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level) 
             foreach (var prop in nested.EnumerateObject()) scope[prop.Name] = prop.Value;
         }
         var price = ReadLong(scope, "Price");
-        return (price ?? 0, ReadGuid(scope, "CurrencyId"), price is not null);
+        var currency = ReadGuid(scope, "CurrencyId");
+        return (price ?? 0, currency == Guid.Empty ? null : currency, price is not null);
     }
 
     private static (Guid? CurrentCode, Guid? NewCode) ReadConcurrency(Dictionary<string, JsonElement> fields)

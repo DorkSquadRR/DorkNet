@@ -64,7 +64,9 @@ public class ProgressionEventsController(
             StartTime = start,
             EndTime = end,
             CollectionEndTime = end,
-            UsesBoost = headline is not null,
+            // Not the boosts that are for sale: the page's "BONUS TASK", more XP
+            // in the first minutes of every day, which DorkNet doesn't have.
+            UsesBoost = false,
             BoostDailyGameplayMinutesLimit = 0,
             // ProgressionEventDTO.BoostXpMultiplier is a float at +0x50
             // (dump.cs:1198957) — emit a real number, not an integer token.
@@ -210,33 +212,8 @@ public class ProgressionEventsController(
         }
 
         var reward = weekly.Reward;
-        var gift = new GiftPackageEntity
-        {
-            RecipientPlayerId = me,
-            FromPlayerId = null,
-            // The weekly reward config carries a raw avatar desc, which is
-            // always an outfit item (AvatarItemType 0); hair dyes are
-            // configured through ConsumableItemDesc instead. Leave the type
-            // null when there is no avatar payload so the client doesn't
-            // render an empty outfit tile.
-            AvatarItemType = string.IsNullOrWhiteSpace(reward.AvatarItemDesc) ? (int?)null : 0,
-            AvatarItemDescOrHairDyeDesc = reward.AvatarItemDesc,
-            ConsumableItemDesc = reward.ConsumableItemDesc,
-            EquipmentPrefabName = reward.EquipmentPrefabName,
-            EquipmentModificationGuid = reward.EquipmentModificationGuid,
-            CurrencyType = reward.Tokens > 0 ? RecCenterTokens : 0,
-            Currency = reward.Tokens,
-            Xp = reward.Xp,
-            Level = reward.Level,
-            GiftContext = reward.GiftContext,
-            GiftRarity = reward.GiftRarity,
-            Message = $"Progression event reward {rewardIndex + 1}",
-            Platform = -1,
-            PackageVariant = "Standard",
-            PackageMaterial = string.Empty,
-            IsValid = true,
-            SupportsCurrentPlatform = true,
-        };
+        var gift = WeeklyChallengeService.BoxWith(reward, me);
+        gift.Message = $"Weekly Progression reward {rewardIndex + 1}";
         // The sentinel key needs the generated gift id, so this takes two
         // saves — but they must commit together: a crash between them would
         // leave a gift with no sentinel, and the next Collect would mint the
@@ -407,10 +384,10 @@ public class ProgressionEventsController(
     /// Configured under <c>ProgressionEvents:XpBoosts</c> as an array of
     /// <c>{Cost, XpMultiplier, XpCap, LookbackMinutes, CooldownMinutes}</c>;
     /// with nothing configured we fall back to a single built-in offer (same
-    /// pattern as <see cref="ServerSettingsService.DefaultWeeklyChallenges"/>
+    /// pattern as <see cref="WeeklyChallengeCatalog"/>
     /// and the built-in NUX checklist). Set
     /// <c>ProgressionEvents:EnableXpBoosts</c> to false to sell none — the
-    /// event then reports <c>UsesBoost=false</c> and the sheet stays shut.</summary>
+    /// event then has no <c>PurchasableXpBoostId</c> and the sheet stays shut.</summary>
     private IReadOnlyList<XpBoostOffer> BoostCatalogue(long eventId) => BoostCatalogue(config, eventId);
 
     internal static IReadOnlyList<XpBoostOffer> BoostCatalogue(IConfiguration config, long eventId)

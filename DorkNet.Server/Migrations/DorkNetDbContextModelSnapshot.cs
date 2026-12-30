@@ -1015,6 +1015,34 @@ namespace DorkNet.Server.Migrations
                     b.ToTable("ExternalLogins");
                 });
 
+            modelBuilder.Entity("DorkNet.Server.Data.Entities.FreeGiftStockEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("AddedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ItemSlug")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("PlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PlayerId", "ItemSlug")
+                        .IsUnique();
+
+                    b.ToTable("FreeGiftStock");
+                });
+
             modelBuilder.Entity("DorkNet.Server.Data.Entities.GameRewardSelectionEntity", b =>
                 {
                     b.Property<long>("Id")
@@ -1113,7 +1141,7 @@ namespace DorkNet.Server.Migrations
 
                     b.Property<string>("AvatarItemDescOrHairDyeDesc")
                         .IsRequired()
-                        .HasMaxLength(128)
+                        .HasMaxLength(256)
                         .HasColumnType("TEXT");
 
                     b.Property<int?>("AvatarItemType")
@@ -1732,6 +1760,9 @@ namespace DorkNet.Server.Migrations
                     b.Property<long>("PlayerId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<float>("Progress")
+                        .HasColumnType("REAL");
+
                     b.HasKey("Id");
 
                     b.HasIndex("PlayerId", "Key")
@@ -2201,6 +2232,9 @@ namespace DorkNet.Server.Migrations
                     b.Property<DateTime>("AcquiredAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("Bottle")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("INTEGER");
 
@@ -2219,7 +2253,7 @@ namespace DorkNet.Server.Migrations
 
                     b.HasIndex("PlayerId");
 
-                    b.HasIndex("PlayerId", "ItemSlug")
+                    b.HasIndex("PlayerId", "ItemSlug", "Bottle")
                         .IsUnique();
 
                     b.ToTable("PlayerInventory");

@@ -236,7 +236,7 @@ export interface PlayerLogEntry {
 // the same shape from /api/communityboard/v1/current — admins
 // edit it here via /api/admin/v1/communityboard.
 export interface CommunityBoardState {
-  currentAnnouncement: { message: string; moreInfoUrl: string } | null;
+  currentAnnouncement: { message: string; moreInfoUrl: string; imageName?: string } | null;
   featuredPlayer: { id: number; titleOverride: string; urlOverride: string } | null;
   featuredRoomGroup: { name: string; featuredRooms: number[] } | null;
   instagramImages: Array<{ imageName: string; imageUrl: string }>;

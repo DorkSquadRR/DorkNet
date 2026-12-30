@@ -153,7 +153,7 @@ public class AvatarItemsController(
         // Room is kept for the default-unlocked items so a large wardrobe
         // can't push them out (they'd show as buyable again).
         var maxOutfitItems = Math.Max(0, maxItems - ownedHairDyes.Count - catalog.DefaultUnlocked.Count);
-        var emittedBase = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var emitted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var perSlot = new Dictionary<int, int>();
         var result = new List<UnlockedAvatarItemDto>(Math.Min(owned.Count, maxItems));
         foreach (var entry in ordered)
@@ -174,8 +174,7 @@ public class AvatarItemsController(
             if (count >= maxPerSlot && !equipped.Contains(entry.BaseGuid)) continue;
 
             perSlot[slot] = count + 1;
-            if (string.Equals(entry.FullDesc, entry.BaseGuid, StringComparison.OrdinalIgnoreCase))
-                emittedBase.Add(entry.BaseGuid);
+            emitted.Add(entry.FullDesc);
             // Preserve the bought color: a bare entry (FullDesc == BaseGuid)
             // emits the catalog DTO as-is ("{guid},,,"); a colored entry
             // overrides AvatarItemDesc with the stored swatch/mask desc so
@@ -203,10 +202,10 @@ public class AvatarItemsController(
             if (result.Count >= maxItems) break;
         }
 
-        foreach (var guid in catalog.DefaultUnlocked)
+        foreach (var free in catalog.DefaultUnlocked)
         {
             if (result.Count >= maxItems) break;
-            if (emittedBase.Add(guid)) result.Add(catalog.Items[guid]);
+            if (emitted.Add(free)) result.Add(FreeItem(free));
         }
 
         foreach (var slug in ownedHairDyes)
@@ -262,8 +261,26 @@ public class AvatarItemsController(
     private static List<UnlockedAvatarItemDto> BuildDefaultUnlocked(int maxItems)
     {
         var catalog = _catalog.Value;
-        return catalog.DefaultUnlocked.Take(maxItems).Select(g => catalog.Items[g]).ToList();
+        return catalog.DefaultUnlocked.Take(maxItems).Select(FreeItem).ToList();
     }
+
+    private static UnlockedAvatarItemDto FreeItem(string worn) =>
+        _catalog.Value.Items.TryGetValue(worn, out var plain) ? plain : Colour(worn);
+
+    /// <summary>One colour of an item, with its own id: the plain item's
+    /// would clash with the plain item and the other colours.</summary>
+    private static UnlockedAvatarItemDto Colour(string descriptor, string name = "") => new()
+    {
+        AvatarItemType = AvatarItemType.Outfit,
+        AvatarItemDesc = descriptor,
+        AvatarItemId = StableAvatarItemIdFull(descriptor),
+        PlatformMask = unchecked((int)0xFFFFFFFF),
+        FriendlyName = name,
+        Tooltip = string.Empty,
+        Rarity = 0,
+        TagList = string.Empty,
+        IsBaseAvatarItem = false,
+    };
 
     /// <summary>The full owned set when the "everyone owns all avatar
     /// items" toggle is on: every catalog item (already carrying the
@@ -295,18 +312,7 @@ public class AvatarItemsController(
         {
             if (result.Count >= maxItems) return result;
             if (string.IsNullOrWhiteSpace(v.descriptor)) continue;
-            result.Add(new UnlockedAvatarItemDto
-            {
-                AvatarItemType = AvatarItemType.Outfit,
-                AvatarItemDesc = v.descriptor,
-                AvatarItemId = StableAvatarItemIdFull(v.descriptor),
-                PlatformMask = unchecked((int)0xFFFFFFFF),
-                FriendlyName = v.item_name ?? string.Empty,
-                Tooltip = string.Empty,
-                Rarity = 0,
-                TagList = string.Empty,
-                IsBaseAvatarItem = false,
-            });
+            result.Add(Colour(v.descriptor, v.item_name ?? string.Empty));
         }
         foreach (var slug in StoreService.AllHairDyeSlugs)
         {
@@ -341,9 +347,14 @@ public class AvatarItemsController(
     public static readonly IReadOnlyDictionary<string, int> BaseAvatarItemIds =
         new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
         {
-            ["c5d70cb4-71dd-4fe4-b719-34fe2073c611"] = 2184, // UGCTee_Shirt
+            ["c5d70cb4-71dd-4fe4-b719-34fe2073c611"] = CustomShirtId, // UGCTee_Shirt
             ["95a519de-f2cb-429c-b014-508477f20d42"] = 2918, // UGCPulloverHoodie_Shirt
         };
+
+    /// <summary>The template the clothing board draws on: the client takes
+    /// its id from the game config <c>CustomAvatarItems.CustomShirtId</c>
+    /// (0 without one) and sends it with every design and new item.</summary>
+    public const int CustomShirtId = 2184;
 
     public static bool IsBaseAvatarItemGuid(string? guid) =>
         !string.IsNullOrEmpty(guid) && BaseAvatarItemIds.ContainsKey(guid);
@@ -370,9 +381,15 @@ public class AvatarItemsController(
     /// data against the same safe list.</summary>
     public static IReadOnlySet<string> SafeGuids => _catalog.Value.SafeGuids;
 
-    /// <summary>Base GUIDs of the free items every player owns
-    /// (<c>default_unlocked_variants</c> in avatar_item_lookup.json).</summary>
+    /// <summary>The free clothes every player owns, as the wardrobe saves
+    /// them: a bare guid for a plain item (<c>default_unlocked_variants</c> in
+    /// avatar_item_lookup.json), the whole id for a colour (marked
+    /// <c>free</c> in store_catalog.json).</summary>
     public static IReadOnlyList<string> DefaultUnlockedGuids => _catalog.Value.DefaultUnlocked;
+
+    /// <summary>Whether every player has this item from the start, so the
+    /// shop doesn't sell it. A colour of it ("guid,colour") is its own item.</summary>
+    public static bool IsDefaultUnlocked(string worn) => _catalog.Value.Free.Contains(worn);
 
     /// <summary>Master catalog of all renderable items, keyed by
     /// GUID. Used by callers that need item metadata (slot type,
@@ -566,7 +583,10 @@ public class AvatarItemsController(
         IReadOnlySet<string> SafeGuids,
         IReadOnlyDictionary<int, List<string>> BySlot,
         IReadOnlyDictionary<string, int> SlotByGuid,
-        IReadOnlyList<string> DefaultUnlocked);
+        IReadOnlyList<string> DefaultUnlocked)
+    {
+        public HashSet<string> Free { get; } = new(DefaultUnlocked, StringComparer.OrdinalIgnoreCase);
+    }
 
     private static CatalogData LoadCatalog()
     {
@@ -647,6 +667,7 @@ public class AvatarItemsController(
             .Where(v => string.IsNullOrEmpty(v.Swatch) && string.IsNullOrEmpty(v.Mask) && string.IsNullOrEmpty(v.Decal))
             .Select(v => v.Item)
             .Where(g => !string.IsNullOrEmpty(g) && items.ContainsKey(g) && !IsBaseAvatarItemGuid(g))
+            .Concat(StoreService.FreeColours())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 

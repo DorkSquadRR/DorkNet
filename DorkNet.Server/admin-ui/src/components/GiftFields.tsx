@@ -20,14 +20,11 @@ const RARITIES = [
 ];
 
 interface AvatarItem {
-  // The exact RecNet desc to gift: a bare base GUID (default colour) or a
-  // "{guid},{swatch},{mask}," string for a colour variant.
+  // The id the game knows it by: "{guid}", or "{guid},{colour}".
   desc: string;
   guid: string;
   slot: number;
   friendlyName: string;
-  color: string | null;
-  isVariant: boolean;
 }
 
 export interface GiftDraft {
@@ -127,13 +124,13 @@ function ItemPicker({ selected, onSelect }: { selected: AvatarItem | null; onSel
   const found = useMemo(() => {
     const term = search.trim().toLowerCase();
     return (catalog ?? []).filter(it => (slot === 'all' || it.slot === slot)
-      && (!term || [it.friendlyName, it.color ?? '', it.guid].some(s => s.toLowerCase().includes(term))));
+      && (!term || [it.friendlyName, it.guid].some(s => s.toLowerCase().includes(term))));
   }, [catalog, search, slot]);
 
   if (selected) {
     return (
       <div className="flex items-center justify-between gap-3 rounded-md bg-tint px-3 py-2">
-        <span><b className="text-tint-text">{selected.friendlyName || 'Unnamed item'}</b>{selected.color && `, ${selected.color}`} <span className="text-[13px] text-ink-400">{SLOT_NAMES[selected.slot]}</span></span>
+        <span><b className="text-tint-text">{selected.friendlyName || 'Unnamed item'}</b> <span className="text-[13px] text-ink-400">{SLOT_NAMES[selected.slot]}</span></span>
         <button type="button" onClick={() => onSelect(null)} className="btn-secondary btn-sm">Change</button>
       </div>
     );
@@ -158,7 +155,7 @@ function ItemPicker({ selected, onSelect }: { selected: AvatarItem | null; onSel
             onClick={() => onSelect(it)}
             className="flex w-full items-center justify-between gap-3 border-b border-ink-800 px-3 py-1.5 text-left last:border-0 hover:bg-ink-850 focus-visible:-outline-offset-2"
           >
-            <span>{it.friendlyName || 'Unnamed item'}{it.color && <span className="text-ink-400">, {it.color}</span>}</span>
+            <span>{it.friendlyName || 'Unnamed item'}</span>
             <span className="shrink-0 text-[13px] text-ink-400">{SLOT_NAMES[it.slot] ?? `Slot ${it.slot}`}</span>
           </button>
         ))}

@@ -1,3 +1,4 @@
+using DorkNet.Server.Controllers.API.Avatar.V4;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -89,10 +90,12 @@ public class ServerSettingsService(DorkNetDbContext db)
         return existing;
     }
 
-    public async Task<WeeklyChallengeSettings> GetWeeklyChallengesAsync()
+    /// <summary>The challenges of a week (<see cref="WeeklyChallengeCatalog.WeekOf"/>;
+    /// this one when left out) and their reward.</summary>
+    public async Task<WeeklyChallengeSettings> GetWeeklyChallengesAsync(int? week = null)
     {
         var row = await GetAsync();
-        return ToWeeklySettings(row);
+        return ToWeeklySettings(row, week);
     }
 
     public async Task<PlayMenuTagSettings> GetPlayMenuTagsAsync()
@@ -174,10 +177,30 @@ public class ServerSettingsService(DorkNetDbContext db)
     public async Task<IReadOnlyList<GameConfigurationSetting>> GetGameConfigurationsAsync()
     {
         var row = await GetAsync();
-        return ToGameConfigurations(
+        var settings = ToGameConfigurations(
             ToRecCenterDoors(row),
             ToDiscoveredGameConfigs(row),
             ToCircuitsV2Limits(row));
+        // What was set in the admin panel goes first.
+        var known = settings.Select(s => s.Key).ToHashSet(StringComparer.Ordinal);
+        return [.. settings, .. (await LimitedTimeEventTextsAsync()).Where(s => !known.Contains(s.Key))];
+    }
+
+    /// <summary>The banner on the game's home page. The client asks for these
+    /// texts by "ProgressionEvents.{name}" (<c>OANAMJFDKMP.PMINJHPIJGA</c>);
+    /// without <c>HubRoomName</c> the banner is empty and its button does
+    /// nothing.</summary>
+    private async Task<IEnumerable<GameConfigurationSetting>> LimitedTimeEventTextsAsync()
+    {
+        var week = WeeklyChallengeCatalog.WeekOf(DateTime.UtcNow);
+        var (room, challenge) = WeeklyChallengeCatalog.Featured((await GetWeeklyChallengesAsync(week)).Challenges, week)
+            ?? ("RecCenter", "Finish the weekly challenges");
+        return new Dictionary<string, string>
+        {
+            ["HubRoomName"] = room,
+            ["ProgressionEventCurrencyName"] = "XP",
+            ["ExplorePageBanner_DescriptionText"] = $"This week: {challenge}",
+        }.Select(t => new GameConfigurationSetting("ProgressionEvents." + t.Key, t.Value));
     }
 
     public async Task<CircuitsV2LimitSettings> GetCircuitsV2LimitsAsync()
@@ -232,16 +255,16 @@ public class ServerSettingsService(DorkNetDbContext db)
         return normalized with { UpdatedAt = existing.UpdatedAt };
     }
 
+    /// <summary>Keeps these challenges every week; with none of them DorkNet
+    /// picks new ones each week.</summary>
     public async Task<WeeklyChallengeSettings> SetWeeklyChallengesAsync(
-        bool completedRequired,
         IReadOnlyList<WeeklyChallengeTemplate> challenges,
         WeeklyChallengeReward? reward)
     {
         var normalized = NormalizeWeeklyChallenges(challenges);
         var normalizedReward = NormalizeWeeklyReward(reward);
         var existing = await GetTrackedRowAsync();
-        existing.WeeklyChallengesCompletedRequired = completedRequired;
-        existing.WeeklyChallengesJson = JsonSerializer.Serialize(normalized, JsonOptions);
+        existing.WeeklyChallengesJson = normalized.Count == 0 ? string.Empty : JsonSerializer.Serialize(normalized, JsonOptions);
         existing.WeeklyChallengeRewardJson = JsonSerializer.Serialize(normalizedReward, JsonOptions);
         existing.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
@@ -337,9 +360,9 @@ public class ServerSettingsService(DorkNetDbContext db)
         return existing;
     }
 
-    private static WeeklyChallengeSettings ToWeeklySettings(ServerSettingsEntity row)
+    private static WeeklyChallengeSettings ToWeeklySettings(ServerSettingsEntity row, int? week = null)
     {
-        var challenges = DefaultWeeklyChallenges();
+        List<WeeklyChallengeTemplate> own = [];
         var reward = DefaultWeeklyReward();
         if (!string.IsNullOrWhiteSpace(row.WeeklyChallengesJson))
         {
@@ -348,12 +371,12 @@ public class ServerSettingsService(DorkNetDbContext db)
                 var parsed = JsonSerializer.Deserialize<List<WeeklyChallengeTemplate>>(
                     row.WeeklyChallengesJson,
                     JsonOptions);
-                if (parsed?.Count > 0)
-                    challenges = NormalizeWeeklyChallenges(parsed);
+                if (parsed?.Count > 0 && !IsFormerDefault(parsed))
+                    own = NormalizeWeeklyChallenges(parsed);
             }
-            catch
+            catch (JsonException)
             {
-                challenges = DefaultWeeklyChallenges();
+                own = [];
             }
         }
 
@@ -373,8 +396,8 @@ public class ServerSettingsService(DorkNetDbContext db)
         }
 
         return new WeeklyChallengeSettings(
-            row.WeeklyChallengesCompletedRequired,
-            challenges,
+            own.Count == 0,
+            own.Count > 0 ? own : WeeklyChallengeCatalog.ForWeek(week ?? WeeklyChallengeCatalog.WeekOf(DateTime.UtcNow)),
             reward,
             row.UpdatedAt);
     }
@@ -450,7 +473,7 @@ public class ServerSettingsService(DorkNetDbContext db)
     private static List<WeeklyChallengeTemplate> NormalizeWeeklyChallenges(
         IReadOnlyList<WeeklyChallengeTemplate> challenges)
     {
-        var normalized = challenges
+        return challenges
             .Where(c => !string.IsNullOrWhiteSpace(c.Name))
             .Take(10)
             .Select((c, i) => new WeeklyChallengeTemplate(
@@ -460,9 +483,12 @@ public class ServerSettingsService(DorkNetDbContext db)
                 c.Description?.Trim() ?? string.Empty,
                 c.Tooltip?.Trim() ?? string.Empty))
             .ToList();
-
-        return normalized.Count > 0 ? normalized : DefaultWeeklyChallenges();
     }
+
+    /// <summary>The set the admin panel used to save when nobody had changed
+    /// it. It asked for cheers and visits, which the game can't count.</summary>
+    private static bool IsFormerDefault(List<WeeklyChallengeTemplate> challenges) =>
+        challenges.Select(c => c.Name).SequenceEqual(["Play 3 Rec Room Originals", "Cheer 5 Players", "Visit 5 Rooms"]);
 
     private static string NormalizeWeeklyChallengeConfig(string? config)
     {
@@ -578,45 +604,25 @@ public class ServerSettingsService(DorkNetDbContext db)
             GiftContext: Math.Max(0, reward.GiftContext),
             GiftRarity: Math.Max(0, reward.GiftRarity),
             AvatarItemDesc: reward.AvatarItemDesc?.Trim() ?? string.Empty,
-            ConsumableItemDesc: reward.ConsumableItemDesc?.Trim() ?? string.Empty,
+            ConsumableItemDesc: StoreService.ConsumableIdFor(reward.ConsumableItemDesc?.Trim() ?? string.Empty),
             EquipmentPrefabName: reward.EquipmentPrefabName?.Trim() ?? string.Empty,
-            EquipmentModificationGuid: reward.EquipmentModificationGuid?.Trim() ?? string.Empty);
+            EquipmentModificationGuid: reward.EquipmentModificationGuid?.Trim() ?? string.Empty,
+            ItemOfTheWeek: reward.ItemOfTheWeek);
     }
-
-    public static List<WeeklyChallengeTemplate> DefaultWeeklyChallenges() =>
-    [
-        new(
-            Index: 0,
-            Name: "Play 3 Rec Room Originals",
-            Config: CountedAnyChallengeConfig(3),
-            Description: "Complete three Rec Room Original activities.",
-            Tooltip: "Play any RRO activity to make progress."),
-        new(
-            Index: 1,
-            Name: "Cheer 5 Players",
-            Config: CountedAnyChallengeConfig(5),
-            Description: "Send cheers to five players.",
-            Tooltip: "Use the watch to cheer players you meet."),
-        new(
-            Index: 2,
-            Name: "Visit 5 Rooms",
-            Config: CountedAnyChallengeConfig(5),
-            Description: "Visit five rooms this week.",
-            Tooltip: "Any room visit counts toward this challenge."),
-    ];
 
     public static WeeklyChallengeReward DefaultWeeklyReward() =>
         new(
             GiftDropId: 0,
             Xp: 250,
             Tokens: 250,
-            Level: 1,
+            Level: 0,
             GiftContext: 0,
             GiftRarity: 0,
             AvatarItemDesc: string.Empty,
             ConsumableItemDesc: string.Empty,
             EquipmentPrefabName: string.Empty,
-            EquipmentModificationGuid: string.Empty);
+            EquipmentModificationGuid: string.Empty,
+            ItemOfTheWeek: true);
 
     public static PlayMenuTagSettings DefaultPlayMenuTags() =>
         new(
@@ -800,6 +806,7 @@ public class ServerSettingsService(DorkNetDbContext db)
             new("splitTestHardOverrides", gameConfig.SplitTestHardOverrides),
             new("splitTestSegmentProbabilities", gameConfig.SplitTestSegmentProbabilities),
             new(PlayMenuCarouselOrderingKey, PlayMenuCarouselOrdering),
+            new("CustomAvatarItems.CustomShirtId", Int(AvatarItemsController.CustomShirtId)),
         ]);
 
         var limits = NormalizeCircuitsV2Limits(circuits);
@@ -1027,8 +1034,10 @@ public class ServerSettingsService(DorkNetDbContext db)
     }
 }
 
+/// <param name="Automatic">DorkNet picked the challenges, and picks others
+/// next week.</param>
 public sealed record WeeklyChallengeSettings(
-    bool CompletedRequired,
+    bool Automatic,
     IReadOnlyList<WeeklyChallengeTemplate> Challenges,
     WeeklyChallengeReward Reward,
     DateTime UpdatedAt);
@@ -1040,6 +1049,8 @@ public sealed record WeeklyChallengeTemplate(
     string Description,
     string Tooltip);
 
+/// <param name="ItemOfTheWeek">A different store item every week, in place of
+/// the item set here. The tokens are for a player who has it already.</param>
 public sealed record WeeklyChallengeReward(
     int GiftDropId,
     int Xp,
@@ -1050,7 +1061,8 @@ public sealed record WeeklyChallengeReward(
     string AvatarItemDesc,
     string ConsumableItemDesc,
     string EquipmentPrefabName,
-    string EquipmentModificationGuid);
+    string EquipmentModificationGuid,
+    bool ItemOfTheWeek = false);
 
 public sealed record PlayMenuTagSettings(
     List<string> PinnedTags,

@@ -20,6 +20,9 @@ public class ObjectiveProgressEntity
     [MaxLength(128)]
     public string Key { get; set; } = string.Empty;
 
+    /// <summary>How many so far, for one that takes several.</summary>
+    public float Progress { get; set; }
+
     public bool IsCompleted { get; set; }
     public DateTime? ClearedAt { get; set; }
 }

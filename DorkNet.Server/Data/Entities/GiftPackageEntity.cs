@@ -36,7 +36,7 @@ public class GiftPackageEntity
     /// <summary>Wire field name is exactly <c>AvatarItemDescOrHairDyeDesc</c>
     /// — content is either the AvatarItem GUID (when AvatarItemType=0)
     /// or the HairDye desc string (when AvatarItemType=1).</summary>
-    [MaxLength(128)]
+    [MaxLength(256)]
     public string AvatarItemDescOrHairDyeDesc { get; set; } = string.Empty;
 
     [MaxLength(128)]

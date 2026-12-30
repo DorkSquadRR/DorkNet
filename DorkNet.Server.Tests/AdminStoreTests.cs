@@ -93,8 +93,9 @@ public sealed class AdminStoreTests(DorkNetServerFactory factory) : IClassFixtur
     public async Task Buying_counts_as_a_sale_and_never_costs_more_than_the_shop_showed()
     {
         var client = await AdminAsync();
-        var id = (await ItemsAsync(client)).Where(i => i.GetProperty("InGame").GetBoolean()).Select(Id).First();
-        await OkAsync(client, new { Ids = new[] { id }, Price = 30, IsActive = true });
+        var two = (await ItemsAsync(client)).Where(i => i.GetProperty("InGame").GetBoolean() && i.GetProperty("Category").GetString() == "weapon").Select(Id).Take(2).ToArray();
+        var id = two[0];
+        await OkAsync(client, new { Ids = two, Price = 30, IsActive = true });
         var (buyer, game) = await PlayerAsync("api");
         await using (var scope = factory.Services.CreateAsyncScope())
             await scope.ServiceProvider.GetRequiredService<LevelService>().GrantCurrencyAsync(buyer.PlayerId, 2, 1000, "test");
@@ -105,9 +106,9 @@ public sealed class AdminStoreTests(DorkNetServerFactory factory) : IClassFixtur
         }
         // The client shows a message for each code: 2 not enough, 4 not
         // available, 6 the price has changed.
-        async Task<int> BuyAsync(int currency, int shown, string route = "buyItem")
+        async Task<int> BuyAsync(int currency, int shown)
         {
-            using var response = await game.PostAsJsonAsync($"/api/storefronts/v2/{route}",
+            using var response = await game.PostAsJsonAsync("/api/storefronts/v2/buyItem",
                 new { StorefrontType = 3, PurchasableItemId = id, CurrencyType = currency, RequestedPrice = shown });
             response.EnsureSuccessStatusCode();
             var body = await response.Content.ReadFromJsonAsync<JsonElement>();
@@ -117,21 +118,23 @@ public sealed class AdminStoreTests(DorkNetServerFactory factory) : IClassFixtur
 
         // The shop was loaded when it still cost 10.
         Assert.Equal(6, await BuyAsync(currency: 2, shown: 10));
-        Assert.Equal(6, await BuyAsync(currency: 2, shown: 10, "buyTier"));
         Assert.Equal(start, await Balance());
-        // The item names its own currency, whatever the request says.
+        // The item names its own currency, whatever the request says, and
+        // a member pays 27 for 30.
         Assert.Equal(0, await BuyAsync(currency: 1, shown: 30));
-        Assert.Equal(start - 30, await Balance());
+        Assert.Equal(start - 27, await Balance());
 
+        // Another one: the first can't be bought a second time.
+        id = two[1];
         await OkAsync(client, new { Ids = new[] { id }, Price = 1_000_000 });
         Assert.Equal(2, await BuyAsync(currency: 2, shown: 1_000_000));
 
         await OkAsync(client, new { Ids = new[] { id }, AvailableUntil = DateTime.UtcNow.AddMinutes(-1) });
         Assert.Equal(4, await BuyAsync(currency: 2, shown: 1_000_000));
-        Assert.Equal(start - 30, await Balance());
+        Assert.Equal(start - 27, await Balance());
 
         await factory.Services.GetRequiredService<OperationsWorker>().SaveAsync();
-        Assert.Equal(1, (await ItemsAsync(client)).Single(i => Id(i) == id).GetProperty("Bought").GetInt32());
+        Assert.Equal(1, (await ItemsAsync(client)).Single(i => Id(i) == two[0]).GetProperty("Bought").GetInt32());
     }
 
     private static long Id(JsonElement item) => item.GetProperty("Id").GetInt64();

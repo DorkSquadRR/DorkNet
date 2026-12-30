@@ -17,9 +17,19 @@ public class RecRoomConfig
     [JsonPropertyName("CdnBaseUri")]
     public string CdnBaseUri { get; set; } = string.Empty;
 
-    // Required by client (string, GetKey). Used for share-link generation.
+    /// <summary>The website, with <c>{0}</c> where the client puts the rest of
+    /// a link (<c>LinkManager.GetAbsoluteShareUrl</c>).</summary>
     [JsonPropertyName("ShareBaseUrl")]
-    public string ShareBaseUrl { get; set; } = "https://rec.net/";
+    public string ShareBaseUrl { get; set; } = "https://rec.net/{0}";
+
+    [JsonPropertyName("StorefrontConfig")]
+    public StorefrontConfig StorefrontConfig { get; set; } = new();
+
+    [JsonPropertyName("RoomKeyConfig")]
+    public RoomKeyConfig RoomKeyConfig { get; set; } = new();
+
+    [JsonPropertyName("RoomCurrencyConfig")]
+    public RoomCurrencyConfig RoomCurrencyConfig { get; set; } = new();
 
     // GetObjectKey<ServerMaintenanceDTO>. Required key. The deserializer
     // accepts null without throwing, but the C# property getter on the
@@ -55,6 +65,31 @@ public class RecRoomConfig
 
     [JsonPropertyName("ServiceUrls")]
     public Dictionary<string, string> ServiceUrls { get; set; } = [];
+}
+
+/// <summary>What the client would take without it, too.</summary>
+public class StorefrontConfig
+{
+    [JsonPropertyName("MinPlayerLevelForGifting")]
+    public int MinPlayerLevelForGifting { get; set; } = 15;
+}
+
+/// <summary>Has to be there: without it the "Add Key" button of the room
+/// settings throws (<c>RoomKeyListModel.CheckIfCanCreateLink</c>).</summary>
+public class RoomKeyConfig
+{
+    public const int MaxKeys = 100;
+
+    [JsonPropertyName("MaxKeysPerRoom")]
+    public int MaxKeysPerRoom { get; set; } = MaxKeys;
+}
+
+/// <summary>How long the client collects awarded room currency before it sends
+/// it. What it would take without it, too.</summary>
+public class RoomCurrencyConfig
+{
+    [JsonPropertyName("AwardCurrencyCooldownSeconds")]
+    public float AwardCurrencyCooldownSeconds { get; set; } = 60;
 }
 
 public class PhotonConfig
@@ -94,13 +129,19 @@ public class LevelProgressionEntry
     [JsonPropertyName("RequiredXp")]
     public int RequiredXp { get; set; }
 
-    public static List<LevelProgressionEntry> Default()
-    {
-        var entries = new List<LevelProgressionEntry>();
-        for (int i = 0; i <= 30; i++)
-            entries.Add(new LevelProgressionEntry { Level = i, RequiredXp = i * 500 });
-        return entries;
-    }
+    public const int MaxLevel = 100;
+
+    /// <summary>All the XP it takes to get to a level: 0, 100, 400, 900 …</summary>
+    public static int TotalXpFor(int level) => 100 * (Math.Max(level, 1) - 1) * (Math.Max(level, 1) - 1);
+
+    /// <summary><see cref="RequiredXp"/> is what the step from the level before
+    /// takes: the client's level bar is a player's XP since the last level
+    /// divided by the entry of the next one, and full without such an entry
+    /// (<c>DGFGIFIHCAJ.JIHCBHFJCIF</c>).</summary>
+    public static List<LevelProgressionEntry> Default() =>
+        Enumerable.Range(2, MaxLevel - 1)
+            .Select(level => new LevelProgressionEntry { Level = level, RequiredXp = TotalXpFor(level) - TotalXpFor(level - 1) })
+            .ToList();
 }
 
 // Inner item shape for RecRoomConfig.DailyObjectives, verified by the
@@ -114,20 +155,30 @@ public class DailyObjective
     [JsonPropertyName("score")]
     public int Score { get; set; }
 
-    public static List<List<DailyObjective>> DefaultSets()
-    {
-        var sets = new List<List<DailyObjective>>();
-        for (int day = 0; day < 7; day++)
-        {
-            sets.Add(
-            [
-                new DailyObjective { Type = 1, Score = 50 },
-                new DailyObjective { Type = 2, Score = 30 },
-                new DailyObjective { Type = 3, Score = 20 },
-            ]);
-        }
-        return sets;
-    }
+    /// <summary>One set per day of the week, Sunday first: the client takes
+    /// the one of its own <c>DateTime.Today.DayOfWeek</c>. The types are the
+    /// client's ObjectiveType numbers, only ones it counts itself
+    /// (<c>PlayerObjectiveTracker</c>) and shows a proper sentence for; every
+    /// day has something that can be done alone.</summary>
+    public static List<List<DailyObjective>> DefaultSets() =>
+    [
+        [Of(PlayAnyGame, 3), Of(EliminateQuestEnemies, 20), Of(ScoreRecCenterBasket, 3)],
+        [Of(PlayDodgeball, 2), Of(DiscGolfHolesUnderPar, 3), Of(CheerSomeone, 1)],
+        [Of(PlaySoccer, 2), Of(PlayBowling, 1), Of(GoToRecCenter, 1)],
+        [Of(PlayPaintball, 2), Of(BowlingStrikes, 3), Of(ScoreRecCenterBasket, 3)],
+        [Of(PlayLaserTag, 2), Of(PaddleballScores, 5), Of(GoToRecCenter, 1)],
+        [Of(PlayAQuest, 1), Of(PlayRecRoyale, 1), Of(CheerSomeone, 1)],
+        [Of(PlayStuntRunner, 1), Of(HitPaintballOpponents, 10), Of(PlayAnyGame, 3)],
+    ];
+
+    private const int CheerSomeone = 6, GoToRecCenter = 30, PlayAnyGame = 31,
+        ScoreRecCenterBasket = 35, DiscGolfHolesUnderPar = 202, PlayDodgeball = 301, PaddleballScores = 402,
+        PlayPaintball = 500, HitPaintballOpponents = 502, PlaySoccer = 801, PlayBowling = 900, BowlingStrikes = 902,
+        PlayAQuest = 1000, EliminateQuestEnemies = 1003, PlayLaserTag = 2000, PlayRecRoyale = 3000, PlayStuntRunner = 4000;
+
+    /// <param name="times">How often: the client reads it from
+    /// <see cref="Score"/>.</param>
+    private static DailyObjective Of(int type, int times) => new() { Type = type, Score = times };
 }
 
 /// <summary>

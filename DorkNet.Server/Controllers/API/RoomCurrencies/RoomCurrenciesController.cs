@@ -11,7 +11,8 @@ namespace DorkNet.Server.Controllers.API.RoomCurrencies;
 
 [ApiController]
 [Authorize]
-public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) : ControllerBase
+public class RoomCurrenciesController(DorkNetDbContext db, LevelService level, RoomEarningsService earnings,
+    RoomUpdatePusher pusher) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -53,7 +54,16 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
         };
         db.RoomCurrencies.Add(currency);
         await db.SaveChangesAsync();
-        return Ok(ToWire(currency));
+        return await SavedAsync("RoomCurrencyCreated", currency);
+    }
+
+    /// <summary>The game reads a room's currencies once, when it enters, and
+    /// changes that list on these pushes only (MIHKAJFMIPE.txt:101).</summary>
+    private async Task<IActionResult> SavedAsync(string push, RoomCurrencyEntity currency)
+    {
+        var wire = ToWire(currency);
+        await pusher.SendNamedAsync(currency.RoomId, push, wire, Me);
+        return Ok(wire);
     }
 
     [HttpPost("api/roomcurrencies/v1/updateCurrency")]
@@ -74,7 +84,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
         if (ReadLong(fields, "limit", "Limit", "dailyLimit", "DailyLimit") is long dailyLimit) currency.DailyLimit = ClampToInt(dailyLimit);
         currency.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-        return Ok(ToWire(currency));
+        return await SavedAsync("RoomCurrencyModified", currency);
     }
 
     [HttpGet("api/roomcurrencies/v1/getBalance")]
@@ -223,6 +233,8 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
         return Ok(results);
     }
 
+    private const int Tokens = 2;
+
     [HttpPost("api/roomcurrencies/v1/createPurchaseOffer")]
     [RecNetEnvelope(Noun = "currency")]
     public async Task<IActionResult> CreatePurchaseOffer()
@@ -244,7 +256,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
             // The client never sends currencyType for an offer (its params are
             // CurrencyId/Name/Amount/Price/Order, MIHKAJFMIPE.txt:2336-2383); the
             // default 2 = tokens is what the v2/purchase path debits.
-            CurrencyType = Math.Max(0, ReadInt(fields, "currencyType", "CurrencyType") ?? 2),
+            CurrencyType = Math.Max(0, ReadInt(fields, "currencyType", "CurrencyType") ?? Tokens),
             Order = ReadInt(fields, "order", "Order") ?? 0,
         };
         db.RoomCurrencyPurchaseOffers.Add(offer);
@@ -356,7 +368,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
         // as a price agreement so an offer edited mid-purchase cannot overcharge.
         var requestedPrice = ReadLong(fields, "requestedPrice", "RequestedPrice");
         var requestedAmount = ReadLong(fields, "requestedAmount", "RequestedAmount");
-        if ((requestedPrice is long rp && rp != offer.Price)
+        if (await earnings.PriceForAsync(currency.RoomId, pid, offer.Price, requestedPrice ?? offer.Price) is not long toPay
             || (requestedAmount is long ra && ra != offer.Amount))
             return Conflict(new { Error = "offer_changed" });
 
@@ -365,12 +377,13 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
         // The value has room for exactly CurrencyBalanceResponse and
         // TokenBalanceResponse (formatter KNGMIABFJHK.txt:215/242). A refusal
         // travels in the envelope around it, which the filter builds from this.
-        if (balance < offer.Price)
+        if (balance < toPay)
             return Conflict(new { Error = "insufficient_funds" });
 
-        var newBalance = offer.Price == 0
-            ? balance
-            : await level.GrantCurrencyAsync(pid, offer.CurrencyType, -offer.Price, $"roomCurrency:{offer.PublicId}");
+        var newBalance = await level.GrantCurrencyAsync(pid, offer.CurrencyType, -toPay, $"roomCurrency:{offer.PublicId}");
+        // The room earns tokens, so a sale for anything else earns it nothing.
+        if (offer.CurrencyType == Tokens)
+            await earnings.PayOutAsync(currency.RoomId, toPay, $"sellRoomCurrency:{offer.PublicId}");
         var customBalance = await AddBalanceAsync(pid, currency.Id, offer.Amount);
         await db.SaveChangesAsync();
         return Ok(new

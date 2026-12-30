@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using DorkNet.Models.Config;
 using DorkNet.Models.Notification;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
@@ -47,7 +48,8 @@ public class LevelService(DorkNetDbContext db, NotificationService notifications
         if (player is null) return (1, 0);
 
         var oldLevel = player.Level;
-        player.XP += amount;
+        // A level that was given is worth its XP, or the next XP would take it away.
+        player.XP = Math.Max(player.XP, LevelProgressionEntry.TotalXpFor(oldLevel)) + amount;
         player.Level = LevelForXp(player.XP);
 
         // The same XP moves the player along the running event's track.
@@ -66,7 +68,7 @@ public class LevelService(DorkNetDbContext db, NotificationService notifications
         // api/players/v2/progression returns. Without it the watch kept the
         // level and XP it loaded at login until the next relog.
         await notifications.NotifyTypedAsync(playerId, "PlayerProgressionLevelUpdate",
-            new { PlayerId = (int)playerId, player.Level, player.XP });
+            new { PlayerId = (int)playerId, player.Level, XP = XpInLevel(player.Level, player.XP) });
 
         if (player.Level > oldLevel)
         {
@@ -127,6 +129,21 @@ public class LevelService(DorkNetDbContext db, NotificationService notifications
             .Where(c => c.PlayerId == playerId && c.CurrencyType == currencyType)
             .Select(c => c.Balance)
             .FirstOrDefaultAsync();
+
+    /// <summary>Raises a player's level without XP, as some boxes do.</summary>
+    public async Task GiveLevelsAsync(long playerId, int levels)
+    {
+        if (levels <= 0 || await db.Players.FirstOrDefaultAsync(p => p.Id == playerId) is not { } player) return;
+        player.Level += levels;
+        player.XP = Math.Max(player.XP, LevelProgressionEntry.TotalXpFor(player.Level));
+        await db.SaveChangesAsync();
+        await notifications.NotifyTypedAsync(playerId, "PlayerProgressionLevelUpdate",
+            new { PlayerId = (int)playerId, player.Level, XP = XpInLevel(player.Level, player.XP) });
+    }
+
+    /// <summary>The XP since the last level, which is what the client's level
+    /// bar shows; the database holds all of it.</summary>
+    public static int XpInLevel(int level, int xp) => Math.Max(0, xp - LevelProgressionEntry.TotalXpFor(level));
 
     /// <summary>Inverse of the level→xp curve. <c>floor(sqrt(xp/100)) + 1</c>.</summary>
     public static int LevelForXp(int xp) =>

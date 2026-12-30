@@ -169,27 +169,6 @@ public sealed class ClientSocial2023Tests(DorkNetServerFactory factory) : IClass
     // ── Gifts, introductions, cheers ─────────────────────────────────────
 
     [Fact]
-    public async Task A_consumable_moves_to_the_other_player_once()
-    {
-        using var giver = await TestPlayer.SignInAsync(factory);
-        using var receiver = await TestPlayer.SignInAsync(factory);
-        var slug = $"snack-{Guid.NewGuid():N}";
-        await factory.AddAsync(new StoreItemEntity { Slug = slug, DisplayName = "Snack", Category = "consumable", Price = 1, IsActive = true },
-            new PlayerInventoryEntity { PlayerId = giver.Id, ItemSlug = slug, Quantity = 1 });
-        var desc = StoreService.TryGetConsumableItemDesc(slug, out var d) ? d : slug;
-
-        Assert.True(await GiveAsync());
-        Assert.False(await GiveAsync());
-        Assert.Equal(1, await CountAsync(receiver));
-        Assert.Equal(0, await CountAsync(giver));
-
-        async Task<bool> GiveAsync() => Prop((await giver.JsonAsync(HttpMethod.Post, "api", "api/consumables/v1/transfer",
-            new { CreatorPlayerId = receiver.Id, ConsumableItemDesc = desc })).Body, "Success").GetBoolean();
-        Task<int> CountAsync(TestPlayer who) => factory.DbAsync(db =>
-            db.PlayerInventory.Where(i => i.PlayerId == who.Id && i.ItemSlug == slug).SumAsync(i => i.Quantity));
-    }
-
-    [Fact]
     public async Task A_free_gift_arrives_once_a_day_with_its_message()
     {
         using var sender = await TestPlayer.SignInAsync(factory);

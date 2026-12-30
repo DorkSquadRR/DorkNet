@@ -18,19 +18,20 @@ namespace DorkNet.Server.Controllers.API.GameRewards;
 /// rewardType + giftContext (no score/rank on the wire — the rank scales
 /// the separate <b>currency</b> reward, which arrives via
 /// <c>storefronts/v2/balance</c> as a rank-derived multiplier that
-/// <see cref="Store.StorefrontsController.ModifyBalance"/> honours), then
-/// polls <c>/pending</c> and picks one via <c>/select</c>.
+/// <see cref="Store.StorefrontsController.ModifyBalance"/> honours), which
+/// answers with a <c>RewardSelectionReceived</c> push, and picks one via
+/// <c>/select</c>. It reads <c>/pending</c> only when it starts.
 ///
 /// Each of GiftDrop1/2/3 is a real store item built through
 /// <see cref="StoreService.BuildGiftDrop"/> — the SAME wire-verified
 /// EFFIEFEFHHB shape the storefront uses (notably AvatarItemId is an
 /// Int32), so the strict 2023 reader doesn't reject the selection. On
-/// <c>/select</c> the chosen item is granted to inventory for free.
+/// <c>/select</c> the chosen item arrives as a gift box.
 /// </summary>
 [ApiController]
 [Authorize]
-public class GameRewardsController(
-    DorkNetDbContext db, LevelService level, StoreService store, GameRewardLimit limit) : ControllerBase
+public class GameRewardsController(DorkNetDbContext db, LevelService level, StoreService store, GameRewardLimit limit,
+    NotificationService notifications) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -71,11 +72,13 @@ public class GameRewardsController(
         // Pick the three offered items now that the row has an id (used as
         // the deterministic seed) and persist them so /pending is stable
         // and /select grants exactly what was shown.
-        var offered = await store.PickRewardItemsAsync(OfferCount, unchecked((int)row.Id));
+        var offered = await store.PickRewardItemsAsync(OfferCount, unchecked((int)row.Id), pid);
         if (offered.Count > 0) row.Offer1ItemId = offered[0].Id;
         if (offered.Count > 1) row.Offer2ItemId = offered[1].Id;
         if (offered.Count > 2) row.Offer3ItemId = offered[2].Id;
         await db.SaveChangesAsync();
+        await notifications.NotifyTypedAsync(pid, "RewardSelectionReceived",
+            ToWire(row, offered.ToDictionary(i => i.Id)));
         return Ok(new { Success = true, Error = string.Empty });
     }
 
@@ -98,13 +101,31 @@ public class GameRewardsController(
         var chosen = items.FirstOrDefault(i => StoreService.PurchasableItemIdFor(i) == req.GiftDropId)
                      ?? items.FirstOrDefault();
 
-        row.SelectedAt = DateTime.UtcNow;
-        row.SelectedGiftDropId = req.GiftDropId;
-        if (chosen is not null)
+        // The game ignores the answer, so the item comes as a gift box: that
+        // is what makes it show up without a restart.
+        GiftPackageEntity? box = null;
+        await using (var tx = await db.Database.BeginTransactionAsync())
         {
-            await store.GrantItemAsync(pid, chosen.Id);
-            row.GrantedItemId = chosen.Id;
+            var (now, giftDropId, itemId) = (DateTime.UtcNow, req.GiftDropId, chosen?.Id ?? 0);
+            var claimed = await db.GameRewardSelections
+                .Where(r => r.Id == row.Id && r.SelectedAt == null)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(r => r.SelectedAt, now)
+                    .SetProperty(r => r.SelectedGiftDropId, giftDropId)
+                    .SetProperty(r => r.GrantedItemId, itemId));
+            if (claimed == 0) return Ok(new { Success = false, Error = "reward_not_found" });
+            if (chosen is not null)
+            {
+                box = StoreService.BoxWith(chosen, pid);
+                box.GiftContext = row.GiftContext;
+                box.GiftRarity = StoreService.RarityOf(chosen.Slug, chosen.Category);
+                box.Message = $"Enjoy your new {chosen.DisplayName}!";
+                db.GiftPackages.Add(box);
+                await db.SaveChangesAsync();
+            }
+            await tx.CommitAsync();
         }
+        if (box is not null) await notifications.GiftArrivedAsync(box);
         await level.AwardXpAsync(pid, 25, $"gameReward:{row.Id}");
         await db.SaveChangesAsync();
         return Ok(new { Success = true, Error = string.Empty });
