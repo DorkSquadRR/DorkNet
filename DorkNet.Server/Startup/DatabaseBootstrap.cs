@@ -241,11 +241,59 @@ public static class DatabaseBootstrap
         // survive restarts.
         var charadesService = scope.ServiceProvider.GetRequiredService<CharadesWordListService>();
         await charadesService.SeedAsync();
+        await SyncIdCountersAsync(db);
 
         // Tell the /healthz probe migrations are done. Coolify's rolling
         // deploy holds traffic at the LB until this flips and /healthz
         // returns 200.
         Controllers.Health.HealthController.MigrationsComplete = true;
+    }
+
+    /// <summary>Moves every id counter of Postgres past the ids that exist.
+    /// Rows written with an id of their own (built-in rooms are 100 and up,
+    /// restored backups) don't move it, and once it gets there inserting fails
+    /// on the primary key. For rooms that was every new room, so also every new
+    /// player's dorm, from the 100th on until the counter was past the
+    /// built-in ones. Never moves a counter back: a table whose counter is
+    /// behind is closed to other replicas' inserts while it is read again and
+    /// moved. SQLite keeps up by itself and only gets the start for new rooms,
+    /// 1000, since the ids below belong to the built-in ones.</summary>
+    internal static async Task SyncIdCountersAsync(DorkNetDbContext db)
+    {
+        if (db.Database.IsSqlite())
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                """
+                UPDATE sqlite_sequence SET seq = 1000 WHERE name = 'Rooms' AND seq < 1000;
+                INSERT INTO sqlite_sequence (name, seq) SELECT 'Rooms', 1000 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'Rooms');
+                """);
+            return;
+        }
+        if (!db.Database.IsNpgsql()) return;
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            DO $$
+            DECLARE c record; highest bigint; given bigint;
+            BEGIN
+                FOR c IN
+                    SELECT n.nspname AS ns, t.relname AS tab, a.attname AS col, s.oid::regclass AS seq
+                    FROM pg_class s
+                    JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+                    JOIN pg_class t ON t.oid = d.refobjid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                    JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+                    WHERE s.relkind = 'S' AND n.nspname = current_schema()
+                LOOP
+                    EXECUTE format('SELECT COALESCE(MAX(%I), 0) FROM %I.%I', c.col, c.ns, c.tab) INTO highest;
+                    IF c.tab = 'Rooms' THEN highest := GREATEST(highest, 1000); END IF;
+                    EXECUTE format('SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM %s', c.seq) INTO given;
+                    CONTINUE WHEN highest <= given;
+                    EXECUTE format('LOCK TABLE %I.%I IN SHARE ROW EXCLUSIVE MODE', c.ns, c.tab);
+                    EXECUTE format('SELECT setval(%L, GREATEST(%s, (SELECT COALESCE(MAX(%I), 0) FROM %I.%I), last_value)) FROM %s',
+                        c.seq, highest, c.col, c.ns, c.tab, c.seq);
+                END LOOP;
+            END $$;
+            """);
     }
 
     private static async Task ConfigureSqliteForLocalConcurrencyAsync(DorkNetDbContext db)

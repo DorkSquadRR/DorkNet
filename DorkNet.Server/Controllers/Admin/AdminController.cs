@@ -4358,11 +4358,8 @@ public class AdminController(
         }
         if (entry == default) entry = perScene.OrderBy(s => s.SceneName).First();
 
-        // Allocate a new id in the user-room range (>=1000).
-        var newRoomId = (await db.Rooms
-            .Where(r => r.Id >= 1000)
-            .Select(r => (long?)r.Id)
-            .MaxAsync() ?? 999) + 1;
+        // Its files are stored under the id before the room itself is saved.
+        var newRoomId = await RoomService.TakeRoomIdAsync(db);
         var creator = creatorPlayerId ?? CurrentAdminId;
         const string makerRoomLocation = "a75f7547-79eb-47c6-8986-6767abcb4f92";
 

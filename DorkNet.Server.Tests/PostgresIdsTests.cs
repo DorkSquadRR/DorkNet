@@ -1,0 +1,47 @@
+using static DorkNet.Server.Tests.TestHelpers;
+using DorkNet.Server.Data.Entities;
+
+namespace DorkNet.Server.Tests;
+
+public sealed class PostgresIdsTests(DorkNetServerFactory factory) : IClassFixture<DorkNetServerFactory>
+{
+    [Fact]
+    public async Task A_subroom_can_be_added_after_a_room_was_copied()
+    {
+        using var player = await TestPlayer.SignInAsync(factory);
+        var room = await factory.AddAsync(new RoomEntity { Name = "CopySource", CreatorPlayerId = player.Id, CloningAllowed = true, Accessibility = 1 });
+        var copy = await player.FormAsync(HttpMethod.Post, "rooms", $"rooms/{room.Id}/clone", ("name", "CopyResult"));
+        Assert.True(Prop(copy.Body, "success").GetBoolean(), copy.Body.GetRawText());
+        var id = Prop(Prop(copy.Body, "value"), "RoomId").GetInt64();
+        var added = await player.FormAsync(HttpMethod.Post, "rooms", $"rooms/{id}/subrooms", ("name", "Second"));
+        Assert.True(Prop(added.Body, "success").GetBoolean(), added.Body.GetRawText());
+    }
+
+    [Fact]
+    public async Task A_playlist_can_be_made_next_to_the_built_in_ones()
+    {
+        using var player = await TestPlayer.SignInAsync(factory);
+        var made = await player.FormAsync(HttpMethod.Post, "rooms", "playlists", ("name", "Mine"));
+        Assert.True(Prop(made.Body, "success").GetBoolean(), made.Body.GetRawText());
+    }
+
+    /// <summary>The built-in rooms are 100 and up; on Postgres the counter came
+    /// to them from 1, and then no room (or new player's dorm) could be made.</summary>
+    [Fact]
+    public async Task Rooms_can_be_made_past_the_built_in_ones()
+    {
+        await factory.DbAsync(async db =>
+        {
+            for (var i = 0; i < 150; i++) db.Rooms.Add(new RoomEntity { Name = $"Many{i}", CreatorPlayerId = 1 });
+            return await db.SaveChangesAsync();
+        });
+    }
+
+    /// <summary>What lies below 1000 is made a built-in room at the next start.</summary>
+    [Fact]
+    public async Task A_player_s_room_never_gets_a_built_in_number()
+    {
+        var room = await factory.AddAsync(new RoomEntity { Name = "Numbered", CreatorPlayerId = 1 });
+        Assert.True(room.Id > 1000, $"got {room.Id}");
+    }
+}

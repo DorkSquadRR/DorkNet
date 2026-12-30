@@ -570,6 +570,17 @@ public class RoomService(DorkNetDbContext db)
         DataModifiedAt = DateTime.UtcNow,
     };
 
+    /// <summary>A new room's id, for when it is needed before the room is
+    /// saved. From the database's own counter where there is one, so that
+    /// nobody else gets it.</summary>
+    public static async Task<long> TakeRoomIdAsync(DorkNetDbContext db)
+    {
+        if (db.Database.IsNpgsql())
+            return (await db.Database.SqlQueryRaw<long>(
+                """SELECT nextval(pg_get_serial_sequence('"Rooms"', 'Id')) AS "Value" """).ToListAsync())[0];
+        return Math.Max(1000, await db.Rooms.MaxAsync(r => (long?)r.Id) ?? 0) + 1;
+    }
+
     /// <summary>Postgres only: moves the RoomScenes id sequence past the
     /// highest existing id. Rows written with explicit ids (seeds, older
     /// builds of the clone and repair code) leave it behind, and the next
@@ -1111,15 +1122,11 @@ public class RoomService(DorkNetDbContext db)
         if (await db.Rooms.AnyAsync(r => r.Name == newName))
             return new CloneResult(10 /* DuplicateName */, null);
 
-        // User-room ids start above 1000 to avoid colliding with the
-        // 100..1000 range reserved for seeded rooms.
-        var nextId = await db.Rooms
-            .Where(r => r.Id > 1000)
-            .MaxAsync(r => (long?)r.Id) ?? 1000L;
-
+        // The database numbers it, like every other player room. Picking max + 1
+        // here gave two copies made at once the same id, and an id the
+        // Postgres counter would hand out again later.
         var clone = new RoomEntity
         {
-            Id = nextId + 1,
             Name = newName,
             Description = source.Description,
             CreatorPlayerId = playerId,
@@ -1165,10 +1172,14 @@ public class RoomService(DorkNetDbContext db)
             UpdatedAt = DateTime.UtcNow,
         };
 
+        // Both or neither: a room without its sub-room would keep the name taken.
+        await using var tx = await db.Database.BeginTransactionAsync();
         db.Rooms.Add(clone);
+        await db.SaveChangesAsync(); // its sub-room needs the id
         // Every room owns a real entry sub-room (see RepairRoomScenesAsync).
         db.RoomScenes.Add(NewHomeScene(clone));
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
         return new CloneResult(0 /* Success */, clone);
     }
 
