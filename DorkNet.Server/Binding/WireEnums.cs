@@ -1,6 +1,6 @@
 namespace DorkNet.Server.Binding;
 
-// Enums the 2023-03-21 client puts in a query string or form.
+// Enums the 2023-03-21 client puts in a path, query string or form.
 //
 // The client boxes the value and calls Object.ToString() on it, so what arrives
 // is the MEMBER NAME ("sort=Attendance"), never the number. Binding one of these
@@ -36,6 +36,22 @@ public enum WireEventSort
 {
     StartTime = 0,
     Attendance = 1,
+}
+
+/// <summary>Mirrors GGOOKOOBDBL.</summary>
+public enum WirePhotoSort
+{
+    CreatedAt_Desc = 0,
+    CheerCount_Desc = 1,
+    CreatedAt_Asc = 2,
+}
+
+/// <summary>Mirrors JMLFDGEMALD.</summary>
+public enum WirePhotoFilter
+{
+    VisibleToPlayer = 0,
+    PublicOnly = 1,
+    PublicLocalPlayerTagged = 2,
 }
 
 /// <summary>Mirrors BJBLPLKMLBE.</summary>
@@ -75,6 +91,20 @@ public enum WireClubVisibility
 {
     Private = 0,
     Public = 1,
+}
+
+/// <summary>Mirrors MJOOBDNCHBO: what a player is in a club.</summary>
+public enum WireClubMembership
+{
+    Banned = -1,
+    None = 0,
+    Pending_Requested = 1,
+    Pending_Invited = 2,
+    Pending_Denied = 3,
+    Member = 10,
+    Moderator = 20,
+    CoOwner = 30,
+    Creator = 100,
 }
 
 /// <summary>Mirrors LNJLEKOPAHB.</summary>

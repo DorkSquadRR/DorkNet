@@ -32,9 +32,14 @@ public class InfluencerPartnerProgramController(DorkNetDbContext db) : Controlle
     public async Task<IActionResult> Influencers([FromQuery] int take = 50)
     {
         take = Math.Clamp(take, 1, 1000);
-        var creatorIds = await db.Rooms.Select(r => r.CreatorPlayerId)
-            .Concat(db.Inventions.Where(i => !i.IsDeleted).Select(i => i.CreatorPlayerId))
-            .Concat(db.CustomAvatarItems.Select(i => i.CreatorPlayerId))
+        // Whoever has published something others can use. Not everyone with a room:
+        // the dorm is one too, and the client lets no influencer support another
+        // (AccountModelController.HideIfLocalAccountIsInfluencer).
+        var creatorIds = await db.Rooms
+            .Where(r => r.State == 0 && !r.IsDormRoom && r.Accessibility == 1).Select(r => r.CreatorPlayerId)
+            .Concat(db.Inventions.Where(i => !i.IsDeleted && i.IsPublished).Select(i => i.CreatorPlayerId))
+            .Concat(db.CustomAvatarItems.Where(i => i.IsPublic).Select(i => i.CreatorPlayerId))
+            .Where(id => id > 1) // not Coach, who owns the game's own rooms
             .Distinct()
             .Take(take)
             .ToListAsync();
@@ -56,24 +61,26 @@ public class InfluencerPartnerProgramController(DorkNetDbContext db) : Controlle
     [HttpGet("api/influencerpartnerprogram/influencer")]
     public async Task<IActionResult> Influencer([FromQuery] long? accountId = null, [FromQuery] string? username = null)
     {
-        var playerId = accountId is long id
-            ? await db.Players.Where(p => p.Id == id).Select(p => (long?)p.Id).FirstOrDefaultAsync()
-            : await db.Players.Where(p => p.Username == username).Select(p => (long?)p.Id).FirstOrDefaultAsync();
-        return Content(playerId is long pid ? ((int)pid).ToString() : "0", "application/json");
+        // "Whom does this player support", which their profile shows; 0 for nobody
+        // (BaseAccountModel.txt:12838 puts the answer in SupportedInfluencerId, the
+        // same field that myinfluencer fills for the local player).
+        var playerId = accountId ?? await db.Players.Where(p => p.Username == username).Select(p => p.Id).FirstOrDefaultAsync();
+        return Content((await SupportedByAsync(playerId)).ToString(), "application/json");
     }
 
     [HttpGet("api/influencerpartnerprogram/myinfluencer")]
     [Authorize]
     public async Task<IActionResult> MyInfluencer()
     {
-        var me = this.RequireCurrentPlayerId();
-        var setting = await db.PlayerSettings
-            .FirstOrDefaultAsync(s => s.PlayerId == me && s.Key == "influencer:supported");
-        return Content(
-            setting is not null && long.TryParse(setting.Value, out var influencerId)
-                ? ((int)influencerId).ToString()
-                : "0",
-            "application/json");
+        return Content((await SupportedByAsync(this.RequireCurrentPlayerId())).ToString(), "application/json");
+    }
+
+    private async Task<int> SupportedByAsync(long playerId)
+    {
+        var value = await db.PlayerSettings
+            .Where(s => s.PlayerId == playerId && s.Key == "influencer:supported")
+            .Select(s => s.Value).FirstOrDefaultAsync();
+        return long.TryParse(value, out var influencerId) ? (int)influencerId : 0;
     }
 
     [HttpPost("api/influencerpartnerprogram/support")]
@@ -85,6 +92,7 @@ public class InfluencerPartnerProgramController(DorkNetDbContext db) : Controlle
             ? await db.Players.FirstOrDefaultAsync(p => p.Id == id)
             : await db.Players.FirstOrDefaultAsync(p => p.Username == username);
         if (influencer is null) return NotFound();
+        if (influencer.Id == me) return BadRequest(new { error = "cannot_support_yourself" });
 
         var setting = await db.PlayerSettings
             .FirstOrDefaultAsync(s => s.PlayerId == me && s.Key == "influencer:supported");

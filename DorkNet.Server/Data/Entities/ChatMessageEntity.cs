@@ -33,6 +33,12 @@ public class ChatMessageEntity
     /// <c>Data</c>.</summary>
     public int Type { get; set; }
 
+    /// <summary><c>Version</c> of that envelope, which says how <see cref="Body"/>
+    /// is packed: the 2023 client sends texts as 2 (links, "&lt;=&gt;", the
+    /// words) and reads a 1 as plain words. 0: from before this was
+    /// kept.</summary>
+    public int Version { get; set; }
+
     public DateTime SentAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>Per-message moderation state, set by

@@ -79,6 +79,18 @@ public static class PlayerAccountPurge
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.InvitedByPlayerId, (long?)null));
         deleted += await db.ClubSubscriptions.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.ClubAnnouncementReads.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        // Nobody else can be the creator behind their subscribers' club.
+        var creatorClubs = db.Clubs
+            .Where(c => c.CreatorPlayerId == playerId && c.ClubType == ClubEntity.TypeCreator)
+            .Select(c => c.Id);
+        deleted += await db.ClubSubscriptions.Where(x => creatorClubs.Contains(x.ClubId)).ExecuteDeleteAsync();
+        deleted += await db.ClubAnnouncementReads
+            .Where(x => db.ClubAnnouncements.Any(a => a.Id == x.AnnouncementId && creatorClubs.Contains(a.ClubId)))
+            .ExecuteDeleteAsync();
+        deleted += await db.ClubAnnouncements.Where(x => creatorClubs.Contains(x.ClubId)).ExecuteDeleteAsync();
+        deleted += await db.Clubs
+            .Where(c => c.CreatorPlayerId == playerId && c.ClubType == ClubEntity.TypeCreator)
+            .ExecuteDeleteAsync();
         reassigned += await db.Clubs
             .Where(x => x.CreatorPlayerId == playerId)
             .ExecuteUpdateAsync(s => s

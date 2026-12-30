@@ -36,8 +36,19 @@ public sealed class RoomBrowse2023Tests : IClassFixture<DorkNetServerFactory>
         foreach (var text in new[] { word, word.ToUpperInvariant(), word.ToLowerInvariant() })
             Assert.Equal([word], await FindAsync("search?query=" + text));
         Assert.Equal([word, $"About{tag}"], (await FindAsync("search?query=" + tag.ToUpperInvariant())).OrderDescending());
+        Assert.Equal($"About{tag}", (await FindAsync("search?query=About" + tag))[0]);
         Assert.Equal([word], await FindAsync("search?query=%23" + tag.ToUpperInvariant()));
         Assert.Contains(word, await FindAsync("hot?tag=" + tag.ToUpperInvariant()));
+
+        Assert.DoesNotContain(word, await FindAsync("hot?tag=" + tag[..^1])); // a tag is a whole word
+
+        // "New" is not a tag: what players made last, however well liked.
+        var newest = Room(3, $"New{tag}", "community");
+        (newest.HotScore, newest.CreatedAt) = (0, DateTime.UtcNow.AddMinutes(1));
+        await _factory.AddAsync(newest);
+        var latest = await FindAsync("hot?tag=new");
+        Assert.Equal(newest.Name, latest[0]);
+        Assert.DoesNotContain("RecCenter", latest);
 
         // The game's name for the Rec Room Originals list.
         var originals = await FindAsync("hot?tag=rro");

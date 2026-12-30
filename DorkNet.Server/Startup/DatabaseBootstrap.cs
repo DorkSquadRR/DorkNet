@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using System.Data;
 using DorkNet.Server.Data;
+using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
 using Serilog;
 
@@ -166,7 +167,10 @@ public static class DatabaseBootstrap
         await EnsureAvatarColumnsAsync(db);
         await EnsureMarch2023TablesAsync(db);
         await EnsureClient2023WireColumnsAsync(db);
+        await MarkOutfitPicturesAsync(db);
         await StoreService.CountOldItemsInUsesAsync(db);
+        await DropAnsweredFriendRequestsAsync(db);
+        await PlayerEventService.MoveSettingsAsync(db);
         await ModerationBlocks.MoveSettingsAsync(db);
 
         // Coach system account at Player.Id=1. The RR-Original room seeder
@@ -233,6 +237,9 @@ public static class DatabaseBootstrap
         await playlistService.SeedCuratedAsync();
         var clubService = scope.ServiceProvider.GetRequiredService<ClubService>();
         await clubService.SeedDefaultsAsync();
+        await clubService.EnsureCreatorClubsAsync();
+        await clubService.RepairVisibilityAsync();
+        await roomService.CountOldFavoritesAsync();
         await scope.ServiceProvider.GetRequiredService<ReputationService>().RepairCategoriesAsync();
         var storeService = scope.ServiceProvider.GetRequiredService<StoreService>();
         await storeService.SeedAsync();
@@ -1337,6 +1344,8 @@ public static class DatabaseBootstrap
                 @"ALTER TABLE ""Players"" ADD COLUMN IF NOT EXISTS ""BannedAt"" timestamp with time zone NULL;",
                 @"ALTER TABLE ""Players"" ADD COLUMN IF NOT EXISTS ""BanReason"" character varying(1000) NULL;",
                 @"ALTER TABLE ""Players"" ADD COLUMN IF NOT EXISTS ""BanCategory"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""Photos"" ADD COLUMN IF NOT EXISTS ""SavedImageType"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""ClubAnnouncements"" ADD COLUMN IF NOT EXISTS ""Meta"" character varying(2000) NOT NULL DEFAULT '';",
                 // Fields the client sends that had nowhere to go.
                 @"ALTER TABLE ""Rooms"" ADD COLUMN IF NOT EXISTS ""DisableRoomComments"" boolean NOT NULL DEFAULT false;",
                 @"ALTER TABLE ""Rooms"" ADD COLUMN IF NOT EXISTS ""EncryptVoiceChat"" boolean NOT NULL DEFAULT false;",
@@ -1348,7 +1357,23 @@ public static class DatabaseBootstrap
                 @"ALTER TABLE ""PushTokens"" ADD COLUMN IF NOT EXISTS ""UtcOffsetMinutes"" integer NOT NULL DEFAULT 0;",
                 @"ALTER TABLE ""PushTokens"" ADD COLUMN IF NOT EXISTS ""RegionCode"" character varying(16) NOT NULL DEFAULT '';",
                 @"ALTER TABLE ""ChatMessages"" ADD COLUMN IF NOT EXISTS ""Type"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""ChatMessages"" ADD COLUMN IF NOT EXISTS ""Version"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""SubRoomId"" bigint NULL;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""ClubId"" bigint NULL;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""ImageName"" character varying(128) NOT NULL DEFAULT '';",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""Accessibility"" integer NOT NULL DEFAULT 1;",
                 @"ALTER TABLE ""ObjectiveProgress"" ADD COLUMN IF NOT EXISTS ""Progress"" real NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""IsMultiInstance"" boolean NOT NULL DEFAULT false;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""SupportMultiInstanceRoomChat"" boolean NOT NULL DEFAULT false;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""DefaultBroadcastPermissions"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""CanRequestBroadcastPermissions"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""BroadcastingRoomInstanceId"" bigint NULL;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""TagsCsv"" character varying(512) NOT NULL DEFAULT '';",
+                @"ALTER TABLE ""Messages"" ADD COLUMN IF NOT EXISTS ""PlayerEventId"" bigint NULL;",
+                @"CREATE INDEX IF NOT EXISTS ""IX_PlayerEvents_ClubId"" ON ""PlayerEvents"" (""ClubId"");",
+                // The old one had no invention in it: one invention cheered, and no other could be.
+                @"DROP INDEX IF EXISTS ""IX_Cheers_FromPlayerId_TargetPlayerId_TargetRoomId_TargetPhoto~"";",
+                @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Cheers_OncePerTarget"" ON ""Cheers"" (""FromPlayerId"", ""TargetPlayerId"", ""TargetRoomId"", ""TargetPhotoId"", ""TargetInventionId"", ""Type"");",
                 @"ALTER TABLE ""Inventions"" ADD COLUMN IF NOT EXISTS ""Accessibility"" integer NULL;",
                 @"ALTER TABLE ""ClubMemberships"" ADD COLUMN IF NOT EXISTS ""InvitedByPlayerId"" bigint NULL;",
                 @"ALTER TABLE ""RoomDataBlobs"" ADD COLUMN IF NOT EXISTS ""Description"" character varying(512) NOT NULL DEFAULT '';",
@@ -1462,6 +1487,8 @@ public static class DatabaseBootstrap
             @"ALTER TABLE ""Players"" ADD COLUMN ""BannedAt"" TEXT NULL;",
             @"ALTER TABLE ""Players"" ADD COLUMN ""BanReason"" TEXT NULL;",
             @"ALTER TABLE ""Players"" ADD COLUMN ""BanCategory"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""Photos"" ADD COLUMN ""SavedImageType"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""ClubAnnouncements"" ADD COLUMN ""Meta"" TEXT NOT NULL DEFAULT '';",
             @"ALTER TABLE ""Rooms"" ADD COLUMN ""DisableRoomComments"" INTEGER NOT NULL DEFAULT 0;",
             @"ALTER TABLE ""Rooms"" ADD COLUMN ""EncryptVoiceChat"" INTEGER NOT NULL DEFAULT 0;",
             @"ALTER TABLE ""RoomScenes"" ADD COLUMN ""Accessibility"" INTEGER NULL;",
@@ -1472,7 +1499,23 @@ public static class DatabaseBootstrap
             @"ALTER TABLE ""PushTokens"" ADD COLUMN ""UtcOffsetMinutes"" INTEGER NOT NULL DEFAULT 0;",
             @"ALTER TABLE ""PushTokens"" ADD COLUMN ""RegionCode"" TEXT NOT NULL DEFAULT '';",
             @"ALTER TABLE ""ChatMessages"" ADD COLUMN ""Type"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""ChatMessages"" ADD COLUMN ""Version"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""SubRoomId"" INTEGER NULL;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""ClubId"" INTEGER NULL;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""ImageName"" TEXT NOT NULL DEFAULT '';",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""Accessibility"" INTEGER NOT NULL DEFAULT 1;",
             @"ALTER TABLE ""ObjectiveProgress"" ADD COLUMN ""Progress"" REAL NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""IsMultiInstance"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""SupportMultiInstanceRoomChat"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""DefaultBroadcastPermissions"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""CanRequestBroadcastPermissions"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""BroadcastingRoomInstanceId"" INTEGER NULL;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""TagsCsv"" TEXT NOT NULL DEFAULT '';",
+            @"ALTER TABLE ""Messages"" ADD COLUMN ""PlayerEventId"" INTEGER NULL;",
+            @"CREATE INDEX IF NOT EXISTS ""IX_PlayerEvents_ClubId"" ON ""PlayerEvents"" (""ClubId"");",
+            // The old one had no invention in it: one invention cheered, and no other could be.
+            @"DROP INDEX IF EXISTS ""IX_Cheers_FromPlayerId_TargetPlayerId_TargetRoomId_TargetPhotoId_Type"";",
+            @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Cheers_OncePerTarget"" ON ""Cheers"" (""FromPlayerId"", ""TargetPlayerId"", ""TargetRoomId"", ""TargetPhotoId"", ""TargetInventionId"", ""Type"");",
             @"ALTER TABLE ""Inventions"" ADD COLUMN ""Accessibility"" INTEGER NULL;",
             @"ALTER TABLE ""ClubMemberships"" ADD COLUMN ""InvitedByPlayerId"" INTEGER NULL;",
             @"ALTER TABLE ""RoomDataBlobs"" ADD COLUMN ""Description"" TEXT NOT NULL DEFAULT '';",
@@ -1567,6 +1610,23 @@ public static class DatabaseBootstrap
             await db.Database.ExecuteSqlRawAsync(sql);
         }
     }
+
+    /// <summary>The picture the game takes of a saved outfit was kept without
+    /// saying so. A player's album would show it among the photos.</summary>
+    public static Task MarkOutfitPicturesAsync(DorkNetDbContext db) => db.Database.ExecuteSqlRawAsync(
+        """
+        UPDATE "Photos" SET "SavedImageType" = 2
+        WHERE "SavedImageType" = 0 AND EXISTS (
+            SELECT 1 FROM "Avatars" a
+            WHERE a."PlayerId" = "Photos"."UploaderPlayerId" AND a."SavedOutfitsJson" LIKE '%' || "Photos"."BlobName" || '%');
+        """);
+
+    /// <summary>Friend requests used to stay among the messages after they were
+    /// answered, and the game kept counting them as new.</summary>
+    public static Task DropAnsweredFriendRequestsAsync(DorkNetDbContext db) => db.Messages
+        .Where(m => m.Type == SystemNotificationService.MessageType.FriendInvite && !db.Relationships.Any(r =>
+            r.RequesterId == m.SenderPlayerId && r.TargetId == m.RecipientPlayerId && r.Status == RelationshipStatus.PendingSent))
+        .ExecuteDeleteAsync();
 
     private static async Task EnsureMarch2023TablesAsync(DorkNetDbContext db)
     {

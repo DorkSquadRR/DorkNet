@@ -52,15 +52,8 @@ public class CdnController(
     /// The 2020 watch treats image HTTP failures harshly (retry-storms
     /// on missing room thumbnails), so image paths fail soft — return
     /// a valid PNG body with a short cache TTL instead of 404.</summary>
-    private static readonly byte[] TransparentPng = new byte[]
-    {
-        0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A,0x00,0x00,0x00,0x0D,
-        0x49,0x48,0x44,0x52,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x01,
-        0x08,0x06,0x00,0x00,0x00,0x1F,0x15,0xC4,0x89,0x00,0x00,0x00,
-        0x0D,0x49,0x44,0x41,0x54,0x78,0x9C,0x63,0x00,0x01,0x00,0x00,
-        0x05,0x00,0x01,0x0D,0x0A,0x2D,0xB4,0x00,0x00,0x00,0x00,0x49,
-        0x45,0x4E,0x44,0xAE,0x42,0x60,0x82,
-    };
+    internal static readonly byte[] TransparentPng = Convert.FromBase64String(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNgYGBgAAAABQABeqhXUAAAAABJRU5ErkJggg==");
 
     private static readonly string ImageDir =
         Path.Combine(AppContext.BaseDirectory, "data", "images");
@@ -432,6 +425,18 @@ public class CdnController(
                 .OrderBy(t => t.SortOrder).ThenBy(t => t.Id)
                 .AsNoTracking()
                 .ToListAsync();
+            // The game shows a black screen without tips, so a server that
+            // has none yet shows its built-in rooms, as far as their pictures
+            // come with it. Tips an admin has only switched off stay off.
+            if (rows.Count == 0 && !await db.LoadingScreenTips.AnyAsync())
+                rows = (await db.Rooms.AsNoTracking()
+                    .Where(r => r.IsAGRoom && r.CreatorPlayerId == PlayerService.SystemAccountId
+                        && !r.IsDormRoom && r.ImageName != "")
+                    .OrderBy(r => r.Id)
+                    .Select(r => new LoadingScreenTipEntity { Title = "^" + r.Name, Message = r.Description, ImageName = r.ImageName })
+                    .ToListAsync())
+                    .Where(t => System.IO.File.Exists(Path.Combine(ImageDir, Path.GetFileName(t.ImageName))))
+                    .ToList();
             var tips = rows.Select(t => new
             {
                 Title = t.Title,

@@ -25,6 +25,8 @@ namespace DorkNet.Server.Controllers.API.Rooms.V2;
 public class RoomsModerationController(
     DorkNetDbContext db,
     IObjectStorage storage,
+    RoomUpdatePusher roomUpdates,
+    RoomCapacityService capacity,
     PlayerPresenceService presence,
     NotificationService notifications,
     RoomEntryService entry,
@@ -402,7 +404,7 @@ public class RoomsModerationController(
             Message = msg[..Math.Min(1000, msg.Length)],
         });
         await db.SaveChangesAsync();
-        return Ok(new { Reported = true });
+        return Ok(new { Success = true, Message = string.Empty });
     }
 
     public sealed class RoomRolePermissionRequest
@@ -1108,7 +1110,9 @@ public class RoomsModerationController(
         room.CreatorPlayerId = newCreator.Value;
         room.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-        return Ok(await BuildRoomDetailsAsync(room));
+        var details = await BuildRoomDetailsAsync(room);
+        await roomUpdates.SendAsync(roomId, details, except: Me, newCreator.Value);
+        return Ok(details);
     }
 
     [HttpPost("rooms/{roomId:long}/allow_new_users")]
@@ -1153,10 +1157,17 @@ public class RoomsModerationController(
             "maxPlayerCalculationMode", "MaxPlayerCalculationMode",
             "mode", "Mode",
             "value", "Value"));
-        return await ApplyAndReturn(roomId, r =>
+        var scenes = await db.RoomScenes.Where(s => s.RoomId == roomId).ToListAsync();
+        RoomEntity? changed = null;
+        var answer = await ApplyAndReturn(roomId, r =>
         {
-            if (value is int v) r.MaxPlayerCalculationMode = v;
+            if (value is not int v || v == r.MaxPlayerCalculationMode) return;
+            r.MaxPlayerCalculationMode = v;
+            r.MaxCapacity = RoomCapacityService.Of(r, scenes);
+            changed = r;
         });
+        if (changed is not null) await capacity.RefreshInstancesAsync(changed);
+        return answer;
     }
 
     /// <summary>PUT <c>rooms/{id}/loadscreen</c> — form keys
@@ -1458,7 +1469,12 @@ public class RoomsModerationController(
         var room = await RequireOwnedRoomAsync(roomId);
         if (room is null) return NotFound();
 
-        if (!string.IsNullOrWhiteSpace(name)) room.Name = name.Trim();
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            if (!await Services.RoomService.NameIsFreeAsync(db, name.Trim(), roomId))
+                return Conflict(new { Result = 2, Message = "name taken", error = Services.RoomService.NameTakenText(name.Trim()) });
+            room.Name = name.Trim();
+        }
         if (description is not null) room.Description = description;
         if (imageName is not null) room.ImageName = imageName;
         if (accessibility is int a) room.Accessibility = Math.Clamp(a, 0, 2);
@@ -1518,18 +1534,19 @@ public class RoomsModerationController(
         if (!source.CloningAllowed && !source.IsAGRoom && source.CreatorPlayerId != Me)
             return CloneResult(null, "You can't clone this room!");
 
-        if (string.IsNullOrWhiteSpace(newName))
-            newName = $"{source.Name}Copy";
-        else
-            newName = newName.Trim();
-
-        // Uniqueness — append a numeric suffix until free.
-        var baseName = newName;
-        int suffix = 1;
-        while (await db.Rooms.AnyAsync(r => r.Name == newName))
+        if (!string.IsNullOrWhiteSpace(newName))
         {
-            suffix += 1;
-            newName = $"{baseName}{suffix}";
+            // The player typed this one, so they hear that it's taken instead
+            // of getting a room with another name.
+            newName = newName.Trim();
+            if (!await Services.RoomService.NameIsFreeAsync(db, newName))
+                return CloneResult(null, Services.RoomService.NameTakenText(newName));
+        }
+        else
+        {
+            var baseName = newName = $"{source.Name}Copy";
+            for (var suffix = 2; !await Services.RoomService.NameIsFreeAsync(db, newName); suffix++)
+                newName = $"{baseName}{suffix}";
         }
 
         // The database numbers it (see RoomService.CloneAsync).
@@ -2035,7 +2052,9 @@ public class RoomsModerationController(
         room.UpdatedAt = DateTime.UtcNow;
         try { await db.SaveChangesAsync(); }
         catch (DbUpdateException) { return Conflict(new { Result = 2 }); }
-        return Ok(await BuildRoomDetailsAsync(room));
+        var details = await BuildRoomDetailsAsync(room);
+        await roomUpdates.SendAsync(roomId, details, except: Me);
+        return Ok(details);
     }
 
     /// <summary>The response body EVERY bare-path room mutation must return.

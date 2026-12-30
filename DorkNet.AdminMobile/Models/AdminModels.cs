@@ -71,7 +71,6 @@ public sealed class ServerSettingsDto
 {
     public bool SignupsDisabled { get; set; }
     public bool GlobalFriendsEnabled { get; set; }
-    public bool WeeklyChallengesCompletedRequired { get; set; }
     public DateTime UpdatedAt { get; set; }
 }
 

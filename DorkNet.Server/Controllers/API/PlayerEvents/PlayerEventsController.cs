@@ -6,6 +6,7 @@ using System.Text.Json;
 using DorkNet.Models.Notification;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Binding;
+using DorkNet.Server.Controllers.Match;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
@@ -36,13 +37,31 @@ public class PlayerEventsController(
     DorkNetDbContext db,
     NotificationService notifications,
     SystemNotificationService systemNotifications,
-    PlayerPresenceService presence) : ControllerBase
+    PlayerEventService events,
+    ClubService clubs) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
-    /// <summary>PlayerEventResponseType.NotGoing — the one RSVP state that
-    /// does not count towards AttendeeCount.</summary>
-    private const int NotGoingResponse = 2;
+    /// <summary>Who is looking, 0 when nobody is signed in.</summary>
+    private long Viewer => this.CurrentPlayerId() ?? 0;
+
+    /// <summary>The client's BNCFHOOCHAI, the ones the server gives. The
+    /// <c>Result</c> of every change; the client shows its own text for it and
+    /// leaves its copy of the event alone unless it is Success.</summary>
+    public enum EventResult
+    {
+        Success = 0,
+        DoesNotExist = 2,
+        PlayerDoesNotExist = 3,
+        RoomDoesNotExist = 4,
+        PrivateEvent = 6,
+        SomethingWentWrong = 7,
+        PlayerAlreadyInvited = 10,
+        EventDatesInvalid = 11,
+        DoesNotOwnEvent = 19,
+        InvalidClubPermissions = 21,
+        SubRoomDoesNotExist = 23,
+    }
 
     // ── Browse ───────────────────────────────────────────────────────────
 
@@ -61,7 +80,7 @@ public class PlayerEventsController(
     {
         skip = Math.Max(0, skip);
         take = Math.Clamp(take, 1, 100);
-        var rows = await db.PlayerEvents
+        var rows = await events.Listed()
             .Where(e => e.EndsAt > DateTime.UtcNow)
             .OrderBy(e => e.StartsAt)
             .Skip(skip)
@@ -82,7 +101,7 @@ public class PlayerEventsController(
     [HttpGet("api/playerevents/v1/{eventId:long}")]
     public async Task<ActionResult> GetOne(long eventId)
     {
-        var ev = await db.PlayerEvents.FirstOrDefaultAsync(e => e.Id == eventId);
+        var ev = await events.VisibleTo(Viewer).FirstOrDefaultAsync(e => e.Id == eventId);
         if (ev is null) return NotFound();
         return Ok(await ToWireOneAsync(ev));
     }
@@ -100,18 +119,10 @@ public class PlayerEventsController(
         [FromQuery] int skip = 0,
         [FromQuery] int take = 50)
     {
-        var needle = (q ?? query ?? string.Empty).Trim().ToLowerInvariant();
         skip = Math.Max(0, skip);
         take = Math.Clamp(take, 1, 100);
 
-        var rows = ApplyScheduleFilter(db.PlayerEvents.AsQueryable(), scheduleFilter);
-        if (needle.Length > 0)
-        {
-            rows = rows.Where(e =>
-                e.Title.ToLower().Contains(needle) ||
-                e.Description.ToLower().Contains(needle));
-        }
-
+        var rows = ApplyQuery(ApplyScheduleFilter(events.Listed(), scheduleFilter), q ?? query);
         var result = await ApplySort(rows, sort)
             .Skip(skip)
             .Take(take)
@@ -124,63 +135,30 @@ public class PlayerEventsController(
     /// type differs: FIKHCEPDIBF returns <c>List&lt;CLDDIKOJMAM&gt;</c>, which
     /// is the PlayerEvent object plus <c>PlayerCount</c> (Int32) and
     /// <c>IsFull</c> (Boolean) — formatter <c>PDIFGFKAMBG.txt:1267,1294</c>.
-    /// Head-count comes from the room's live GameSessions rows (their RoomId is
-    /// the numeric room id as a string, see
-    /// <c>Services/GameSessionService.cs:91-96</c>).</summary>
+    /// The players are the ones in the event's own instances.</summary>
     [HttpGet("api/playerevents/v1/searchlive")]
     public async Task<ActionResult> SearchLive(
         [FromQuery] string? q = null,
         [FromQuery] string? query = null,
         [FromQuery] int take = 50)
     {
-        var needle = (q ?? query ?? string.Empty).Trim().ToLowerInvariant();
         take = Math.Clamp(take, 1, 100);
-
-        var now = DateTime.UtcNow;
-        var live = db.PlayerEvents.Where(e => e.StartsAt <= now && e.EndsAt > now);
-        if (needle.Length > 0)
-        {
-            live = live.Where(e =>
-                e.Title.ToLower().Contains(needle) ||
-                e.Description.ToLower().Contains(needle));
-        }
-
-        var rows = await live.OrderBy(e => e.StartsAt).Take(take).ToListAsync();
+        var rows = await ApplyQuery(ApplyScheduleFilter(events.Listed(), WireEventSchedule.Active), q ?? query)
+            .OrderBy(e => e.StartsAt).Take(take).ToListAsync();
         var wire = await ToWireManyAsync(rows);
-
-        var roomKeys = rows.Select(r => r.RoomId.ToString()).Distinct().ToList();
-        var sessions = await db.GameSessions
-            .Where(s => roomKeys.Contains(s.RoomId))
-            .GroupBy(s => s.RoomId)
-            .Select(g => new
-            {
-                RoomId = g.Key,
-                Players = g.Sum(s => s.PlayerCount),
-                Capacity = g.Sum(s => s.MaxCapacity),
-            })
-            .ToListAsync();
-        var byRoom = sessions.ToDictionary(s => s.RoomId, s => s);
-
         for (var i = 0; i < rows.Count; i++)
         {
-            var players = 0;
-            var capacity = 0;
-            if (byRoom.TryGetValue(rows[i].RoomId.ToString(), out var agg))
-            {
-                players = agg.Players;
-                capacity = agg.Capacity;
-            }
-            wire[i]["PlayerCount"] = players;
-            wire[i]["IsFull"] = capacity > 0 && players >= capacity;
+            var instances = events.Instances(rows[i]);
+            wire[i]["PlayerCount"] = instances.Sum(l => l.PlayerIds.Count);
+            wire[i]["IsFull"] = !rows[i].IsMultiInstance && instances.Any(IsFull);
         }
-
         return Ok(wire);
     }
 
     [HttpGet("api/playerevents/v1/room/{roomId:long}")]
     public async Task<ActionResult> ForRoom(long roomId)
     {
-        var rows = await db.PlayerEvents
+        var rows = await events.ListedFor(Viewer)
             .Where(e => e.RoomId == roomId && e.EndsAt > DateTime.UtcNow)
             .OrderBy(e => e.StartsAt)
             .Take(100)
@@ -253,7 +231,7 @@ public class PlayerEventsController(
     {
         var ids = await ReadEventIdsAsync();
         if (ids.Count == 0) return Ok(Array.Empty<object>());
-        var rows = await db.PlayerEvents
+        var rows = await events.VisibleTo(Viewer)
             .Where(e => ids.Contains(e.Id))
             .ToListAsync();
         return Ok(await ToWireManyAsync(rows));
@@ -291,9 +269,10 @@ public class PlayerEventsController(
     public Task<ActionResult> AllPlayerEventsForAccount(long accountId)
         => AllForPlayerAsync(accountId);
 
+    /// <summary>Somebody else's list has the events the caller could open.</summary>
     private async Task<ActionResult> AllForPlayerAsync(long playerId)
     {
-        var created = await db.PlayerEvents
+        var created = await events.VisibleTo(Viewer)
             .Where(e => e.CreatorPlayerId == playerId)
             .OrderByDescending(e => e.StartsAt)
             .Take(200)
@@ -311,7 +290,7 @@ public class PlayerEventsController(
         var missingIds = responses.Select(r => r.EventId).Where(id => !createdIds.Contains(id)).Distinct().ToList();
         var extraEvents = new List<PlayerEventEntity>();
         if (missingIds.Count > 0)
-            extraEvents = await db.PlayerEvents.Where(e => missingIds.Contains(e.Id)).ToListAsync();
+            extraEvents = await events.VisibleTo(Viewer).Where(e => missingIds.Contains(e.Id)).ToListAsync();
 
         var all = created.Concat(extraEvents).ToList();
         var wire = await ToWireMapAsync(all);
@@ -339,7 +318,7 @@ public class PlayerEventsController(
     public async Task<ActionResult> ResponsesForEvent(long eventId)
     {
         var rows = await db.PlayerEventResponses
-            .Where(r => r.EventId == eventId)
+            .Where(r => r.EventId == eventId && events.VisibleTo(Viewer).Any(e => e.Id == eventId))
             .OrderBy(r => r.CreatedAt)
             .Take(500)
             .ToListAsync();
@@ -374,108 +353,29 @@ public class PlayerEventsController(
     /// formatters carry a camelCase variant per key, so both client
     /// generations parse it.
     ///
-    /// The event itself only supplies the room to browse: an event is pinned to
-    /// one RoomId, plus the SubRoomId the host picked in the v2 create/edit body
-    /// (persisted in <see cref="EventExtras"/>). Sub-room hops allocate their
-    /// own instance ids and photon rooms, so when the event names a sub-room we
-    /// only surface instances sitting in it.</summary>
+    /// Only the event's own instances are listed. The room's other ones are not
+    /// part of it.</summary>
     [HttpGet("/event/{eventId:long}/instances")]
     public async Task<IActionResult> EventInstances(long eventId)
     {
-        var evt = await db.PlayerEvents.FirstOrDefaultAsync(e => e.Id == eventId);
+        var evt = await events.VisibleTo(Viewer).FirstOrDefaultAsync(e => e.Id == eventId);
         if (evt is null) return NotFound();
-
-        var extras = (await LoadExtrasAsync(new[] { evt }))[evt.Id];
-        // The event stores the client's wire SubRoomId; presence and private
-        // instances hold the OrderIndex (RoomSceneIds).
-        var subRoomId = extras.SubRoomId is long sub && sub > 0
-            ? RoomSceneIds.ToOrderIndex(sub)
-            : (long?)null;
-
-        // Same sourcing as the room browser: presence rows are the live truth
-        // (one instance per distinct PhotonRoomId), and the caller's OWN private
-        // instances are merged in so the host can still see the instance they
-        // created before anyone has joined it. Another player's private
-        // PhotonRoomId is never listed.
-        var pid = this.CurrentPlayerId() ?? 0;
-        var privates = pid == 0
-            ? new List<PrivateInstanceEntity>()
-            : await db.PrivateInstances
-                .Where(p => p.RoomId == evt.RoomId && p.OwnerPlayerId == pid)
-                .ToListAsync();
-
-        var byKey = new Dictionary<string, object>(StringComparer.Ordinal);
-        foreach (var (room, playerIds) in presence.EnumerateActiveInstances(evt.RoomId))
+        return Ok(events.Instances(evt).Select(i => new
         {
-            if (string.IsNullOrEmpty(room.PhotonRoomId)) continue;
-            if (subRoomId is long want && room.SubRoomId != want) continue;
-            byKey[room.PhotonRoomId] = new
-            {
-                roomInstanceId = room.RoomInstanceId,
-                roomId = room.RoomId,
-                subRoomId = RoomSceneIds.ToWire(room.SubRoomId),
-                // MaxCapacity is the per-instance cap the matchmaker handed
-                // out, so this is a real answer rather than a constant false.
-                isFull = room.MaxCapacity > 0 && playerIds.Count >= room.MaxCapacity,
-                // Presence rows are a TTL cache with no creation timestamp —
-                // there is no stored "instance opened at" for a live instance,
-                // so report the observation time. Private-instance rows below
-                // do carry a real CreatedAt and use it.
-                createdAt = DateTime.UtcNow,
-                playerIds = playerIds.Select(p => (int)p).ToArray(),
-            };
-        }
-
-        foreach (var p in privates)
-        {
-            if (string.IsNullOrEmpty(p.PhotonRoomId) || byKey.ContainsKey(p.PhotonRoomId)) continue;
-            if (subRoomId is long want && p.SubRoomId != want) continue;
-            byKey[p.PhotonRoomId] = new
-            {
-                roomInstanceId = p.Id,
-                roomId = p.RoomId,
-                subRoomId = RoomSceneIds.ToWire(p.SubRoomId),
-                isFull = false,
-                createdAt = DateTime.SpecifyKind(p.CreatedAt, DateTimeKind.Utc),
-                playerIds = Array.Empty<int>(),
-            };
-        }
-
-        return Ok(byKey.Values.ToList());
+            roomInstanceId = i.Room.RoomInstanceId,
+            roomId = i.Room.RoomId,
+            subRoomId = i.Room.WireSubRoomId,
+            isFull = IsFull(i),
+            // Nothing keeps when a live instance opened.
+            createdAt = DateTime.UtcNow,
+            playerIds = i.PlayerIds.Select(p => (int)p).ToArray(),
+        }).ToList());
     }
+
+    private static bool IsFull((RoomInstanceDto Room, List<long> PlayerIds) instance) =>
+        instance.Room.MaxCapacity > 0 && instance.PlayerIds.Count >= instance.Room.MaxCapacity;
 
     // ── Wire shape ───────────────────────────────────────────────────────
-
-    /// <summary>The PlayerEvent fields the 2023 client carries that
-    /// <see cref="PlayerEventEntity"/> has no column for. Adding columns needs
-    /// a migration in <c>Data/Entities</c>, so these live in the PlayerSettings
-    /// side-table: one JSON row per event under
-    /// <c>playerevent:{id}:wire</c>, plus a flat <c>playerevent:{id}:club</c>
-    /// row that keeps club lookups a single indexed query.
-    ///
-    /// Public (not private) purely so System.Text.Json's reflection-based
-    /// (de)serialiser can see the type and its accessors.</summary>
-    public sealed class EventExtras
-    {
-        public long? SubRoomId { get; set; }
-        public long? ClubId { get; set; }
-        public string ImageName { get; set; } = string.Empty;
-        /// <summary>BAMLHAODDOG ordinal. The enum's member order is not
-        /// recoverable from the ISIL (enums carry no method bodies), so events
-        /// that never had accessibility set keep the historical default of 1
-        /// rather than guessing a new one; once the client PUTs a value we
-        /// echo exactly what it sent.</summary>
-        public int Accessibility { get; set; } = 1;
-        public bool IsMultiInstance { get; set; }
-        public bool SupportMultiInstanceRoomChat { get; set; }
-        public int DefaultBroadcastPermissions { get; set; }
-        public int CanRequestBroadcastPermissions { get; set; }
-        public long? BroadcastingRoomInstanceId { get; set; }
-        public List<string> Tags { get; set; } = [];
-    }
-
-    private static string ExtrasKey(long eventId) => $"playerevent:{eventId}:wire";
-    private static string ClubKey(long eventId) => $"playerevent:{eventId}:club";
 
     /// <summary>Wire shape verified against the client's Utf8Json formatter
     /// <c>HPMMKFGDAEC.txt:1139-1518</c> (and the details variant
@@ -487,32 +387,31 @@ public class PlayerEventsController(
     /// BroadcastingRoomInstanceId</c> — property types read off the getters in
     /// <c>HPIOAGDJHDH.txt</c>. Server-side we store some of these under other
     /// names (Title, StartsAt, EndsAt), so remap explicitly.</summary>
-    private static Dictionary<string, object?> ToWire(
-        PlayerEventEntity ev, EventExtras extras, int attendeeCount) => new()
+    private static Dictionary<string, object?> ToWire(PlayerEventEntity ev, int attendeeCount) => new()
     {
         ["PlayerEventId"] = ev.Id,
         ["CreatorPlayerId"] = (int)ev.CreatorPlayerId,
         ["RoomId"] = ev.RoomId,
-        ["SubRoomId"] = extras.SubRoomId,
-        ["ClubId"] = extras.ClubId,
+        ["SubRoomId"] = ev.SubRoomId,
+        ["ClubId"] = ev.ClubId,
         ["Name"] = ev.Title,
         ["Description"] = ev.Description,
-        ["ImageName"] = extras.ImageName,
+        ["ImageName"] = ev.ImageName,
         ["StartTime"] = ev.StartsAt,
         ["EndTime"] = ev.EndsAt,
         ["AttendeeCount"] = attendeeCount,
-        ["Accessibility"] = extras.Accessibility,
-        ["IsMultiInstance"] = extras.IsMultiInstance,
-        ["SupportMultiInstanceRoomChat"] = extras.SupportMultiInstanceRoomChat,
-        ["DefaultBroadcastPermissions"] = extras.DefaultBroadcastPermissions,
-        ["CanRequestBroadcastPermissions"] = extras.CanRequestBroadcastPermissions,
-        ["BroadcastingRoomInstanceId"] = extras.BroadcastingRoomInstanceId,
+        ["Accessibility"] = ev.Accessibility,
+        ["IsMultiInstance"] = ev.IsMultiInstance,
+        ["SupportMultiInstanceRoomChat"] = ev.SupportMultiInstanceRoomChat,
+        ["DefaultBroadcastPermissions"] = ev.DefaultBroadcastPermissions,
+        ["CanRequestBroadcastPermissions"] = ev.CanRequestBroadcastPermissions,
+        ["BroadcastingRoomInstanceId"] = ev.BroadcastingRoomInstanceId,
         // MDCBEPJCJPO (the includeDetails DTO) is this same object plus
         // Tags:[{Tag,Type}] (entry keys PCMLHLIBLNJ.txt:191-218). The tagless
         // formatter skips unknown keys, so emitting Tags unconditionally is
         // inert there and saves branching on includeDetails. Type is the
         // KIKIEHKBHNM ordinal — we only ever store free-form tags, so 0.
-        ["Tags"] = extras.Tags.Select(t => new { Tag = t, Type = 0 }).ToList(),
+        ["Tags"] = ev.Tags.Select(t => new { Tag = t, Type = 0 }).ToList(),
     };
 
     /// <summary>JPIKCIGABBI — <c>{PlayerEventResponseId, PlayerEventId,
@@ -530,126 +429,41 @@ public class PlayerEventsController(
 
     /// <summary>PHHAKLPGNGC — the wrapper every v2 mutation deserialises.
     /// </summary>
-    private static object Wrapper(PlayerEventEntity ev, EventExtras extras, int attendeeCount) => new
+    private static object Wrapper(PlayerEventEntity ev, int attendeeCount) => new
     {
-        PlayerEvent = ToWire(ev, extras, attendeeCount),
-        Result = 0, // BNCFHOOCHAI success
-        TagModifyResult = new { Result = 0, Tags = extras.Tags },
+        PlayerEvent = ToWire(ev, attendeeCount),
+        Result = (int)EventResult.Success,
+        TagModifyResult = new { Result = 0, Tags = ev.Tags },
     };
 
-    private async Task<object> WrapperAsync(PlayerEventEntity ev)
+    /// <summary>The same wrapper for a change that wasn't made.</summary>
+    private IActionResult Refused(EventResult why) => Ok(new
     {
-        var extras = (await LoadExtrasAsync(new[] { ev }))[ev.Id];
-        var counts = await AttendeeCountsAsync(new[] { ev.Id });
-        return Wrapper(ev, extras, counts.GetValueOrDefault(ev.Id));
-    }
+        PlayerEvent = (object?)null,
+        Result = (int)why,
+        TagModifyResult = new { Result = 0, Tags = Array.Empty<string>() },
+    });
 
     private async Task<List<Dictionary<string, object?>>> ToWireManyAsync(IReadOnlyList<PlayerEventEntity> rows)
     {
         if (rows.Count == 0) return [];
-        var extras = await LoadExtrasAsync(rows);
         var counts = await AttendeeCountsAsync(rows.Select(r => r.Id).ToList());
-        return rows
-            .Select(r => ToWire(r, extras[r.Id], counts.GetValueOrDefault(r.Id)))
-            .ToList();
+        return rows.Select(r => ToWire(r, counts.GetValueOrDefault(r.Id))).ToList();
     }
 
     private async Task<Dictionary<long, Dictionary<string, object?>>> ToWireMapAsync(
-        IReadOnlyList<PlayerEventEntity> rows)
-    {
-        var wire = await ToWireManyAsync(rows);
-        var map = new Dictionary<long, Dictionary<string, object?>>();
-        for (var i = 0; i < rows.Count; i++) map[rows[i].Id] = wire[i];
-        return map;
-    }
+        IReadOnlyList<PlayerEventEntity> rows) =>
+        (await ToWireManyAsync(rows)).Zip(rows).ToDictionary(x => x.Second.Id, x => x.First);
 
     private async Task<Dictionary<string, object?>> ToWireOneAsync(PlayerEventEntity ev)
         => (await ToWireManyAsync(new[] { ev }))[0];
-
-    private async Task<Dictionary<long, EventExtras>> LoadExtrasAsync(IReadOnlyCollection<PlayerEventEntity> events)
-    {
-        var map = new Dictionary<long, EventExtras>();
-        foreach (var ev in events) map[ev.Id] = new EventExtras();
-        if (map.Count == 0) return map;
-
-        var keys = map.Keys.Select(ExtrasKey).ToList();
-        var rows = await db.PlayerSettings
-            .AsNoTracking()
-            .Where(s => keys.Contains(s.Key))
-            .Select(s => new { s.Key, s.Value })
-            .ToListAsync();
-
-        foreach (var row in rows)
-        {
-            if (EventIdFromKey(row.Key) is not long id || !map.ContainsKey(id)) continue;
-            var parsed = DeserializeExtras(row.Value);
-            if (parsed is not null) map[id] = parsed;
-        }
-        return map;
-    }
-
-    private static long? EventIdFromKey(string key)
-    {
-        var parts = key.Split(':');
-        return parts.Length >= 3 && long.TryParse(parts[1], out var id) ? id : null;
-    }
-
-    private static EventExtras? DeserializeExtras(string json)
-    {
-        if (string.IsNullOrWhiteSpace(json)) return null;
-        try
-        {
-            return JsonSerializer.Deserialize<EventExtras>(json);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
-
-    private async Task SaveExtrasAsync(PlayerEventEntity evt, EventExtras extras)
-    {
-        // PlayerSettingEntity.Value is MaxLength(1024); bound the tag list so a
-        // long one can never truncate the JSON blob into unparseable garbage.
-        if (extras.Tags.Count > 12) extras.Tags = extras.Tags.Take(12).ToList();
-        extras.Tags = extras.Tags.Select(t => Clamp(t, 32)).ToList();
-
-        await UpsertSettingAsync(evt.CreatorPlayerId, ExtrasKey(evt.Id),
-            JsonSerializer.Serialize(extras));
-        // Flat index row so "events for club X" stays one indexed lookup
-        // instead of a scan through the JSON blobs.
-        await UpsertSettingAsync(evt.CreatorPlayerId, ClubKey(evt.Id),
-            extras.ClubId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty);
-
-        evt.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
-    }
-
-    private async Task UpsertSettingAsync(long playerId, string key, string value)
-    {
-        var row = await db.PlayerSettings
-            .FirstOrDefaultAsync(s => s.PlayerId == playerId && s.Key == key);
-        if (row is null)
-        {
-            db.PlayerSettings.Add(new PlayerSettingEntity
-            {
-                PlayerId = playerId,
-                Key = key,
-                Value = value,
-            });
-        }
-        else
-        {
-            row.Value = value;
-        }
-    }
 
     private async Task<Dictionary<long, int>> AttendeeCountsAsync(IReadOnlyCollection<long> eventIds)
     {
         if (eventIds.Count == 0) return new Dictionary<long, int>();
         var ids = eventIds.ToList();
         var rows = await db.PlayerEventResponses
-            .Where(r => ids.Contains(r.EventId) && r.Response != NotGoingResponse)
+            .Where(r => ids.Contains(r.EventId) && r.Response == PlayerEventResponseEntity.Going)
             .GroupBy(r => r.EventId)
             .Select(g => new { EventId = g.Key, Count = g.Count() })
             .ToListAsync();
@@ -657,6 +471,23 @@ public class PlayerEventsController(
     }
 
     // ── Query shaping ────────────────────────────────────────────────────
+
+    /// <summary>What was typed or picked in the search: words from the name or
+    /// description, and #tags.</summary>
+    private IQueryable<PlayerEventEntity> ApplyQuery(IQueryable<PlayerEventEntity> rows, string? query)
+    {
+        var words = (query ?? string.Empty).ToLowerInvariant()
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        foreach (var tag in words.Where(w => w.Length > 1 && w[0] == '#').Select(w => $",{w[1..]},"))
+            rows = rows.Where(e => ("," + e.TagsCsv.ToLower() + ",").Contains(tag));
+        foreach (var name in words.Where(w => w.Length > 1 && w[0] == '@').Select(w => w[1..]))
+            rows = rows.Where(e => db.Players.Any(p => p.Id == e.CreatorPlayerId && p.Username.ToLower().StartsWith(name)));
+        foreach (var name in words.Where(w => w.Length > 1 && w[0] == '^').Select(w => w[1..]))
+            rows = rows.Where(e => db.Rooms.Any(r => r.Id == e.RoomId && r.Name.ToLower().StartsWith(name)));
+        var text = string.Join(' ', words.Where(w => w[0] is not ('#' or '@' or '^')));
+        return text.Length == 0 ? rows
+            : rows.Where(e => e.Title.ToLower().Contains(text) || e.Description.ToLower().Contains(text));
+    }
 
     /// <summary>The search panel's "happening now" / "upcoming" tabs. Without a
     /// filter, everything that has not ended yet.</summary>
@@ -677,71 +508,16 @@ public class PlayerEventsController(
         IQueryable<PlayerEventEntity> rows, WireEventSort? sort) => sort switch
     {
         WireEventSort.Attendance => rows
-            .OrderByDescending(e => db.PlayerEventResponses.Count(r => r.EventId == e.Id && r.Response != NotGoingResponse))
+            .OrderByDescending(e => db.PlayerEventResponses.Count(r => r.EventId == e.Id && r.Response == PlayerEventResponseEntity.Going))
             .ThenBy(e => e.StartsAt),
         _ => rows.OrderBy(e => e.StartsAt),
     };
 
-    /// <summary>Events attached to any of <paramref name="clubIds"/>. Explicit
-    /// ClubId (persisted since the v2 create/edit body carries it) wins; when
-    /// nothing carries one we fall back to the historical heuristic of "events
-    /// in rooms owned by club members" so pre-existing data still populates the
-    /// tab.</summary>
-    private async Task<List<PlayerEventEntity>> ClubEventsAsync(
-        IReadOnlyCollection<long> clubIds, int skip, int take)
-    {
-        var explicitIds = await EventIdsForClubsAsync(clubIds);
-        IQueryable<PlayerEventEntity> q;
-        if (explicitIds.Count > 0)
-        {
-            q = db.PlayerEvents.Where(e => explicitIds.Contains(e.Id) && e.EndsAt > DateTime.UtcNow);
-        }
-        else
-        {
-            var roomIds = await ClubRoomIdsAsync(clubIds);
-            if (roomIds.Count == 0) return [];
-            q = db.PlayerEvents.Where(e => roomIds.Contains(e.RoomId) && e.EndsAt > DateTime.UtcNow);
-        }
-
-        return await q.OrderBy(e => e.StartsAt).Skip(skip).Take(take).ToListAsync();
-    }
-
-    private async Task<List<long>> EventIdsForClubsAsync(IReadOnlyCollection<long> clubIds)
-    {
-        if (clubIds.Count == 0) return [];
-        var wanted = clubIds.Select(c => c.ToString(CultureInfo.InvariantCulture)).ToList();
-        var keys = await db.PlayerSettings
-            .AsNoTracking()
-            .Where(s => wanted.Contains(s.Value)
-                     && s.Key.StartsWith("playerevent:")
-                     && s.Key.EndsWith(":club"))
-            .Select(s => s.Key)
-            .ToListAsync();
-
-        return keys
-            .Select(EventIdFromKey)
-            .Where(id => id is not null)
-            .Select(id => id!.Value)
-            .Distinct()
-            .ToList();
-    }
-
-    private async Task<List<long>> ClubRoomIdsAsync(IReadOnlyCollection<long> clubIds)
-    {
-        var memberships = db.ClubMemberships.Where(m => (m.Permissions & ClubService.NotAMember) == 0);
-        if (clubIds.Count > 0)
-        {
-            var ids = clubIds.ToList();
-            memberships = memberships.Where(m => ids.Contains(m.ClubId));
-        }
-
-        var memberIds = await memberships.Select(m => m.PlayerId).Distinct().ToListAsync();
-        if (memberIds.Count == 0) return [];
-        return await db.Rooms
-            .Where(r => memberIds.Contains(r.CreatorPlayerId))
-            .Select(r => r.Id)
-            .ToListAsync();
-    }
+    /// <summary>The clubs' own events that the caller may know about.</summary>
+    private Task<List<PlayerEventEntity>> ClubEventsAsync(
+        IReadOnlyCollection<long> clubIds, int skip, int take) => events.ListedFor(Viewer)
+            .Where(e => e.ClubId != null && clubIds.Contains(e.ClubId.Value) && e.EndsAt > DateTime.UtcNow)
+            .OrderBy(e => e.StartsAt).ThenBy(e => e.Id).Skip(skip).Take(take).ToListAsync();
 
     // ── Create / edit (v2) ───────────────────────────────────────────────
 
@@ -761,24 +537,57 @@ public class PlayerEventsController(
         if (name.Length == 0) return BadRequest("missing_name");
 
         var start = await ReadDateFieldAsync("StartTime", "startTime", "startsAt") ?? DateTime.UtcNow;
-        var end = await ReadDateFieldAsync("EndTime", "endTime", "endsAt") ?? start.AddHours(1);
-        var description = (await ReadStringFieldAsync("Description", "description"))?.Trim() ?? string.Empty;
-
         var evt = new PlayerEventEntity
         {
             CreatorPlayerId = Me,
             RoomId = await ReadLongFieldAsync("RoomId", "roomId") ?? 0,
             Title = Clamp(name, 128),
-            Description = Clamp(description, 2000),
             StartsAt = start,
-            EndsAt = end > start ? end : start.AddHours(1),
+            EndsAt = await ReadDateFieldAsync("EndTime", "endTime", "endsAt") ?? start.AddHours(1),
         };
+        await ApplyBodyAsync(evt);
+        if (await CheckAsync(evt, times: true, place: true, club: true) is { } why) return Refused(why);
         db.PlayerEvents.Add(evt);
         await db.SaveChangesAsync();
+        await NotifyEventCreatedAsync(evt);
+        return Ok(await WrapperAsync(evt));
+    }
 
-        var extras = new EventExtras();
-        await ApplyBodyToExtrasAsync(extras);
-        await SaveExtrasAsync(evt, extras);
+    private async Task<object> WrapperAsync(PlayerEventEntity ev) =>
+        Wrapper(ev, (await AttendeeCountsAsync(new[] { ev.Id })).GetValueOrDefault(ev.Id));
+
+    /// <summary>Whether an event can be like this, for the parts that are being
+    /// changed. Null when it can.</summary>
+    private async Task<EventResult?> CheckAsync(
+        PlayerEventEntity evt, bool times = false, bool place = false, bool club = false)
+    {
+        if (times && (evt.EndsAt <= evt.StartsAt || evt.EndsAt <= DateTime.UtcNow)) return EventResult.EventDatesInvalid;
+        if (place)
+        {
+            if (!await events.CanHostInAsync(evt.RoomId, evt.CreatorPlayerId)) return EventResult.RoomDoesNotExist;
+            if (evt.SubRoomId is long sub)
+            {
+                var index = RoomSceneIds.ToOrderIndex(sub);
+                // A room nobody saved yet has no rows, only its first sub-room.
+                if (index > 0 && !await db.RoomScenes.AnyAsync(r => r.RoomId == evt.RoomId && r.OrderIndex == index))
+                    return EventResult.SubRoomDoesNotExist;
+            }
+        }
+        if (club && evt.ClubId is long clubId
+            && (await clubs.GetByIdAsync(clubId) is not { } theirs || !await clubs.CanAsync(theirs, Me, p => p.CreateEvent)))
+            return EventResult.InvalidClubPermissions;
+        return null;
+    }
+
+    /// <summary>Saves a change, unless the event can't be like that, and tells
+    /// the guests.</summary>
+    private async Task<IActionResult> SaveAsync(
+        PlayerEventEntity evt, bool times = false, bool place = false, bool club = false)
+    {
+        if (await CheckAsync(evt, times, place, club) is { } why) return Refused(why);
+        evt.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        await NotifyEventUpdatedAsync(evt);
         return Ok(await WrapperAsync(evt));
     }
 
@@ -790,59 +599,42 @@ public class PlayerEventsController(
     public async Task<IActionResult> EditV2(long eventId)
     {
         var evt = await GetOwnedEventAsync(eventId);
-        if (evt is null) return NotFound();
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
 
         var name = (await ReadStringFieldAsync("Name", "name", "title"))?.Trim();
         if (!string.IsNullOrEmpty(name)) evt.Title = Clamp(name, 128);
-
-        var description = (await ReadStringFieldAsync("Description", "description"))?.Trim();
-        if (description is not null) evt.Description = Clamp(description, 2000);
-
-        var roomId = await ReadLongFieldAsync("RoomId", "roomId");
-        if (roomId is long room && room > 0) evt.RoomId = room;
-
-        var start = await ReadDateFieldAsync("StartTime", "startTime", "startsAt");
-        var end = await ReadDateFieldAsync("EndTime", "endTime", "endsAt");
-        if (start is DateTime s) evt.StartsAt = s;
-        if (end is DateTime e) evt.EndsAt = e > evt.StartsAt ? e : evt.StartsAt.AddHours(1);
-
-        var extras = (await LoadExtrasAsync(new[] { evt }))[evt.Id];
-        await ApplyBodyToExtrasAsync(extras);
-        await SaveExtrasAsync(evt, extras);
-        await NotifyEventUpdatedAsync(evt);
-        return Ok(await WrapperAsync(evt));
+        var (room, sub, clubBefore, starts, ends) = (evt.RoomId, evt.SubRoomId, evt.ClubId, evt.StartsAt, evt.EndsAt);
+        if (await ReadLongFieldAsync("RoomId", "roomId") is long roomId and > 0) evt.RoomId = roomId;
+        evt.StartsAt = await ReadDateFieldAsync("StartTime", "startTime", "startsAt") ?? evt.StartsAt;
+        evt.EndsAt = await ReadDateFieldAsync("EndTime", "endTime", "endsAt") ?? evt.EndsAt;
+        await ApplyBodyAsync(evt);
+        return await SaveAsync(evt, times: (starts, ends) != (evt.StartsAt, evt.EndsAt),
+            place: (room, sub) != (evt.RoomId, evt.SubRoomId), club: clubBefore != evt.ClubId);
     }
 
     /// <summary>Copies whatever subset of the BIEFKAOABMP body is present onto
-    /// <paramref name="extras"/>. Absent keys are left alone so the same helper
-    /// serves both create and edit.</summary>
-    private async Task ApplyBodyToExtrasAsync(EventExtras extras)
+    /// <paramref name="evt"/>. Absent keys are left alone, so this serves both
+    /// create and edit.</summary>
+    private async Task ApplyBodyAsync(PlayerEventEntity evt)
     {
-        var fields = await ReadBodyAsync();
+        var body = await ReadBodyAsync();
+        if (body.Fields.ContainsKey("SubRoomId"))
+            evt.SubRoomId = await ReadIdFieldAsync("SubRoomId");
+        if (body.Fields.ContainsKey("ClubId"))
+            evt.ClubId = await ReadIdFieldAsync("ClubId");
 
-        if (fields.Fields.ContainsKey("SubRoomId"))
-            extras.SubRoomId = await ReadLongFieldAsync("SubRoomId", "subRoomId");
-        if (fields.Fields.ContainsKey("ClubId"))
-            extras.ClubId = await ReadLongFieldAsync("ClubId", "clubId");
-
-        var imageName = await ReadStringFieldAsync("ImageName", "imageName");
-        if (imageName is not null) extras.ImageName = Clamp(imageName.Trim(), 128);
-
-        if (WireEnum.Parse<WireAccessibility>(
-                await ReadStringFieldAsync("Accessibility", "accessibility")) is int accessibility)
-            extras.Accessibility = accessibility;
-        if (await ReadBoolFieldAsync("IsMultiInstance", "isMultiInstance") is bool multi)
-            extras.IsMultiInstance = multi;
-        if (await ReadBoolFieldAsync("SupportMultiInstanceRoomChat", "supportMultiInstanceRoomChat",
-                "supportsMultiInstanceRoomChat") is bool chat)
-            extras.SupportMultiInstanceRoomChat = chat;
-        if (await ReadIntFieldAsync("DefaultBroadcastPermissions", "defaultBroadcastPermissions") is int def)
-            extras.DefaultBroadcastPermissions = def;
-        if (await ReadIntFieldAsync("CanRequestBroadcastPermissions", "canRequestBroadcastPermissions") is int req)
-            extras.CanRequestBroadcastPermissions = req;
-
-        var tags = await ReadStringListFieldAsync("Tags", "tags");
-        if (tags is not null) extras.Tags = tags;
+        if (await ReadStringFieldAsync("Description") is { } description) evt.Description = Clamp(description.Trim(), 2000);
+        if (await ReadStringFieldAsync("ImageName") is { } image) evt.ImageName = Clamp(image.Trim(), 128);
+        if (WireEnum.Parse<WireAccessibility>(await ReadStringFieldAsync("Accessibility")) is int accessibility)
+            evt.Accessibility = accessibility;
+        evt.IsMultiInstance = await ReadBoolFieldAsync("IsMultiInstance") ?? evt.IsMultiInstance;
+        evt.SupportMultiInstanceRoomChat = await ReadBoolFieldAsync(
+            "SupportMultiInstanceRoomChat", "supportsMultiInstanceRoomChat") ?? evt.SupportMultiInstanceRoomChat;
+        evt.DefaultBroadcastPermissions = ParseBroadcastPermissions(
+            await ReadStringFieldAsync("DefaultBroadcastPermissions")) ?? evt.DefaultBroadcastPermissions;
+        evt.CanRequestBroadcastPermissions = ParseBroadcastPermissions(
+            await ReadStringFieldAsync("CanRequestBroadcastPermissions")) ?? evt.CanRequestBroadcastPermissions;
+        evt.Tags = await ReadStringListFieldAsync("Tags") ?? evt.Tags;
     }
 
     // ── Create / RSVP (v1, shared with the 2020 client) ──────────────────
@@ -869,6 +661,7 @@ public class PlayerEventsController(
         };
         db.PlayerEvents.Add(ev);
         await db.SaveChangesAsync();
+        await NotifyEventCreatedAsync(ev);
         return Ok(await ToWireOneAsync(ev));
     }
 
@@ -879,26 +672,28 @@ public class PlayerEventsController(
     {
         if (body.Response < 0 || body.Response > 2)
             return BadRequest("invalid_response");
-        var ev = await db.PlayerEvents.FirstOrDefaultAsync(e => e.Id == eventId);
-        if (ev is null) return NotFound();
-
-        var row = await db.PlayerEventResponses
-            .FirstOrDefaultAsync(r => r.EventId == eventId && r.PlayerId == Me);
-        if (row is null)
-        {
-            row = new PlayerEventResponseEntity { EventId = eventId, PlayerId = Me };
-            db.PlayerEventResponses.Add(row);
-        }
-        row.Response = body.Response;
-        await db.SaveChangesAsync();
-
-        // Tell the creator someone RSVP'd. They can ignore but the
-        // watch will refresh their event detail card.
-        await NotifyResponseChangedAsync(ev, row);
         // Left as the historical shape on purpose: this route is 2020-only
         // (the 2023 client GETs .../responses and POSTs v1/respond instead),
         // so there is no 2023 DTO to match here.
-        return Ok(new { row.EventId, row.PlayerId, row.Response });
+        return await AnswerAsync(eventId, body.Response) == EventResult.Success
+            ? Ok(new { EventId = eventId, PlayerId = Me, body.Response })
+            : NotFound();
+    }
+
+    /// <summary>The caller's answer to an event.</summary>
+    private async Task<EventResult> AnswerAsync(long eventId, int response)
+    {
+        if (response is < PlayerEventResponseEntity.Going or > PlayerEventResponseEntity.NotGoing)
+            return EventResult.SomethingWentWrong;
+        if (await db.PlayerEvents.FirstOrDefaultAsync(e => e.Id == eventId) is not { } evt) return EventResult.DoesNotExist;
+        if (!await events.VisibleTo(Me).AnyAsync(e => e.Id == eventId)) return EventResult.PrivateEvent;
+
+        var row = await db.PlayerEventResponses.FirstOrDefaultAsync(r => r.EventId == eventId && r.PlayerId == Me);
+        if (row is null) db.PlayerEventResponses.Add(row = new PlayerEventResponseEntity { EventId = eventId, PlayerId = Me });
+        row.Response = response;
+        await db.SaveChangesAsync();
+        await NotifyResponseChangedAsync(evt, row);
+        return EventResult.Success;
     }
 
     /// <summary>POST <c>api/playerevents/v1/{eventId}/responses</c> —
@@ -928,25 +723,8 @@ public class PlayerEventsController(
     {
         var legacyForm = Request.HasFormContentType;
         var eventId = await ReadLongFieldAsync("PlayerEventId", "playerEventId", "EventId", "eventId");
-        if (eventId is not long evt || evt <= 0) return RespondResult(legacyForm, 2 /*NoSuchEvent*/);
-
-        var response = await ReadIntFieldAsync("Type", "type", "Response", "response") ?? 0;
-        if (!await db.PlayerEvents.AnyAsync(e => e.Id == evt))
-            return RespondResult(legacyForm, 2 /*NoSuchEvent*/);
-
-        var existing = await db.PlayerEventResponses
-            .FirstOrDefaultAsync(r => r.PlayerId == Me && r.EventId == evt);
-        if (existing is null)
-        {
-            existing = new PlayerEventResponseEntity { PlayerId = Me, EventId = evt, Response = response };
-            db.PlayerEventResponses.Add(existing);
-        }
-        else
-            existing.Response = response;
-        await db.SaveChangesAsync();
-        var responded = await db.PlayerEvents.FirstAsync(e => e.Id == evt);
-        await NotifyResponseChangedAsync(responded, existing);
-        return RespondResult(legacyForm, 0 /*Success*/);
+        var response = await ReadIntFieldAsync("Type", "Response") ?? PlayerEventResponseEntity.Going;
+        return RespondResult(legacyForm, await AnswerAsync(eventId ?? 0, response));
     }
 
     /// <summary>POST <c>api/playerevents/v1/deleteResponse</c> — drop the
@@ -961,25 +739,30 @@ public class PlayerEventsController(
     {
         var legacyForm = Request.HasFormContentType;
         var eventId = await ReadLongFieldAsync("PlayerEventId", "playerEventId", "EventId", "eventId");
-        if (eventId is not long evt) return RespondResult(legacyForm, 2 /*NoSuchEvent*/);
+        if (await db.PlayerEvents.FirstOrDefaultAsync(e => e.Id == eventId) is not { } evt)
+            return RespondResult(legacyForm, EventResult.DoesNotExist);
 
-        var deleted = await db.PlayerEventResponses
-            .Where(r => r.PlayerId == Me && r.EventId == evt)
-            .ExecuteDeleteAsync();
-        if (deleted > 0)
+        var row = await db.PlayerEventResponses.FirstOrDefaultAsync(r => r.PlayerId == Me && r.EventId == evt.Id);
+        if (row is null) return RespondResult(legacyForm, EventResult.Success);
+        if (evt.Accessibility == (int)WireAccessibility.Private)
         {
-            // PlayerEventResponseDeleted "84" carries only PlayerEventId.
-            var creator = await db.PlayerEvents.Where(e => e.Id == evt)
-                .Select(e => (long?)e.CreatorPlayerId).FirstOrDefaultAsync();
-            if (creator is long c && c != Me)
-                await notifications.NotifyAsync(c, PushNotificationId.PlayerEventResponseDeleted,
-                    new { PlayerEventId = evt });
+            // Still invited: without the row they couldn't open it any more.
+            row.Response = PlayerEventResponseEntity.Pending;
+            await db.SaveChangesAsync();
+            await NotifyResponseChangedAsync(evt, row);
+            return RespondResult(legacyForm, EventResult.Success);
         }
-        return RespondResult(legacyForm, 0 /*Success*/);
+        db.PlayerEventResponses.Remove(row);
+        await db.SaveChangesAsync();
+        // PlayerEventResponseDeleted "84" carries only PlayerEventId, and the
+        // game drops its own player's answer on it: nobody else's business.
+        await notifications.NotifyAsync(Me, PushNotificationId.PlayerEventResponseDeleted,
+            new { PlayerEventId = evt.Id });
+        return RespondResult(legacyForm, EventResult.Success);
     }
 
-    private IActionResult RespondResult(bool legacyForm, int code)
-        => legacyForm ? Ok(code) : Ok(new { Result = code });
+    private IActionResult RespondResult(bool legacyForm, EventResult result)
+        => legacyForm ? Ok((int)result) : Ok(new { Result = (int)result });
 
     /// <summary>DELETE/POST <c>api/playerevents/v2/delete/{id}</c> — hard
     /// delete an event the caller created. GJMCEDALKJO dispatches with verb 2
@@ -991,22 +774,21 @@ public class PlayerEventsController(
     public async Task<IActionResult> DeleteByPath(long id)
     {
         var evt = await db.PlayerEvents.FirstOrDefaultAsync(e => e.Id == id && e.CreatorPlayerId == Me);
-        if (evt is null) return NotFound();
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
 
-        // Snapshot the wire shape before the rows go away — the wrapper still
-        // has to echo the event that was deleted.
-        var extras = (await LoadExtrasAsync(new[] { evt }))[id];
+        // Counted before the rows go away: the wrapper still has to echo the
+        // event that was deleted.
         var attendees = (await AttendeeCountsAsync(new[] { id })).GetValueOrDefault(id);
         var notify = await AttendeeIdsAsync(evt);
 
         db.PlayerEvents.Remove(evt);
         await db.PlayerEventResponses.Where(r => r.EventId == id).ExecuteDeleteAsync();
-        await db.PlayerSettings
-            .Where(s => s.Key == ExtrasKey(id) || s.Key == ClubKey(id))
-            .ExecuteDeleteAsync();
         await db.SaveChangesAsync();
         await NotifyEventDeletedAsync(id, notify);
-        return Ok(Wrapper(evt, extras, attendees));
+        // The game puts the event from this answer back into its memory, after
+        // the push took it out, and lists what isn't over yet.
+        evt.StartsAt = evt.EndsAt = DateTime.UtcNow.AddDays(-1);
+        return Ok(Wrapper(evt, attendees));
     }
 
     // ── Field mutations (v2) ─────────────────────────────────────────────
@@ -1021,14 +803,11 @@ public class PlayerEventsController(
     public async Task<IActionResult> UpdateName(long eventId)
     {
         var evt = await GetOwnedEventAsync(eventId);
-        if (evt is null) return NotFound();
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
         var value = await ReadStringFieldAsync("name", "Name", "value");
         if (string.IsNullOrWhiteSpace(value)) return BadRequest("missing_name");
         evt.Title = Clamp(value.Trim(), 128);
-        evt.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
-        await NotifyEventUpdatedAsync(evt);
-        return Ok(await WrapperAsync(evt));
+        return await SaveAsync(evt);
     }
 
     [HttpPost("api/playerevents/v2/{eventId:long}/description")]
@@ -1036,13 +815,10 @@ public class PlayerEventsController(
     public async Task<IActionResult> UpdateDescription(long eventId)
     {
         var evt = await GetOwnedEventAsync(eventId);
-        if (evt is null) return NotFound();
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
         var value = await ReadStringFieldAsync("description", "Description", "value") ?? string.Empty;
         evt.Description = Clamp(value.Trim(), 2000);
-        evt.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
-        await NotifyEventUpdatedAsync(evt);
-        return Ok(await WrapperAsync(evt));
+        return await SaveAsync(evt);
     }
 
     /// <summary>PUT <c>api/playerevents/v2/{id}/room</c> — FPPNHCMPAKK sends
@@ -1055,17 +831,12 @@ public class PlayerEventsController(
     public async Task<IActionResult> UpdateRoom(long eventId)
     {
         var evt = await GetOwnedEventAsync(eventId);
-        if (evt is null) return NotFound();
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
         var roomId = await ReadLongFieldAsync("roomId", "RoomId", "value");
         if (roomId is not long id || id <= 0) return BadRequest("missing_room");
-        if (!await db.Rooms.AnyAsync(r => r.Id == id)) return NotFound("room_not_found");
         evt.RoomId = id;
-
-        var extras = (await LoadExtrasAsync(new[] { evt }))[evt.Id];
-        extras.SubRoomId = await ReadLongFieldAsync("subRoomId", "SubRoomId");
-        await SaveExtrasAsync(evt, extras);
-        await NotifyEventUpdatedAsync(evt);
-        return Ok(await WrapperAsync(evt));
+        evt.SubRoomId = await ReadIdFieldAsync("subRoomId");
+        return await SaveAsync(evt, place: true);
     }
 
     [HttpPost("api/playerevents/v2/{eventId:long}/time")]
@@ -1073,16 +844,13 @@ public class PlayerEventsController(
     public async Task<IActionResult> UpdateTime(long eventId)
     {
         var evt = await GetOwnedEventAsync(eventId);
-        if (evt is null) return NotFound();
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
         var start = await ReadDateFieldAsync("startTime", "StartTime", "startsAt", "StartsAt");
         var end = await ReadDateFieldAsync("endTime", "EndTime", "endsAt", "EndsAt");
-        if (start is DateTime s) evt.StartsAt = s;
-        if (end is DateTime e) evt.EndsAt = e > evt.StartsAt ? e : evt.StartsAt.AddHours(1);
         if (start is null && end is null) return BadRequest("missing_time");
-        evt.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
-        await NotifyEventUpdatedAsync(evt);
-        return Ok(await WrapperAsync(evt));
+        evt.StartsAt = start ?? evt.StartsAt;
+        evt.EndsAt = end ?? evt.EndsAt;
+        return await SaveAsync(evt, times: true);
     }
 
     [HttpPost("api/playerevents/v2/{eventId:long}/image")]
@@ -1090,13 +858,10 @@ public class PlayerEventsController(
     public async Task<IActionResult> UpdateImage(long eventId)
     {
         var evt = await GetOwnedEventAsync(eventId);
-        if (evt is null) return NotFound();
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
         var value = await ReadStringFieldAsync("imageName", "ImageName", "value") ?? string.Empty;
-        var extras = (await LoadExtrasAsync(new[] { evt }))[evt.Id];
-        extras.ImageName = Clamp(value.Trim(), 128);
-        await SaveExtrasAsync(evt, extras);
-        await NotifyEventUpdatedAsync(evt);
-        return Ok(await WrapperAsync(evt));
+        evt.ImageName = Clamp(value.Trim(), 128);
+        return await SaveAsync(evt);
     }
 
     [HttpPost("api/playerevents/v2/{eventId:long}/accessibility")]
@@ -1104,15 +869,12 @@ public class PlayerEventsController(
     public async Task<IActionResult> UpdateAccessibility(long eventId)
     {
         var evt = await GetOwnedEventAsync(eventId);
-        if (evt is null) return NotFound();
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
         var value = WireEnum.Parse<WireAccessibility>(
             await ReadStringFieldAsync("accessibility", "Accessibility", "value"));
         if (value is not int accessibility) return BadRequest("missing_accessibility");
-        var extras = (await LoadExtrasAsync(new[] { evt }))[evt.Id];
-        extras.Accessibility = accessibility;
-        await SaveExtrasAsync(evt, extras);
-        await NotifyEventUpdatedAsync(evt);
-        return Ok(await WrapperAsync(evt));
+        evt.Accessibility = accessibility;
+        return await SaveAsync(evt);
     }
 
     /// <summary>PUT <c>api/playerevents/v2/{id}/tags</c>. JHLMDMGELFD does NOT
@@ -1128,13 +890,10 @@ public class PlayerEventsController(
     public async Task<IActionResult> UpdateTags(long eventId)
     {
         var evt = await GetOwnedEventAsync(eventId);
-        if (evt is null) return NotFound();
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
         var tags = await ReadStringListFieldAsync("tags", "Tags", "value") ?? new List<string>();
-        var extras = (await LoadExtrasAsync(new[] { evt }))[evt.Id];
-        extras.Tags = tags;
-        await SaveExtrasAsync(evt, extras);
-        await NotifyEventUpdatedAsync(evt);
-        return Ok(await WrapperAsync(evt));
+        evt.Tags = tags;
+        return await SaveAsync(evt);
     }
 
     /// <summary>PUT <c>api/playerevents/v2/{id}/multiinstance</c>. IEGDKKAKHBD
@@ -1151,12 +910,11 @@ public class PlayerEventsController(
     public async Task<IActionResult> UpdateMultiInstance(long eventId)
     {
         var evt = await GetOwnedEventAsync(eventId);
-        if (evt is null) return NotFound();
-        var extras = (await LoadExtrasAsync(new[] { evt }))[evt.Id];
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
 
-        extras.IsMultiInstance =
+        evt.IsMultiInstance =
             await ReadBoolFieldAsync("isMultiInstance", "IsMultiInstance", "multiInstance", "value") ?? false;
-        extras.SupportMultiInstanceRoomChat =
+        evt.SupportMultiInstanceRoomChat =
             await ReadBoolFieldAsync("supportsMultiInstanceRoomChat", "supportMultiInstanceRoomChat",
                 "SupportMultiInstanceRoomChat") ?? false;
         // These two are boxed enums (typeof(AKFCIMLMAKA) at
@@ -1164,16 +922,14 @@ public class PlayerEventsController(
         // field goes through Object.ToString (BNDIAONDFFF.txt:947, ISIL 107-110),
         // so they arrive as member NAMES. int.TryParse failed on every one and
         // the settings were always stored as 0.
-        extras.DefaultBroadcastPermissions = ParseBroadcastPermissions(
+        evt.DefaultBroadcastPermissions = ParseBroadcastPermissions(
             await ReadStringFieldAsync("defaultBroadcastPermissions", "DefaultBroadcastPermissions"))
-            ?? extras.DefaultBroadcastPermissions;
-        extras.CanRequestBroadcastPermissions = ParseBroadcastPermissions(
+            ?? evt.DefaultBroadcastPermissions;
+        evt.CanRequestBroadcastPermissions = ParseBroadcastPermissions(
             await ReadStringFieldAsync("canRequestBroadcastPermissions", "CanRequestBroadcastPermissions"))
-            ?? extras.CanRequestBroadcastPermissions;
+            ?? evt.CanRequestBroadcastPermissions;
 
-        await SaveExtrasAsync(evt, extras);
-        await NotifyEventUpdatedAsync(evt);
-        return Ok(await WrapperAsync(evt));
+        return await SaveAsync(evt);
     }
 
     /// <summary>PUT <c>api/playerevents/v2/{id}/club</c>. JLHJHGANFDM takes a
@@ -1187,25 +943,10 @@ public class PlayerEventsController(
     public async Task<IActionResult> UpdateClub(long eventId)
     {
         var evt = await GetOwnedEventAsync(eventId);
-        if (evt is null) return NotFound();
-        var extras = (await LoadExtrasAsync(new[] { evt }))[evt.Id];
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
 
-        var clubId = await ReadLongFieldAsync("clubId", "ClubId", "value");
-        if (clubId is long id && id > 0)
-        {
-            if (!await db.ClubMemberships.AnyAsync(m => m.ClubId == id && m.PlayerId == Me
-                    && (m.Permissions & ClubService.NotAMember) == 0))
-                return Forbid();
-            extras.ClubId = id;
-        }
-        else
-        {
-            extras.ClubId = null;
-        }
-
-        await SaveExtrasAsync(evt, extras);
-        await NotifyEventUpdatedAsync(evt);
-        return Ok(await WrapperAsync(evt));
+        evt.ClubId = await ReadIdFieldAsync("clubId", "value");
+        return await SaveAsync(evt, club: true);
     }
 
     [HttpDelete("api/playerevents/v1/{eventId:long}")]
@@ -1221,9 +962,6 @@ public class PlayerEventsController(
         var responses = db.PlayerEventResponses.Where(r => r.EventId == eventId);
         db.PlayerEventResponses.RemoveRange(responses);
         await db.SaveChangesAsync();
-        await db.PlayerSettings
-            .Where(s => s.Key == ExtrasKey(eventId) || s.Key == ClubKey(eventId))
-            .ExecuteDeleteAsync();
         await NotifyEventDeletedAsync(eventId, notify);
         return Ok();
     }
@@ -1253,35 +991,46 @@ public class PlayerEventsController(
         if (req?.InvitedPlayerIds is null || req.InvitedPlayerIds.Count == 0)
             return Ok(new { FailedInvites = Array.Empty<object>(), Result = 0 });
 
-        var ev = await db.PlayerEvents.FirstOrDefaultAsync(e => e.Id == req.PlayerEventId);
-        // BNCFHOOCHAI's member order isn't recoverable (enums have no method
-        // bodies to disassemble); any non-zero code reads as "failed" on the
-        // client, which is all the invite sheet branches on.
-        if (ev is null) return Ok(new { FailedInvites = Array.Empty<object>(), Result = 1 });
-        if (ev.CreatorPlayerId != Me) return Ok(new { FailedInvites = Array.Empty<object>(), Result = 1 });
+        if (await db.PlayerEvents.FirstOrDefaultAsync(e => e.Id == req.PlayerEventId) is not { } evt)
+            return Answer(EventResult.DoesNotExist);
+        // Guests of a public or unlisted event can invite others. To a private
+        // one only its organizer can.
+        if (evt.CreatorPlayerId != Me && evt.Accessibility == (int)WireAccessibility.Private)
+            return Answer(EventResult.PrivateEvent);
 
+        var ids = req.InvitedPlayerIds.Select(id => (long)id).Distinct().ToList();
+        var known = await db.Players.Where(p => ids.Contains(p.Id)).Select(p => p.Id).ToListAsync();
+        var already = await db.PlayerEventResponses.Where(r => r.EventId == evt.Id && ids.Contains(r.PlayerId))
+            .Select(r => r.PlayerId).ToListAsync();
         var failed = new List<object>();
-        var sender = Me;
-        var inviteText = $"You're invited to '{ev.Title}' starting {ev.StartsAt:u}.";
-        var eventWire = await ToWireOneAsync(ev);
-        foreach (var rid in req.InvitedPlayerIds.Distinct())
+        foreach (var id in ids)
         {
-            var exists = await db.Players.AnyAsync(p => p.Id == rid);
-            if (!exists)
+            if (!known.Contains(id)) failed.Add(Failure(id, EventResult.PlayerDoesNotExist));
+            else if (already.Contains(id) || id == evt.CreatorPlayerId) failed.Add(Failure(id, EventResult.PlayerAlreadyInvited));
+            else db.PlayerEventResponses.Add(new PlayerEventResponseEntity
             {
-                failed.Add(new { InvitedPlayerId = rid, Result = 1 });
-                continue;
-            }
-            // The invite as a text message from the host, stored and pushed
-            // live (it used to be stored only, so it appeared after a relog).
-            await systemNotifications.SendAsync(rid,
-                SystemNotificationService.MessageType.TextMessage, fromPlayerId: sender, data: inviteText);
-            // And the event itself, so it shows in the invitee's event list:
-            // PlayerEventCreated "80" carries the full event (MDCBEPJCJPO) —
-            // the same object GET api/playerevents/v2/{id} returns.
-            await notifications.NotifyAsync(rid, PushNotificationId.PlayerEventCreated, eventWire);
+                EventId = evt.Id, PlayerId = id, Response = PlayerEventResponseEntity.Pending,
+            });
         }
-        return Ok(new { FailedInvites = failed, Result = 0 });
+        var invited = db.ChangeTracker.Entries<PlayerEventResponseEntity>()
+            .Where(e => e.State == EntityState.Added).Select(e => e.Entity).ToList();
+        await db.SaveChangesAsync();
+
+        foreach (var answer in invited)
+        {
+            // The event and their pending answer first, so the invitation in
+            // their notifications finds both.
+            await NotifyResponseChangedAsync(evt, answer);
+            await systemNotifications.SendAsync(answer.PlayerId, SystemNotificationService.MessageType.PlayerEventInvitation,
+                // "… invited you to the event 'X' in room Y": without the room the
+                // game throws, and with it goes the whole list of notifications.
+                fromPlayerId: Me, roomId: evt.RoomId, playerEventId: evt.Id);
+        }
+        return Answer(EventResult.Success, failed);
+
+        static object Failure(long id, EventResult why) => new { InvitedPlayerId = id, Result = (int)why };
+        IActionResult Answer(EventResult result, List<object>? failures = null) =>
+            Ok(new { FailedInvites = failures ?? [], Result = (int)result });
     }
 
     /// <summary>POST <c>api/playerevents/v1/broadcast</c> — set or clear the
@@ -1297,32 +1046,33 @@ public class PlayerEventsController(
     {
         var eventId = await ReadLongFieldAsync("PlayerEventId", "playerEventId", "EventId", "eventId");
         if (eventId is not long id) return BadRequest("missing_event");
-        var evt = await db.PlayerEvents.FirstOrDefaultAsync(e => e.Id == id);
-        if (evt is null) return NotFound();
-        if (evt.CreatorPlayerId != Me) return Forbid();
+        var evt = await GetOwnedEventAsync(id);
+        if (evt is null) return Refused(EventResult.DoesNotOwnEvent);
 
-        var extras = (await LoadExtrasAsync(new[] { evt }))[evt.Id];
-        extras.BroadcastingRoomInstanceId = await ReadLongFieldAsync(
-            "BroadcastRoomInstanceId", "broadcastRoomInstanceId",
-            "BroadcastingRoomInstanceId", "broadcastingRoomInstanceId");
-        await SaveExtrasAsync(evt, extras);
-
-        // Attendees' event cards key off BroadcastingRoomInstanceId, so send
-        // them the updated event.
-        await NotifyEventUpdatedAsync(evt);
-        return Ok(await WrapperAsync(evt));
+        evt.BroadcastingRoomInstanceId = await ReadLongFieldAsync(
+            "BroadcastRoomInstanceId", "BroadcastingRoomInstanceId");
+        // Attendees' event cards key off BroadcastingRoomInstanceId, so they
+        // get the updated event.
+        return await SaveAsync(evt);
     }
 
-    /// <summary>Everyone who answered the event with anything but NotGoing,
-    /// except its creator.</summary>
+    /// <summary>Everyone who was invited or answered with anything but no,
+    /// except the creator.</summary>
     private async Task<List<long>> AttendeeIdsAsync(PlayerEventEntity evt) =>
         (await db.PlayerEventResponses
-            .Where(r => r.EventId == evt.Id && r.Response != NotGoingResponse)
+            .Where(r => r.EventId == evt.Id && r.Response != PlayerEventResponseEntity.NotGoing)
             .Select(r => r.PlayerId)
             .Distinct()
             .ToListAsync())
         .Where(p => p != evt.CreatorPlayerId)
         .ToList();
+
+    /// <summary>PlayerEventCreated "80" to the creator only, carrying the full
+    /// event: the game adds it to the list of its own player's events without
+    /// looking whose it is (EMMAMFINMMJ.MAEMBKJEEEI), and learns of a new one
+    /// no other way.</summary>
+    private async Task NotifyEventCreatedAsync(PlayerEventEntity evt) =>
+        await notifications.NotifyAsync(evt.CreatorPlayerId, PushNotificationId.PlayerEventCreated, await ToWireOneAsync(evt));
 
     /// <summary>PlayerEventUpdated "81" to the attendees, carrying the full
     /// event (MDCBEPJCJPO, formatter CENEMCMGDKG) — the same object
@@ -1340,23 +1090,27 @@ public class PlayerEventsController(
             await notifications.NotifyAsync(playerId, PushNotificationId.PlayerEventUpdated, wire);
     }
 
-    /// <summary>PlayerEventDeleted "82" ({PlayerEventId}) to the players who
-    /// were attending, collected before the rows were removed.</summary>
+    /// <summary>PlayerEventDeleted "82" ({PlayerEventId}) to the caller, whose
+    /// event it was, and the players who were attending, collected before the
+    /// rows were removed.</summary>
     private async Task NotifyEventDeletedAsync(long eventId, IEnumerable<long> recipients)
     {
-        foreach (var playerId in recipients)
+        foreach (var playerId in recipients.Append(Me))
             await notifications.NotifyAsync(playerId, PushNotificationId.PlayerEventDeleted,
                 new { PlayerEventId = eventId });
     }
 
-    /// <summary>PlayerEventResponseChanged "83" to the event's creator:
-    /// <c>{PlayerEvent, PlayerEventResponse}</c> (COAGAJPELCG), each the same
-    /// object the event and response REST routes return.</summary>
+    /// <summary>PlayerEventResponseChanged "83" to the event's creator and the
+    /// player who answered or was invited: <c>{PlayerEvent, PlayerEventResponse}</c>
+    /// (COAGAJPELCG), each the same object the event and response REST routes
+    /// return. The game keeps its own player's answers from the start and
+    /// changes them on this push only, so without it an event somebody said yes
+    /// to stayed out of their own list.</summary>
     private async Task NotifyResponseChangedAsync(PlayerEventEntity evt, PlayerEventResponseEntity response)
     {
-        if (evt.CreatorPlayerId == response.PlayerId) return;
-        await notifications.NotifyAsync(evt.CreatorPlayerId, PushNotificationId.PlayerEventResponseChanged,
-            new { PlayerEvent = await ToWireOneAsync(evt), PlayerEventResponse = ResponseWire(response) });
+        var answer = new { PlayerEvent = await ToWireOneAsync(evt), PlayerEventResponse = ResponseWire(response) };
+        foreach (var playerId in new[] { response.PlayerId, evt.CreatorPlayerId }.Distinct())
+            await notifications.NotifyAsync(playerId, PushNotificationId.PlayerEventResponseChanged, answer);
     }
 
     // ── Report ───────────────────────────────────────────────────────────
@@ -1497,6 +1251,10 @@ public class PlayerEventsController(
             : null;
     }
 
+    /// <summary>An id that can be nothing: null when it is absent, empty or 0.</summary>
+    private async Task<long?> ReadIdFieldAsync(params string[] names) =>
+        await ReadLongFieldAsync(names) is long id and > 0 ? id : null;
+
     /// <summary>Broadcast-permission mode as a number. Members per the
     /// 2023.06.21 dump (enum KJJFEBEMPKM, mapped by
     /// EventsConfig.BroadcastPermissionsModeFriendlyNameMapping): None = 0,
@@ -1604,9 +1362,12 @@ public class PlayerEventsController(
                     case JsonValueKind.Object:
                         foreach (var prop in doc.RootElement.EnumerateObject())
                         {
-                            body.Fields[prop.Name] = prop.Value.ValueKind == JsonValueKind.String
-                                ? prop.Value.GetString() ?? string.Empty
-                                : prop.Value.GetRawText();
+                            body.Fields[prop.Name] = prop.Value.ValueKind switch
+                            {
+                                JsonValueKind.String => prop.Value.GetString() ?? string.Empty,
+                                JsonValueKind.Null => string.Empty,
+                                _ => prop.Value.GetRawText(),
+                            };
                             if (prop.Value.ValueKind == JsonValueKind.Array)
                                 body.Repeated[prop.Name] = ElementToStrings(prop.Value);
                         }

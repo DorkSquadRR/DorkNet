@@ -146,8 +146,13 @@ larger flows, the bare-array bug surfaced as "Failed to copy room:
 Exception of type '…' was thrown" (clone) and a dead private-instance
 button — not as a saves error.
 
-The current save comes first, then the older ones, newest first. Each has
-its own `SubRoomDataSaveId`.
+Newest first, whichever of them is the public one: the game takes the first
+save it can load as the "Latest save" and offers it next to the "Published" one
+when they differ (`RoomModel.LoadOrShowVersionDialog`). Each has its own
+`SubRoomDataSaveId`. A sub-room that was never saved answers an empty list. The
+subroom settings page keeps the save it opened with and publishes that one again
+when it is no longer the current save, so a made-up row (id 0) ends in "Save not
+found".
 
 ### Restoring a save
 
@@ -170,8 +175,8 @@ into the same deterministic invite-gated instance
 (`PrivateInstanceService.EnsureForPrivateRoomAsync`, id marker
 `0xEE0000`, keyed on room+subroom — dorms keep their own `0xDD0000`
 flow). Joins by players who are neither the creator, an accepted
-role-holder (co-owner/mod/host), nor an instance invitee return
-`errorCode=4` (RoomDoesNotExist) so private rooms don't leak their
+role-holder (co-owner/mod/host), an instance invitee, nor a member of the
+club whose clubhouse it is return `errorCode=20` (NoSuchRoom) so private rooms don't leak their
 existence. Tests: `PrivateRoomInstanceTests.cs`.
 
 ## Baked Rec Room Originals and data blobs (Rec Royale)

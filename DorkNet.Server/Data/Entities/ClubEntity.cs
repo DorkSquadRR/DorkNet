@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 
 namespace DorkNet.Server.Data.Entities;
 
@@ -41,6 +42,14 @@ public class ClubEntity
     [MaxLength(256)]
     public string ImageName { get; set; } = string.Empty;
 
+    /// <summary>The name the game itself gives a club without a picture. The
+    /// picture is in Data/images.</summary>
+    public const string DefaultImageName = "DefaultClubImage2k.jpg";
+
+    /// <summary>What the game is told: an empty name leaves a blank box on the
+    /// club's page.</summary>
+    public string WireImageName => ImageName.Length > 0 ? ImageName : DefaultImageName;
+
     /// <summary>GroupBanStatus enum: 0=GoodStanding, 1=InReview,
     /// 2=TempLock, 3=Permaban.</summary>
     public int BanStatus { get; set; } = 0;
@@ -56,8 +65,9 @@ public class ClubEntity
     [MaxLength(64)]
     public string Category { get; set; } = string.Empty;
 
-    /// <summary>Club visibility enum on the wire (<c>Visibility</c>).
-    /// 0=Public, 1=Unlisted, 2=Private.</summary>
+    /// <summary>Club visibility enum on the wire (<c>Visibility</c>,
+    /// GJLKOMJKCFL): 0=Private, 1=Public. Everyone finds a public club and sees
+    /// its members. A private one is for its members, and invite only.</summary>
     public int Visibility { get; set; } = 0;
 
     /// <summary>Club joinability enum on the wire (<c>Joinability</c>).
@@ -65,6 +75,12 @@ public class ClubEntity
     /// (enum FEHIHCMDOLN). This comment previously had 1 and 2 swapped, which
     /// is the reading the requesttojoin handler was fixed away from.</summary>
     public int Joinability { get; set; } = 0;
+
+    public const int VisibilityPublic = 1;
+    public const int JoinabilityInviteOnly = 1;
+
+    [NotMapped]
+    public bool IsPublic => Visibility == VisibilityPublic;
 
     /// <summary>Drives the wire <c>AllowJuniors</c> bool. True means
     /// junior accounts can join + see member-only content.</summary>
@@ -79,11 +95,14 @@ public class ClubEntity
     /// detail screen that routes to this room's standard goto flow.</summary>
     public long? ClubhouseRoomId { get; set; }
 
-    /// <summary>Drives the wire <c>ClubType</c> int. 0=Standard,
-    /// 1=Featured. The legacy api/groups/v1 surface ignores this; the
-    /// 2020.12 watch uses it to sort featured clubs to the top of
-    /// browse.</summary>
-    public int ClubType { get; set; } = 0;
+    /// <summary>Drives the wire <c>ClubType</c> int: enum HMPHFOLBJIK,
+    /// Generic = 0, Creator = 1. A creator club is the hidden club every
+    /// creator's subscribers belong to; it carries the announcements to them.
+    /// See <see cref="Services.ClubService.EnsureCreatorClubAsync"/>.</summary>
+    public int ClubType { get; set; } = TypeGeneric;
+
+    public const int TypeGeneric = 0;
+    public const int TypeCreator = 1;
 
     /// <summary>Minimum account level required to join, surfaced as the wire
     /// <c>MinLevel</c> and set by <c>PUT club/{id}/minlevel</c>. 0 = no gate.</summary>

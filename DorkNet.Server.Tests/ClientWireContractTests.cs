@@ -77,6 +77,7 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
     {
         ["account/bulk"] = "AEGCKMKICFG",
         ["api/customAvatarItems/v1/bulk"] = "ANNOJCNMHIG",
+        ["api/images/v5/bulk"] = "BLADEIPEPOH",
         ["api/inventions/v1/featured"] = "IOEPPCKGBFL",
         ["api/inventions/v1/featureddormskins"] = "IOEPPCKGBFL",
         ["api/inventions/v1/fromcreators"] = "IOEPPCKGBFL",
@@ -156,6 +157,8 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
 
         if (CdnPaths.Contains(request.Path)) return body.Length > 0 ? null : "empty file";
         var expected = request.Response;
+        if (request.Verbs is ["GET", ..] or ["POST"] && RowReaders.TryGetValue(request.Path, out var rows))
+            expected = expected with { Kind = "array", Type = "rows", Reader = rows };
         if (expected.Kind == "any" && !expected.Envelope) return null;
         if (body.Trim() is "" or "null" && expected.Nothing?.Contains("blank") == true) return null;
         JsonElement root;
@@ -453,7 +456,8 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
                 "roominstance" => InstanceId,
                 "invite" => Mail.Id,
                 "roles" => Other,
-                "permissions" when p.StartsWith("club") => ClubService.MembershipTypeModerator,
+                "permissions" when p.StartsWith("club") => nameof(DorkNet.Server.Binding.WireClubMembership.Moderator),
+                "receives" => "GameplayInvites",
                 "testcase" => TestCase.Id,
                 "testpass" => TestPass.Id,
                 "xpboosts" => XpBoost,

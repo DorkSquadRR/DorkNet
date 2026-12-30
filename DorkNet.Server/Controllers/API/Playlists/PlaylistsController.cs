@@ -31,7 +31,8 @@ namespace DorkNet.Server.Controllers.API.Playlists;
 [ApiController]
 public class PlaylistsController(
     PlaylistService playlists,
-    DorkNetDbContext db) : ControllerBase
+    DorkNetDbContext db,
+    ILogger<PlaylistsController> logger) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -48,8 +49,10 @@ public class PlaylistsController(
         var lowered = (name ?? string.Empty).Trim().ToLowerInvariant();
         if (lowered.Length == 0) return NotFound();
         var id = await db.Playlists.Where(p => p.Name.ToLower() == lowered)
-            .OrderBy(p => p.Id).Select(p => (long?)p.Id).FirstOrDefaultAsync();
-        return id is null ? NotFound() : await BuildDetailsResponseAsync(id.Value);
+            .OrderByDescending(p => p.IsCurated).ThenBy(p => p.Id).Select(p => (long?)p.Id).FirstOrDefaultAsync();
+        if (id is not null) return await BuildDetailsResponseAsync(id.Value);
+        logger.LogInformation("The game asked for a playlist that isn't there: {Name}", name);
+        return NotFound();
     }
 
     /// <summary>POST <c>/playlists</c> — create. The 2023-03-21 client posts a
@@ -82,6 +85,7 @@ public class PlaylistsController(
 
     [HttpDelete("/playlists/{playlistId:long}")]
     [Authorize]
+    [RecNetEnvelope(Noun = "playlist")]
     public async Task<IActionResult> Delete(long playlistId)
     {
         try

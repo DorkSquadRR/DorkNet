@@ -21,7 +21,8 @@ namespace DorkNet.Server.Controllers.API.PlayerCheer;
 public class PlayerCheerController(
     DorkNetDbContext db,
     SystemNotificationService systemNotifications,
-    LevelService level) : ControllerBase
+    LevelService level,
+    ReputationService reputation) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -49,24 +50,34 @@ public class PlayerCheerController(
             return CheerResult(false, "Invalid cheer target.");
         if (Me == target)
             return CheerResult(false, "You can't cheer yourself.");
+        if (!ReputationService.Categories.Contains(cheerCategory)
+            || !await db.Players.AnyAsync(p => p.Id == target))
+            return CheerResult(false, "Invalid cheer.");
 
         var targetRoomId = roomId ?? 0;
         var existing = await db.Cheers.FirstOrDefaultAsync(c =>
             c.FromPlayerId == Me && c.TargetPlayerId == target &&
             c.TargetRoomId == targetRoomId && c.Type == cheerCategory);
-        if (existing is not null)
-            // Already cheered — still a success from the client's POV (the
-            // string carries the client's own "very recently" phrasing).
-            return CheerResult(true, "You have already cheered this player very recently.");
+        // Counted once per room and category; the message is the client's own,
+        // which it shows when the answer is no success.
+        if (existing is not null && existing.CheeredAt > DateTime.UtcNow.AddDays(-1))
+            return CheerResult(false, "You have already cheered this player very recently.");
+        if (await reputation.CreditAsync(Me) == 0)
+            return CheerResult(false, "You have no cheers to give right now.");
 
-        db.Cheers.Add(new CheerEntity
-        {
-            FromPlayerId   = Me,
-            TargetPlayerId = target,
-            TargetRoomId   = targetRoomId,
-            Type           = cheerCategory,
-        });
+        if (existing is not null)
+            existing.CheeredAt = DateTime.UtcNow;
+        else
+            db.Cheers.Add(new CheerEntity
+            {
+                FromPlayerId   = Me,
+                TargetPlayerId = target,
+                TargetRoomId   = targetRoomId,
+                Type           = cheerCategory,
+            });
         await db.SaveChangesAsync();
+        await reputation.PushAsync(Me);
+        await reputation.PushAsync(target);
         await level.AwardXpAsync(target, LevelService.CheerReceivedXp, $"cheer_from:{Me}");
         // Real notification: a PlayerCheer message the recipient renders as
         // "X cheered you". Anonymous cheers use the anonymous message type and
@@ -120,16 +131,19 @@ public class PlayerCheerController(
         [FromForm(Name = "CheerCategory")] int? cheerCategory = null,
         [FromForm(Name = "Cheer")] int? legacyCheer = null)
     {
-        // Accept either field name — `CheerCategory` for 2020.12, `Cheer`
-        // as a defensive fallback for older / re-skinned clients.
-        var value = cheerCategory ?? legacyCheer ?? 0;
-        var existing = await db.PlayerSettings
-            .FirstOrDefaultAsync(s => s.PlayerId == Me && s.Key == "SelectedCheer");
-        if (existing is null)
-            db.PlayerSettings.Add(new PlayerSettingEntity { PlayerId = Me, Key = "SelectedCheer", Value = value.ToString() });
-        else
-            existing.Value = value.ToString();
-        await db.SaveChangesAsync();
+        // Nothing sent takes the badge off.
+        var value = cheerCategory ?? legacyCheer;
+        await db.PlayerSettings.Where(s => s.PlayerId == Me && s.Key == "SelectedCheer").ExecuteDeleteAsync();
+        if (value is int category)
+        {
+            db.PlayerSettings.Add(new PlayerSettingEntity
+            {
+                PlayerId = Me, Key = "SelectedCheer",
+                Value = category.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            });
+            await db.SaveChangesAsync();
+        }
+        await reputation.PushAsync(Me);
         return Ok(new { success = true, error = "" });
     }
 

@@ -83,8 +83,8 @@ name.
 | In the game | Announcements | `/announcements` | Message to everyone online, maintenance countdown |
 | | Store | `/store` | Prices, what is on sale and where ([below](#store-store)) |
 | | Plex | `/plex` | Plex account, server, libraries and watch history ([below](#plex-on-video-players-plex)) |
-| | Community board | `/community` | The board in every dorm |
-| | Loading tips | `/loading-tips` | Loading screen tips |
+| | Community board | `/community` | The board in every dorm: featured player and room, video, and the news with its picture. The news also shows up in the watch under Notifications; changing it makes it unread again |
+| | Loading tips | `/loading-tips` | Loading screen tips. While there are none, the game shows the built-in rooms with their pictures |
 | | Charades words | `/charades` | 3D Charades word lists |
 | Server | Health | `/health` | Checks, slowest and failing requests, recent failures |
 | | Requests | `/requests` | One player's recent requests |
@@ -361,9 +361,14 @@ mistake here:
 | `MaxCapacity` | `RoomEntity.MaxCapacity` | What the ROOM advertises; flows into `RoomInstance.MaxCapacity` for matchmaking and into the room-level `MaxPlayers` of the details payload. |
 | `MaxPlayers` | `RoomSceneEntity.MaxPlayers` | What ONE sub-room caps itself at; appears per entry in the details `SubRooms[]`. |
 
-The room-level figure must not be read off sub-room 0 — that collapses the
-two into one and makes an admin edit to a sub-room silently move the
-room's advertised capacity.
+An admin edit of one leaves the other alone. In the game there is no field for
+the whole room, so there the room follows its sub-rooms (`RoomCapacityService`):
+`MaxCapacity` becomes the biggest limit of the sub-rooms that count, either all
+of them or, with "only entry subrooms", those players can start in. The places
+that are open at that moment get the new limit too.
+
+An instance holds what its sub-room allows. Built-in rooms, and rooms with a
+single sub-room, use the room's number, so an admin can raise it there.
 
 Sub-room caps have two write paths onto the same column:
 
@@ -383,7 +388,7 @@ Sub-room caps have two write paths onto the same column:
     the id the client and the rest of the wire use — not the row's primary
     key.
 
-Both paths clamp to 1..80, matching the room-level cap in
+The slider ends at 40. All paths clamp to 1..80, matching the room-level cap in
 `rooms/{id}/props`: 0 would make a sub-room unjoinable, and a shared range
 keeps the two settings from disagreeing about what is a legal value.
 

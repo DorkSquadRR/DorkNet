@@ -279,6 +279,9 @@ namespace DorkNet.Server.Migrations
                     b.Property<int>("Type")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("Version")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ThreadKey", "SentAt");
@@ -386,8 +389,9 @@ namespace DorkNet.Server.Migrations
 
                     b.HasIndex("TargetRoomId");
 
-                    b.HasIndex("FromPlayerId", "TargetPlayerId", "TargetRoomId", "TargetPhotoId", "Type")
-                        .IsUnique();
+                    b.HasIndex("FromPlayerId", "TargetPlayerId", "TargetRoomId", "TargetPhotoId", "TargetInventionId", "Type")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Cheers_OncePerTarget");
 
                     b.ToTable("Cheers");
                 });
@@ -443,6 +447,11 @@ namespace DorkNet.Server.Migrations
                     b.Property<string>("ImageName")
                         .IsRequired()
                         .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Meta")
+                        .IsRequired()
+                        .HasMaxLength(2000)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Title")
@@ -1673,6 +1682,9 @@ namespace DorkNet.Server.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("TEXT");
 
+                    b.Property<long?>("PlayerEventId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("ReadAt")
                         .HasColumnType("TEXT");
 
@@ -1831,6 +1843,9 @@ namespace DorkNet.Server.Migrations
                         .HasColumnType("INTEGER");
 
                     b.Property<long>("RoomId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("SavedImageType")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("TaggedPlayerIdsCsv")
@@ -2155,13 +2170,28 @@ namespace DorkNet.Server.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("Accessibility")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("BroadcastingRoomInstanceId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("CanRequestBroadcastPermissions")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("Capacity")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("ClubId")
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
                     b.Property<long>("CreatorPlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("DefaultBroadcastPermissions")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("Description")
@@ -2172,10 +2202,29 @@ namespace DorkNet.Server.Migrations
                     b.Property<DateTime>("EndsAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ImageName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsMultiInstance")
+                        .HasColumnType("INTEGER");
+
                     b.Property<long>("RoomId")
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime>("StartsAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("SubRoomId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("SupportMultiInstanceRoomChat")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("TagsCsv")
+                        .IsRequired()
+                        .HasMaxLength(512)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Title")
@@ -2187,6 +2236,8 @@ namespace DorkNet.Server.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ClubId");
 
                     b.HasIndex("CreatorPlayerId");
 

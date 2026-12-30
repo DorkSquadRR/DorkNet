@@ -37,9 +37,16 @@ REQUEST_CTOR = "0x1830036A0"
 # Generic wrappers in NLDBPDCNNCF / CBKANFIOBCF, by argument layout.
 WRAP_VERB_PATH = {"0x1835E53B0", "0x1835E5530", "0x181F32530", "0x1835E5230"}  # (this, verb, path)
 WRAP_NAME_VERB_PATH = {"0x1835E50A0"}  # (this, operation name, verb, path)
+# Their untyped siblings, which the dump calls by name: the first reads {success, error}
+# although it returns a plain Task, the second looks at the status only.
+UNTYPED_NAME_VERB_PATH = {"NLDBPDCNNCF.BDBHCEGKGDC": True, "NLDBPDCNNCF.FAIIKFJFCCD": False}
 # BFDGEKKNAPB.PEFKBAEAOPD<T>, "ExpandRecNetResult": reads {Success, Error, Value}
 # and hands on only Value, so the issuing method's own type hides the envelope.
 EXPAND_VALUE = "0x181F26CC0"
+# BNDIAONDFFF.AMMGOPHAAAC<T>, "SendWithNullableResponseAsync": 404 is a proper answer that
+# means "there is none". With its first argument set, so is an empty body or "null".
+# Every other request takes all three for a failure.
+SEND_NULLABLE = "0x181F2E6B0"
 
 # Named helpers: method suffix -> (verb argument or fixed verb, path argument,
 # path prefix, answers with a RecNetResult).
@@ -109,14 +116,19 @@ RESPONSES = {
     **dict.fromkeys(("announcements/mine", "announcements/subscription/mine"),
                     {"kind": "array", "type": "System.Collections.Generic.List`1<FIAKMDGGIHH>", "reader": "AECJMONHBHM"}),
     "eac/challenge": {"kind": "string", "type": "System.String"},
+    # Writing one setting: the callback makes the returned object itself.
+    "playersettings": {"kind": "any"},
 }
 
 # Enums read back as a bare JSON number.
-NUMERIC_ENUMS = {"MGGNHLHPHOF", "GDIOEPIOPEE", "DLDNGEDFMOJ"}
+NUMERIC_ENUMS = {"MGGNHLHPHOF", "GDIOEPIOPEE", "DLDNGEDFMOJ", "GMHDPPLGMDP/KLLFFIDADCN"}
 
 MOVE = re.compile(r"^\t\d+ Move (\S+), (.*)$")
+AWAITED = re.compile(r"^\t\d+ Move \S+, typeof\(FGLDKEJLAKB<(.*)>\)$")
 CALL = re.compile(r'^\t\d+ Call(?:NoReturn)? ("[^"]*"|[^,]+)(?:, .*)?$')
 CMOV = re.compile(r"cmov\w* (\w+),(\w+)")
+SETCC = re.compile(r'"set\w+ (\w+)"')
+ADD = re.compile(r"^\t\d+ Add (\w+), (\w+), (\d+)$")
 READER = re.compile(r"^Method: (?!System\.Void )(\S.*?) \w+\(ref EILLEGCDDNJ \w+, KFGIIMCBFCL \w+\)", re.M)
 RELEVANT = re.compile(
     r"BNDIAONDFFF|PAPLNIPKAMG|HTTPUrlEncodedForm|LPPEFJMCJFN|" +
@@ -178,6 +190,13 @@ def trace(body):
             a, b = wide(m[1]), wide(m[2])
             regs[a] = [regs.get(a), regs.get(b)]
             continue
+        # A verb worked out from a comparison: "(value is not empty) + 3" is PUT or DELETE.
+        if m := SETCC.search(line):
+            regs[{"al": "rax", "bl": "rbx", "cl": "rcx", "dl": "rdx"}.get(m[1], "r" + m[1][:-1])] = [0, 1]
+            continue
+        if (m := ADD.match(line)) and m[1] == m[2] and regs.get(m[1]) == [0, 1]:
+            regs[m[1]] = [int(m[3]), 1 + int(m[3])]
+            continue
         if not (m := CALL.match(line)):
             continue
         name = m[1].strip('"')
@@ -214,7 +233,7 @@ def request_of(name: str, args):
         return args[1], args[3], False
     if name in WRAP_VERB_PATH:
         return args[1], args[2], False
-    if name in WRAP_NAME_VERB_PATH:
+    if name in WRAP_NAME_VERB_PATH or name in UNTYPED_NAME_VERB_PATH:
         return args[2], args[3], False
     if name.endswith("IKHNILFOBAD.Invoke"):
         return args[1], args[3], False
@@ -240,13 +259,13 @@ def scan(job):
         calls, allocated, returned = trace(body)
         if signature.startswith("System.String ") and isinstance(returned, str):
             strings[f"{owner.split('/')[-1]}.{name}"] = returned
-        requests, params, raw_json, files, result, helpers = [], [], False, False, False, []
+        requests, params, raw_json, files, result, helpers, nothing = [], [], False, False, False, [], []
         expands = any(callee == EXPAND_VALUE or callee.endswith(EXPANDING_HELPERS) for _, callee, _ in calls)
         for number, callee, args in calls:
             # An overload that takes no path shares its name with one that does.
             if (req := request_of(callee, args)) and show(req[1]) != "0":
                 verbs = req[0] if isinstance(req[0], list) else [req[0]]
-                requests.append((number, expands or callee in WRAP_NAME_VERB_PATH, [VERBS[v] if isinstance(v, int) and 0 <= v < 7 else "?" for v in verbs], show(req[1])))
+                requests.append((number, expands or callee in WRAP_NAME_VERB_PATH or UNTYPED_NAME_VERB_PATH.get(callee, False), [VERBS[v] if isinstance(v, int) and 0 <= v < 7 else "?" for v in verbs], show(req[1])))
                 result |= req[2]
             if callee.startswith("BNDIAONDFFF") and callee.endswith(".AFGEDDANEKP") or callee.endswith(".AddField") or callee == "LPPEFJMCJFN.HPPLDPNMEIL":
                 key = show(args[1])
@@ -263,6 +282,8 @@ def scan(job):
                 helpers.append(helper)
                 if helper in HELPER_FIELD:
                     params.append({"name": show(args[HELPER_FIELD[helper]]), "type": "", "list": True})
+            if callee == SEND_NULLABLE:
+                nothing = ["404", "blank"] if args[1] == 1 else ["404"]
             raw_json |= callee == "BNDIAONDFFF.FJLLPHFOOJJ"
             files |= callee == "BNDIAONDFFF.BPHHLAIILHP"
             result |= callee.endswith(".PEFKBAEAOPD")
@@ -270,8 +291,20 @@ def scan(job):
             requests = []
         if name in FORWARDERS or requests or ((params or raw_json or files) and "BNDIAONDFFF" in signature):
             found.append(dict(owner=owner, line=line, name=name, signature=signature, requests=requests,
-                              params=params, json=raw_json, file=files, result=result, allocated=allocated, helpers=helpers))
+                              params=params, json=raw_json, file=files, result=result, allocated=allocated, helpers=helpers,
+                              quiet=read_quietly(signature, body), nothing=nothing))
     return found, strings, readers
+
+
+def read_quietly(signature: str, body) -> str | None:
+    """What a method reads although it hands on only that it is done.
+
+    Its signature says LDGADANDBIO, a promise of nothing, but it waits for a
+    promise of something: an empty answer is an error to that one."""
+    if not signature.startswith("LDGADANDBIO "):
+        return None
+    awaited = {m[1] for _, line in body if (m := AWAITED.match(line))} - {"AAPIOIOAJKM"}
+    return awaited.pop() if len(awaited) == 1 else None
 
 
 def generic_args(text: str) -> list[str]:
@@ -326,7 +359,7 @@ def response_of(signature: str, is_result: bool, allocated, readers, keys):
         declared = handled.pop()
     if declared == "DJMHAFPGLLN":
         return {"kind": "result"}
-    declared = re.sub(r"^System\.Nullable`1<(.*)>$", r"\1", declared)
+    declared = re.sub(r"^(?:System\.)?Nullable`1<(.*)>$", r"\1", declared)
     if declared in NUMERIC_ENUMS:
         return {"kind": "number", "type": declared}
     scalars = {"Int32": "number", "Int64": "number", "UInt32": "number", "Byte": "number",
@@ -403,9 +436,17 @@ def main(dump: str, keys_path: str, out_path: str) -> None:
                 enum = re.sub(r"^System\.Nullable`1<(.*)>$", r"\1", p["type"]).split(".")[-1]
                 if enum in ENUM_NAMES:
                     p["enum"] = ENUM_NAMES[enum]
-            response = dict(RESPONSES.get(path, {})) or response_of(m["signature"], m["result"], m["allocated"], readers, keys)
+            signature = m["signature"]
+            if m["quiet"]:
+                quiet = m["quiet"]
+                if short(quiet).startswith(("IPCJLCNIBEG`1<", "IPCJLCNIBEG<", "AECMPGPHAII<", "AECMPGPHAII`1<")):
+                    enveloped, quiet = True, generic_args(quiet)[0]
+                signature = f"FGLDKEJLAKB<{quiet}> quiet()"
+            response = dict(RESPONSES.get(path, {})) or response_of(signature, m["result"], m["allocated"], readers, keys)
             if enveloped:
                 response["envelope"] = True  # {success, value, error} around the declared type
+            if m["nothing"]:
+                response["nothing"] = m["nothing"]  # what stands for "there is none"
             contract.append({
                 "verbs": sorted(set(verbs)), "path": path.strip("/"), "source": source,
                 "params": list(unique.values()),

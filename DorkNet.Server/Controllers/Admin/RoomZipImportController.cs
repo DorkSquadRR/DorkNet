@@ -692,11 +692,6 @@ public class RoomZipImportController(
         }
 
         var roomReports = new List<object>();
-        long nextRoomId = (await db.Rooms
-            .Where(r => r.Id >= 1000)
-            .Select(r => (long?)r.Id)
-            .MaxAsync() ?? 999) + 1;
-
         var roomIdx = 0;
         foreach (var folder in roomFolders)
         {
@@ -704,10 +699,8 @@ public class RoomZipImportController(
             jobPhase?.Invoke($"room {roomIdx}/{roomFolders.Count}: {folder}");
             try
             {
-                var result = await ImportRoomAsync(folder, nextRoomId, creator, adminId, entryByPath, normalizeBlobs);
-                roomReports.Add(result);
-                if (result.GetType().GetProperty("ok")!.GetValue(result) as bool? == true)
-                    nextRoomId++;
+                var id = await RoomService.TakeRoomIdAsync(db);
+                roomReports.Add(await ImportRoomAsync(folder, id, creator, adminId, entryByPath, normalizeBlobs));
             }
             catch (Exception ex)
             {

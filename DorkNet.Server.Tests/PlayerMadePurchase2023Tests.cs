@@ -42,6 +42,18 @@ public sealed class PlayerMadePurchase2023Tests(DorkNetServerFactory factory) : 
     }
 
     [Fact]
+    public async Task Everyone_can_cheer_more_than_one_invention()
+    {
+        using var maker = await TestPlayer.SignInAsync(factory);
+        using var fan = await TestPlayer.SignInAsync(factory);
+        foreach (var id in new[] { await MadeAsync(maker.Id), await MadeAsync(maker.Id) })
+        {
+            Assert.Equal(200, (await fan.JsonAsync(HttpMethod.Post, "api", "api/inventions/v1/cheer", new { InventionId = id, Cheer = true })).Status);
+            Assert.Equal(1, await factory.DbAsync(db => db.Inventions.Where(i => i.Id == id).Select(i => i.CheerCount).SingleAsync()));
+        }
+    }
+
+    [Fact]
     public async Task A_bought_shirt_comes_with_the_answer_and_pays_its_creator()
     {
         using var maker = await TestPlayer.SignInAsync(factory);

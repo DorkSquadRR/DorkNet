@@ -29,6 +29,12 @@ namespace DorkNet.Server.Controllers;
 /// playlists and playlists/{0}/{accessibility, description, image, levelvoting,
 /// name, restrictions, rooms/{1}, tags, warning}.</para>
 ///
+/// <para>The helper also exists without a type (RVA 0x37B6160): "delete room",
+/// "delete playlist", "ban players", "unban player" and "import ban list". It
+/// returns a plain Task, but its state machine
+/// (NLDBPDCNNCF_NestedType_KNCGAMLFMJK.txt) still reads <c>success</c> and
+/// throws the same exception when it's missing.</para>
+///
 /// <para><b>ExpandRecNetResult.</b> <c>BFDGEKKNAPB.PEFKBAEAOPD&lt;T&gt;</c> (RVA
 /// 0x1F26CC0, recnet-runtime-decomp/BFDGEKKNAPB.cs:257; <c>Call 0x181F26CC0</c>
 /// in the dump) reads a <c>MEJIHPHIACO&lt;T&gt;</c> = <c>{Success, Error,

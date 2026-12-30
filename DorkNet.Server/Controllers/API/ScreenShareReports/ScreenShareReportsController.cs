@@ -64,6 +64,6 @@ public class ScreenShareReportsController(DorkNetDbContext db) : ControllerBase
             Message = message[..Math.Min(1000, message.Length)],
         });
         await db.SaveChangesAsync();
-        return Ok(new { Success = true, Error = string.Empty });
+        return Ok(new { Success = true, Message = string.Empty });
     }
 }

@@ -40,8 +40,9 @@ public sealed class RoomSaveHistoryTests(DorkNetServerFactory factory) : IClassF
         Assert.True(restored.GetProperty("success").GetBoolean());
         Assert.Equal(first, restored.GetProperty("value").GetProperty("SubRooms")[0].GetProperty("DataBlob").GetString());
 
+        // The room points at the old save; the newest stays on top as the "Latest save".
         list = await JsonAsync(client, HttpMethod.Get, Path(roomId, 0, "saves"));
-        Assert.Equal([first, second], list.GetProperty("Results").EnumerateArray().Select(s => s.GetProperty("DataBlob").GetString()));
+        Assert.Equal([second, first], list.GetProperty("Results").EnumerateArray().Select(s => s.GetProperty("DataBlob").GetString()));
     }
 
     [Fact]
