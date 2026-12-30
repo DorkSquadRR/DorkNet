@@ -32,7 +32,7 @@ public sealed class UploadedZips : IDisposable
         public required long AdminId { get; init; }
         /// <summary>A folder with only this zip in it.</summary>
         public required string Folder { get; init; }
-        public string ZipPath => Path.Combine(Folder, FileName);
+        public string ZipPath => Path.Join(Folder, FileName);
         public DateTime UsedAt { get; set; } = DateTime.UtcNow;
         /// <summary>Set once the zip has been read.</summary>
         public ArchiveIndex? Index { get; set; }
@@ -70,7 +70,7 @@ public sealed class UploadedZips : IDisposable
         var name = Path.GetFileName(fileName.Replace('\\', '/'));
         foreach (var c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
         if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) || name.Length > 200) name = "upload.zip";
-        var folder = Path.Combine(Path.GetTempPath(), $"dorknet-upload-{id:N}");
+        var folder = Path.Join(Path.GetTempPath(), $"dorknet-upload-{id:N}");
         Directory.CreateDirectory(folder);
         var upload = new Upload { Id = id, FileName = name, Bytes = bytes, AdminId = adminId, Folder = folder };
         using (var file = File.Create(upload.ZipPath)) file.SetLength(bytes);

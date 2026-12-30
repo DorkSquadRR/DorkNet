@@ -449,9 +449,9 @@ public sealed class RoomImporter(
         // any AudioSampler/Holotar .htr files alongside.
         var subroomRoot = $"{roomFolder}/SubRooms/";
         var scenes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in entries.Keys.Where(k => k.StartsWith(subroomRoot, StringComparison.OrdinalIgnoreCase)))
+        foreach (var rel in entries.Keys.Where(k => k.StartsWith(subroomRoot, StringComparison.OrdinalIgnoreCase))
+                     .Select(k => k[subroomRoot.Length..]))
         {
-            var rel = path.Substring(subroomRoot.Length);
             var slash = rel.IndexOf('/');
             if (slash <= 0) continue;
             var sceneName = rel.Substring(0, slash);
@@ -502,9 +502,8 @@ public sealed class RoomImporter(
 
             // Collect .htr asset blobs that live alongside this subroom.
             var htrAssets = new List<(string Name, ZipArchiveEntry Entry)>();
-            foreach (var sub in new[] { "AudioSampler", "CV2Audio", "Holotar" })
+            foreach (var prefix in new[] { "AudioSampler", "CV2Audio", "Holotar" }.Select(sub => $"{sceneFolder}/{sub}/"))
             {
-                var prefix = $"{sceneFolder}/{sub}/";
                 foreach (var (k, e) in entries.Where(kv => kv.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
                 {
                     if (k.EndsWith(".htr", StringComparison.OrdinalIgnoreCase))
@@ -1121,9 +1120,9 @@ public sealed class RoomImporter(
         var rootPrefix = $"{roomFolder}/";
         var sceneFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var path in entries.Keys.Where(k => k.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)))
+        foreach (var rel in entries.Keys.Where(k => k.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                     .Select(k => k[rootPrefix.Length..]))
         {
-            var rel = path[rootPrefix.Length..];
             var slash = rel.IndexOf('/');
             if (slash <= 0) continue;
             var sceneFolder = rel[..slash];

@@ -93,7 +93,7 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
 
         // A second scan keeps what didn't change and sees what did.
         Studio("Friend/" + Name("New") + "__9", 9, Name("New"), Blob());
-        System.IO.File.Delete(Path.Combine(_archive.FullName, "Other", "damaged.zip"));
+        System.IO.File.Delete(Path.Join(_archive.FullName, "Other", "damaged.zip"));
         await ScanAsync(admin);
         var second = await IndexAsync(admin);
         Assert.Equal(8, second.Rooms.Count);
@@ -402,7 +402,7 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
     {
         var secret = "s3cret-" + _unique;
         File("login.txt", secret + "\n");
-        var login = Path.Combine(_archive.FullName, "login.txt");
+        var login = Path.Join(_archive.FullName, "login.txt");
         await using var server = Server(connected: false, settings: new()
         {
             ["RoomArchive:Host"] = "127.0.0.1", ["RoomArchive:Port"] = "1", ["RoomArchive:Username"] = "reader",
@@ -490,7 +490,7 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
 
     private void File(string path, byte[] bytes)
     {
-        var full = Path.Combine(_archive.FullName, path);
+        var full = Path.Join(_archive.FullName, path);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         System.IO.File.WriteAllBytes(full, bytes);
     }

@@ -155,7 +155,7 @@ public sealed class RoomArchiveJobs(
         try
         {
             Step(room.InZip is null ? "Fetching the files" : "Reading the zip");
-            var zip = Path.Combine(folder, "room.zip");
+            var zip = Path.Join(folder, "room.zip");
             await Task.Run(async () =>
             {
                 var files = reader.Files(room, ct);
@@ -165,7 +165,7 @@ public sealed class RoomArchiveJobs(
             if (room.NeedsConverter)
             {
                 Step("Converting");
-                var converted = Path.Combine(folder, "converted.zip");
+                var converted = Path.Join(folder, "converted.zip");
                 var report = await converter.ConvertAsync(zip, converted, options.OlderSaves, ct);
                 Update(job, _ => item.Report = report.Problems == 0 ? report.Lines : ["Look at this one: a part of it couldn't be converted.", .. report.Lines]);
                 zip = converted;
