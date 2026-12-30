@@ -45,8 +45,7 @@ public sealed class FolderSource(string root) : IArchiveSource
 
     private string Full(string path)
     {
-        var full = Path.GetFullPath(Path.Combine(_root, ArchivePath.Checked(path)));
-        // On Windows "C:/x" is a full path too.
+        var full = Path.GetFullPath(Path.Join(_root, ArchivePath.Checked(path)));
         return full == _root || full.StartsWith(Path.TrimEndingDirectorySeparator(_root) + Path.DirectorySeparatorChar, StringComparison.Ordinal)
             ? full : throw new IOException("That path isn't inside the archive.");
     }

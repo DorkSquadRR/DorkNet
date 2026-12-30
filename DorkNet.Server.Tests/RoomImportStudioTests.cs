@@ -62,7 +62,8 @@ public sealed class RoomImportStudioTests : IClassFixture<DorkNetServerFactory>
         Assert.Equal(expected ?? string.Empty, save.GetProperty("UnityAssetFilename").GetString());
 
         using var match = Client("match", admin);
-        using var joined = await match.PostAsync($"/matchmake/room/{roomId}", new FormUrlEncodedContent([]));
+        using var form = new FormUrlEncodedContent([]);
+        using var joined = await match.PostAsync($"/matchmake/room/{roomId}", form);
         using var instance = JsonDocument.Parse(await joined.Content.ReadAsStringAsync());
         Assert.Equal(id, instance.RootElement.GetProperty("roomInstance").GetProperty("subRoomUnityAssetId").GetString());
 
@@ -137,7 +138,7 @@ public sealed class RoomImportStudioTests : IClassFixture<DorkNetServerFactory>
     private static Vector3 ReadEuler(byte[] blob)
     {
         var euler = Field(Field(Field(blob, 2), 10), 2);
-        var input = new CodedInputStream(euler);
+        using var input = new CodedInputStream(euler);
         var v = new float[4];
         uint tag;
         while ((tag = input.ReadTag()) != 0) v[tag >> 3] = input.ReadFloat();
@@ -146,7 +147,7 @@ public sealed class RoomImportStudioTests : IClassFixture<DorkNetServerFactory>
 
     private static byte[] Field(byte[] message, int number)
     {
-        var input = new CodedInputStream(message);
+        using var input = new CodedInputStream(message);
         uint tag;
         while ((tag = input.ReadTag()) != 0)
         {
@@ -174,7 +175,7 @@ public sealed class RoomImportStudioTests : IClassFixture<DorkNetServerFactory>
     private static byte[] Write(Action<CodedOutputStream> body)
     {
         using var ms = new MemoryStream();
-        var output = new CodedOutputStream(ms);
+        using var output = new CodedOutputStream(ms);
         body(output);
         output.Flush();
         return ms.ToArray();

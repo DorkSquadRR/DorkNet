@@ -361,11 +361,12 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
         var all = bytes.ToArray();
         foreach (var offset in new[] { 0, 400 })
         {
-            using var sent = await admin.PostAsync($"/api/admin/v1/rooms/zip-upload-chunk/{id}?offset={offset}",
-                new ByteArrayContent(offset == 0 ? all[..400] : all[400..]));
+            using var chunk = new ByteArrayContent(offset == 0 ? all[..400] : all[400..]);
+            using var sent = await admin.PostAsync($"/api/admin/v1/rooms/zip-upload-chunk/{id}?offset={offset}", chunk);
             Assert.True(sent.IsSuccessStatusCode);
         }
-        using var past = await admin.PostAsync($"/api/admin/v1/rooms/zip-upload-chunk/{id}?offset={all.Length - 1}", new ByteArrayContent([1, 2]));
+        using var tooMuch = new ByteArrayContent([1, 2]);
+        using var past = await admin.PostAsync($"/api/admin/v1/rooms/zip-upload-chunk/{id}?offset={all.Length - 1}", tooMuch);
         Assert.Equal(HttpStatusCode.BadRequest, past.StatusCode);
         using var foreign = await other.PostAsync(Url($"/uploads/{id}/read"), null);
         Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
@@ -374,7 +375,8 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
         Assert.Equal(HttpStatusCode.Accepted, read.StatusCode);
         Assert.Equal("done", (await FinishedAsync(admin)).GetProperty("State").GetString());
         // What was read is what gets imported.
-        using var late = await admin.PostAsync($"/api/admin/v1/rooms/zip-upload-chunk/{id}?offset=0", new ByteArrayContent([1, 2]));
+        using var changed = new ByteArrayContent([1, 2]);
+        using var late = await admin.PostAsync($"/api/admin/v1/rooms/zip-upload-chunk/{id}?offset=0", changed);
         Assert.Equal(HttpStatusCode.Conflict, late.StatusCode);
         var page = await GetAsync(admin, $"/rooms?source={id}");
         Assert.Equal(1, page.GetProperty("Inventions").GetInt32());
@@ -454,6 +456,32 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
         stream.Dispose();
         stream.Dispose();
         Assert.Equal(1, closed);
+    }
+
+    [Fact]
+    public void A_damaged_zip_does_not_stay_open()
+    {
+        using var source = new DamagedZip();
+        using var reader = new RoomReader(source);
+        var room = new ArchivedRoom { Path = "rooms.zip", InZip = "Room" };
+        for (var i = 1; i <= 2; i++)
+        {
+            Assert.Throws<InvalidDataException>(() => reader.Files(room, default));
+            Assert.Equal((i, i), (source.Opened, source.Closed));
+        }
+    }
+
+    private sealed class DamagedZip : IArchiveSource
+    {
+        public int Opened { get; private set; }
+        public int Closed { get; private set; }
+        public IReadOnlyList<ArchiveItem> List(string path) => [];
+        public Stream OpenRead(string path)
+        {
+            Opened++;
+            return new BlockStream(new MemoryStream(new byte[100]), () => Closed++);
+        }
+        public void Dispose() { }
     }
 
     // ── The archive ───────────────────────────────────────────────────

@@ -73,8 +73,20 @@ public sealed class RoomReader(IArchiveSource source) : IDisposable
     {
         if (!_zips.TryGetValue(room.Path, out var open))
         {
-            var zip = new ZipArchive(source.OpenRead(room.Path), ZipArchiveMode.Read);
-            _zips[room.Path] = open = (zip, ZipFiles.Rooms(zip));
+            // A damaged zip must not keep its file open.
+            var stream = source.OpenRead(room.Path);
+            ZipArchive? zip = null;
+            try
+            {
+                zip = new ZipArchive(stream, ZipArchiveMode.Read);
+                _zips[room.Path] = open = (zip, ZipFiles.Rooms(zip));
+            }
+            catch
+            {
+                zip?.Dispose();
+                stream.Dispose();
+                throw;
+            }
         }
         return open.Rooms.TryGetValue(room.InZip!, out var files) ? files
             : throw new ArchiveException("The room isn't in that zip any more. Update the list.");

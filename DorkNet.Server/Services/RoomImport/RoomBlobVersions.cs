@@ -16,7 +16,7 @@ public readonly record struct RoomBlobVersions(int Room, int Circuits, int Objec
     public static RoomBlobVersions Read(byte[] blob)
     {
         int room = 0, circuits = 0, objects = 0;
-        var input = new CodedInputStream(blob);
+        using var input = new CodedInputStream(blob);
         uint tag;
         while ((tag = input.ReadTag()) != 0)
         {
@@ -34,7 +34,7 @@ public readonly record struct RoomBlobVersions(int Room, int Circuits, int Objec
     // Both messages keep their version in field 1.
     private static int First(ByteString message)
     {
-        var input = message.CreateCodedInput();
+        using var input = message.CreateCodedInput();
         uint tag;
         while ((tag = input.ReadTag()) != 0)
         {
