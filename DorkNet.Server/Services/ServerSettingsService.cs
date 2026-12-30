@@ -203,6 +203,43 @@ public class ServerSettingsService(DorkNetDbContext db)
         }.Select(t => new GameConfigurationSetting("ProgressionEvents." + t.Key, t.Value));
     }
 
+    /// <summary>The values forced on the client's A/B tests and gates.
+    /// See <see cref="SplitTests"/>.</summary>
+    public async Task<SplitTestSettings> GetSplitTestsAsync()
+        => ToSplitTests(await GetAsync());
+
+    /// <summary>Replaces every override. Throws
+    /// <see cref="SplitTestValueException"/>, saving nothing, when one of
+    /// them could not reach the client as the type it reads.</summary>
+    public async Task<SplitTestSettings> SetSplitTestsAsync(IReadOnlyList<SplitTestOverride> overrides)
+    {
+        var normalized = SplitTests.Normalize(overrides);
+        var existing = await GetTrackedRowAsync();
+        existing.SplitTestsJson = JsonSerializer.Serialize(normalized, JsonOptions);
+        existing.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync();
+        return new SplitTestSettings(normalized, existing.UpdatedAt);
+    }
+
+    private static SplitTestSettings ToSplitTests(ServerSettingsEntity row)
+    {
+        if (!string.IsNullOrWhiteSpace(row.SplitTestsJson))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<List<SplitTestOverride>>(row.SplitTestsJson, JsonOptions);
+                if (parsed is not null)
+                    return new SplitTestSettings(SplitTests.Normalize(parsed), row.UpdatedAt);
+            }
+            catch (Exception ex) when (ex is JsonException or SplitTestValueException)
+            {
+                // Bad settings should not break the client's boot.
+            }
+        }
+
+        return new SplitTestSettings([], row.UpdatedAt);
+    }
+
     public async Task<CircuitsV2LimitSettings> GetCircuitsV2LimitsAsync()
     {
         var row = await GetAsync();
@@ -696,9 +733,6 @@ public class ServerSettingsService(DorkNetDbContext db)
             RunningNetworkTimeout: 30,
             SynchronizedFieldRemoveDefaultEntries: false,
             RenderingDisableSrpBatcher: false,
-            SplitTestSoftOverrides: "{}",
-            SplitTestHardOverrides: "{}",
-            SplitTestSegmentProbabilities: "{}",
             UpdatedAt: DateTime.UtcNow);
 
     /// <summary>
@@ -802,11 +836,13 @@ public class ServerSettingsService(DorkNetDbContext db)
             new("runningNetworkTimeout", gameConfig.RunningNetworkTimeout.ToString(System.Globalization.CultureInfo.InvariantCulture)),
             new("SynchronizedField.RemoveDefaultEntries", gameConfig.SynchronizedFieldRemoveDefaultEntries.ToString().ToLowerInvariant()),
             new("Rendering.DisableSrpBatcher", gameConfig.RenderingDisableSrpBatcher.ToString().ToLowerInvariant()),
-            new("splitTestSoftOverrides", gameConfig.SplitTestSoftOverrides),
-            new("splitTestHardOverrides", gameConfig.SplitTestHardOverrides),
-            new("splitTestSegmentProbabilities", gameConfig.SplitTestSegmentProbabilities),
             new(PlayMenuCarouselOrderingKey, PlayMenuCarouselOrdering),
             new("CustomAvatarItems.CustomShirtId", Int(AvatarItemsController.CustomShirtId)),
+            // New-player A/B tests skip accounts created before a cutoff. The
+            // others' are in the past, but the one for play menu card sizes
+            // ships as 2099, which leaves everyone out. Without a value for
+            // the test (see SplitTests) the cards stay as they are.
+            new("Lifecycle.PlayMenuCardSizesAccountCreationCutoff", "2000-01-01 00:00"),
         ]);
 
         var limits = NormalizeCircuitsV2Limits(circuits);
@@ -903,20 +939,6 @@ public class ServerSettingsService(DorkNetDbContext db)
     private static DiscoveredGameConfigSettings NormalizeDiscoveredGameConfigs(
         DiscoveredGameConfigSettings settings)
     {
-        static string JsonObjectOrDefault(string value)
-        {
-            value = string.IsNullOrWhiteSpace(value) ? "{}" : value.Trim();
-            try
-            {
-                using var doc = JsonDocument.Parse(value);
-                return doc.RootElement.ValueKind == JsonValueKind.Object ? value : "{}";
-            }
-            catch
-            {
-                return "{}";
-            }
-        }
-
         return new DiscoveredGameConfigSettings(
             FriendsPostGamePromptUnderFriendCount: Math.Clamp(settings.FriendsPostGamePromptUnderFriendCount, 0, 100),
             FriendsSuggestFriendCodeOnFriendsScreenCount: Math.Clamp(settings.FriendsSuggestFriendCodeOnFriendsScreenCount, 0, 100),
@@ -929,9 +951,6 @@ public class ServerSettingsService(DorkNetDbContext db)
             RunningNetworkTimeout: Math.Clamp(settings.RunningNetworkTimeout, 1, 300),
             SynchronizedFieldRemoveDefaultEntries: settings.SynchronizedFieldRemoveDefaultEntries,
             RenderingDisableSrpBatcher: settings.RenderingDisableSrpBatcher,
-            SplitTestSoftOverrides: JsonObjectOrDefault(settings.SplitTestSoftOverrides),
-            SplitTestHardOverrides: JsonObjectOrDefault(settings.SplitTestHardOverrides),
-            SplitTestSegmentProbabilities: JsonObjectOrDefault(settings.SplitTestSegmentProbabilities),
             UpdatedAt: DateTime.UtcNow);
     }
 
@@ -1129,7 +1148,4 @@ public sealed record DiscoveredGameConfigSettings(
     float RunningNetworkTimeout,
     bool SynchronizedFieldRemoveDefaultEntries,
     bool RenderingDisableSrpBatcher,
-    string SplitTestSoftOverrides,
-    string SplitTestHardOverrides,
-    string SplitTestSegmentProbabilities,
     DateTime UpdatedAt);

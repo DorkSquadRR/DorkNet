@@ -50,6 +50,10 @@ What the 2023 client gets here that the 2020 branches don't have:
 - **CircuitsV2 limits** served as gameconfig and lifted well past retail
   (network budgets, chips, compute, cloud values, ink):
   [docs/recroom-2023-circuitsv2-limits.md](docs/recroom-2023-circuitsv2-limits.md).
+- **A/B tests**: the unfinished and alternative features built into the client,
+  switched from the admin panel, or by each player for themselves on the watch
+  (PC clients with the mod):
+  [docs/recroom-2023-split-tests.md](docs/recroom-2023-split-tests.md).
 - **Room shops**: room consumables, room currencies and room keys:
   [docs/recroom-2023-room-consumables.md](docs/recroom-2023-room-consumables.md).
 - **2023 wardrobe**: owned items, color variants keyed by combination GUID,
@@ -380,8 +384,9 @@ own theme takes over once you're in.
 
 The game has a dark theme that was never finished: styles are missing, and some
 text is dark on dark. The mod gives it complete ones, made in memory from the
-light theme; no game file changes. Pictures, and the few parts the game doesn't
-theme, keep their colours. The colours are three tables at the top of
+light theme; no game file changes. Pictures, and most of the few parts the game
+doesn't theme, keep their colours; the home page's backdrop and icon cards get
+matching ones. The colours are three tables at the top of
 `DorkNet.ClientMod/DarkMode.cs`.
 
 PC only for now. `"DarkMode": false` in `dorknet-clientmod.json` takes the
@@ -403,6 +408,36 @@ same folder; SteamVR looks for those names. `"DorkNetLogo": false` in
 The full PC client (`tools/build_pc.py client`) also has DorkNet's icon on the
 game's exe. To put it on a client you already have, close the game and run
 `py -3 tools/patch_icon.py path/to/RecRoom.exe`.
+
+### A/B tests
+
+The client ships with dozens of A/B tests, normally all on their built-in
+defaults. The mod lets the server's admins set them (admin **Settings →
+A/B tests**); with none set the game behaves as it always did. Changes apply
+the next time the game starts. The server needs a certificate Windows trusts:
+`"EnableTlsTrustBypass"` doesn't cover these requests, and if they fail the
+defaults stay.
+
+Players can override them for themselves on the watch, under **Settings → A/B
+tests**. Tests are grouped by area, with a search field, and a last tab lists
+what you changed, with a button to reset it all. "Default" (or "Server", when an
+admin set that one) goes back. Some changes show when you open a page again;
+others, like the watch's layout, only after you restart the game, and the page
+says so once you've changed something. Tests that change signing in can only be
+set by admins.
+
+The game has an old watch, with 3D menus, and a new one. **Old or new watch**,
+at the top of the "Watch and home" tab, switches everything that belongs to one
+of them together. On the old watch, Home, People, Events, Notifications and
+Backpack are the old pages. Play, Store, Chat, Settings, profiles and room pages
+stay new, because this version of the game no longer has old ones.
+
+Your choices are kept in `UserData\dorknet-tests.json` and nowhere else, so
+they apply to everyone who plays on that PC. If one breaks the watch, close the
+game and delete that file.
+
+Set `"SplitTests": false` in `dorknet-clientmod.json` to turn off both the
+server's values and the page. The Quest build doesn't have this yet.
 
 ### RRO quest team size (opt-in)
 

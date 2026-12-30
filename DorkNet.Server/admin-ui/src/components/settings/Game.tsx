@@ -1,5 +1,5 @@
 import type { CircuitLimits, CircuitsNetworkLimit, GameConfig } from '../../lib/settings';
-import { JsonField, NumberField, SwitchRow } from './Fields';
+import { NumberField, SwitchRow } from './Fields';
 import type { EditProps } from './PlayMenu';
 
 const pair = 'grid gap-4 sm:grid-cols-2';
@@ -32,13 +32,6 @@ export function GameSettings({ value: v, onChange }: EditProps<GameConfig>) {
         <SwitchRow title="Photo roll on room pages" code="RoomDetails.PhotoRollEnabled" checked={v.roomDetailsPhotoRollEnabled} onChange={on => set({ roomDetailsPhotoRollEnabled: on })} />
         <SwitchRow title="Turn off the SRP batcher" code="Rendering.DisableSrpBatcher" checked={v.renderingDisableSrpBatcher} onChange={on => set({ renderingDisableSrpBatcher: on })} />
         <SwitchRow title="Leave default values out of synced fields" code="SynchronizedField.RemoveDefaultEntries" checked={v.synchronizedFieldRemoveDefaultEntries} onChange={on => set({ synchronizedFieldRemoveDefaultEntries: on })} />
-      </Group>
-      <Group title="Split tests">
-        <div className="grid gap-4 lg:grid-cols-3">
-          <JsonField label="Soft overrides" code="splitTestSoftOverrides" value={v.splitTestSoftOverrides} onChange={s => set({ splitTestSoftOverrides: s })} />
-          <JsonField label="Hard overrides" code="splitTestHardOverrides" value={v.splitTestHardOverrides} onChange={s => set({ splitTestHardOverrides: s })} />
-          <JsonField label="Segment chances" code="splitTestSegmentProbabilities" value={v.splitTestSegmentProbabilities} onChange={s => set({ splitTestSegmentProbabilities: s })} />
-        </div>
       </Group>
     </div>
   );

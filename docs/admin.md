@@ -351,6 +351,36 @@ The game counts only in Rec Room's own rooms and knows no event for cheers or
 visits, so those can't be asked for. How it counts is in
 `docs/recroom-2023-challenges.md`.
 
+## A/B tests (`/settings`)
+
+The 2023 client carries 47 A/B tests and 4 feature gates that Rec Room
+switched remotely: watch layouts, store carousels, chat buttons, new-player
+flows, control schemes and more. The "A/B tests" card sets them for the whole
+server. Anything left on its default is not sent, and the game decides.
+Players can override each one for themselves on their watch, except the ones
+that change sign-in and the few that take text or a list.
+
+- **PC players with the client mod only** (`"SplitTests"` in
+  `dorknet-clientmod.json`, on by default). Other clients never ask.
+- **It takes a game restart.** The client asks at startup and again at sign-in.
+- **Try one at a time.** The names come from the client, but many features were
+  never finished, and some may need server features DorkNet doesn't have. The
+  ones that change sign-in carry a warning; if players can't get in, clear them
+  and have the players restart.
+- A test that isn't in the list can be set by its exact name.
+
+`ServerSettingsEntity.SplitTestsJson` holds the values. A value of the wrong
+type is refused with `400`, because the client would drop it silently.
+
+Endpoints: `GET`/`POST api/admin/v1/settings/split-tests` with
+`{"Overrides": [{"Test", "Parameter", "Value"}]}`. A gate has an empty
+`Parameter`. A `POST` replaces the whole list. How the values reach the client
+is in `docs/recroom-2023-split-tests.md`.
+
+The card replaces three GameConfig fields (`splitTestSoftOverrides`,
+`splitTestHardOverrides`, `splitTestSegmentProbabilities`), which the 2023
+client never reads.
+
 ## Per-sub-room max players (`/rooms` → room detail)
 
 Player caps are two separate settings, and conflating them is the easy

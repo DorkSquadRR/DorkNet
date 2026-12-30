@@ -88,7 +88,7 @@ pipeline {
             def touches = { prefixes ->
               changed.any { p -> !(p.toLowerCase() ==~ /.*\.(md|markdown)/) && prefixes.any { p.startsWith(it) } }
             }
-            buildPc = touches(['DorkNet.ClientMod/', 'tools/build_pc.py', 'tools/patch_metadata.py', 'tools/test_patch_metadata.py',
+            buildPc = touches(['DorkNet.ClientMod/', 'DorkNet.Server/Services/split-tests.json', 'tools/build_pc.py', 'tools/patch_metadata.py', 'tools/test_patch_metadata.py',
                                'tools/patch_icon.py', 'tools/test_patch_icon.py', 'tools/dorknet.ico'])
             // The Quest build compiles these ClientMod files too.
             buildQuest = touches(['DorkNet.Quest/', 'DorkNet.ClientMod/MpvPlayer.cs', 'DorkNet.ClientMod/MpvScreens.cs',

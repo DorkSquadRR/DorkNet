@@ -121,5 +121,12 @@ public class ServerSettingsEntity
     /// server.</summary>
     public bool YouTubeDisabled { get; set; }
 
+    /// <summary>Values forced on the client's A/B tests and feature gates,
+    /// as JSON. Empty means every test keeps the game's own default. Served
+    /// to modded clients in Statsig's format by
+    /// <c>POST statsig/v1/initialize</c>.
+    /// See <see cref="Services.SplitTestSettings"/>.</summary>
+    public string SplitTestsJson { get; set; } = string.Empty;
+
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

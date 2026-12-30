@@ -173,4 +173,10 @@
     </None>
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The client's A/B tests. DorkNet.ClientMod embeds the same file. -->
+    <Content Remove="Services\split-tests.json" />
+    <EmbeddedResource Include="Services\split-tests.json" LogicalName="split-tests.json" />
+  </ItemGroup>
+
 </Project>

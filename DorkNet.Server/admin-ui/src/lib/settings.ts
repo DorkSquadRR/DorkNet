@@ -71,9 +71,6 @@ export interface GameConfig {
   runningNetworkTimeout: number;
   synchronizedFieldRemoveDefaultEntries: boolean;
   renderingDisableSrpBatcher: boolean;
-  splitTestSoftOverrides: string;
-  splitTestHardOverrides: string;
-  splitTestSegmentProbabilities: string;
   updatedAt: string;
 }
 
@@ -108,9 +105,6 @@ export const defaultGameConfig = (): GameConfig => ({
   runningNetworkTimeout: 30,
   synchronizedFieldRemoveDefaultEntries: false,
   renderingDisableSrpBatcher: false,
-  splitTestSoftOverrides: '{}',
-  splitTestHardOverrides: '{}',
-  splitTestSegmentProbabilities: '{}',
   updatedAt: new Date().toISOString(),
 });
 

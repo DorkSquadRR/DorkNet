@@ -606,7 +606,10 @@ Known and deliberately not served:
 - BugReporting host (18): `POST /ado/bug`, `POST /ado/file` — Rec Room's internal
   Azure DevOps bug filer for staff builds.
 - Third-party hosts baked into the client (Amplitude, RudderStack, Unity user
-  reporting, backtrace.io) are not RecNet services.
+  reporting, backtrace.io) are not RecNet services. Statsig
+  (`https://statsigapi.net/v1`) is one too, but the client mod points it at
+  `POST statsig/v1/initialize` and `POST statsig/v1/rgstr` on the API host:
+  [recroom-2023-split-tests.md](recroom-2023-split-tests.md).
 - `/sigs/{id}` answers an empty payload on purpose: it is an encrypted
   file-signature set for the client's integrity check. The client logs
   "/sigs/<id> is empty" and boot continues (Player.log, 2026-10-10 session).
@@ -4123,7 +4126,7 @@ Server sends only {AmplitudeKey:""}. The 2023 DTO FGJMMNJGDKB also reads RudderS
 
 Handler: `DorkNet.Server\Controllers\API\Config\V1\ConfigController.cs:21-22`
 
-**Fix.** Extend GetAmplitude to Ok(new { AmplitudeKey = "", RudderStackKey = "", UseRudderStack = false, StatSigKey = "" }) for exact-shape completeness.
+**Leave it that way.** Never send a non-empty `StatSigKey`: it switches on the client's Statsig SDK, and a client without the mod would send its player's id to the real statsigapi.net. The client mod supplies the key itself, after pointing the SDK at the server ([recroom-2023-split-tests.md](recroom-2023-split-tests.md)).
 
 ##### `GET api/config/v1/backtrace` — SHAPE_MISMATCH (cosmetic)
 

@@ -1,0 +1,459 @@
+[
+  {
+    "name": "watch_layer",
+    "area": "Watch and home",
+    "title": "Watch design",
+    "parameters": [
+      { "name": "new_watch_architecture_enabled", "type": "bool", "default": "false" },
+      { "name": "rrui_notifications_enabled", "type": "bool", "default": "false" },
+      { "name": "rrui_people_menu_enabled", "type": "bool", "default": "false" },
+      { "name": "new_portfolio_page_enabled", "type": "bool", "default": "false" },
+      { "name": "home_larger_main_menu_enabled", "type": "bool", "default": "false" },
+      { "name": "home_play_button_alt_icon_enabled", "type": "bool", "default": "false" },
+      { "name": "home_search_bar_enabled", "type": "bool", "default": "false" },
+      { "name": "in_icons_or_layout_experiment", "type": "bool", "default": "false" },
+      { "name": "new_home_icons_enabled", "type": "bool", "default": "false" },
+      { "name": "new_home_layout_enabled", "type": "bool", "default": "false" },
+      { "name": "play_button_enabled", "type": "bool", "default": "false" },
+      { "name": "play_tab_enabled", "type": "bool", "default": "false" },
+      { "name": "browser_tabs_preserve_history_enabled", "type": "bool", "default": "true" },
+      { "name": "home_banner", "type": "string", "default": "featured", "options": ["featured", "hot", "recent", "none"] },
+      { "name": "carousel_order", "type": "list", "default": null, "options": ["Clubs_My", "Clubs_Suggested", "Events_Live", "Events_My", "Inventions_Featured", "Inventions_FeaturedDormSkins", "Items_Featured", "Items_FeaturedCustom", "Rooms_BestOfRecRoom", "Rooms_ContinuePlaying", "Rooms_FriendsArePlaying", "Rooms_Hot", "Rooms_RRO", "Top5"] },
+      { "name": "randomize_order", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "experience_2023q1_people_menu_iterations",
+    "area": "Watch and home",
+    "title": "People menu",
+    "parameters": [
+      { "name": "friends_default_tab", "type": "bool", "default": "false" },
+      { "name": "friends_subtab", "type": "bool", "default": "false" },
+      { "name": "hide_large_people_search_bar", "type": "bool", "default": "false" },
+      { "name": "use_new_people_card", "type": "bool", "default": "false" },
+      { "name": "use_new_people_card_invite_variant", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "experience_q1_always_open_last_notification",
+    "area": "Watch and home",
+    "title": "Open the last notification",
+    "parameters": [
+      { "name": "open_last_message_on_watch_open", "type": "bool", "default": "true" }
+    ]
+  },
+  {
+    "name": "experience_q3_portfolio_subscribers_vs_followers",
+    "area": "Watch and home",
+    "title": "Say \"followers\" instead of \"subscribers\"",
+    "parameters": [
+      { "name": "UseFollowerCopy", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "social_q3_profile_subscribe_button",
+    "area": "Watch and home",
+    "title": "Subscribe button on profiles",
+    "parameters": [
+      { "name": "enabled", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "cct_q1_creator_academy_in_watch",
+    "area": "Watch and home",
+    "title": "Creator Academy in the watch",
+    "parameters": [
+      { "name": "create_menu_tab_enabled", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "grocon_limited_time_events",
+    "area": "Watch and home",
+    "title": "Limited-time events",
+    "parameters": [
+      { "name": "auto_open_watch_on_keepsake_pickup", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "photo_roll_gate",
+    "area": "Watch and home",
+    "title": "Photo roll",
+    "isGate": true,
+    "parameters": [
+      { "name": "", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "econ_custom_shirts",
+    "area": "Store and avatar",
+    "title": "Custom shirts",
+    "parameters": [
+      { "name": "show_customizer_card", "type": "bool", "default": "false" },
+      { "name": "show_mirror_button", "type": "bool", "default": "false" },
+      { "name": "show_top_level_tab", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "econ_store_layer",
+    "area": "Store and avatar",
+    "title": "Store warning banner",
+    "parameters": [
+      { "name": "has_warning_banner", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "econ_q1_mirror_buttons",
+    "area": "Store and avatar",
+    "title": "Mirror buttons",
+    "parameters": [
+      { "name": "show_avatar_buttons_first", "type": "bool", "default": "false" },
+      { "name": "show_econ_buttons_first", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "econ_q1_challenges_button_old_watch",
+    "area": "Store and avatar",
+    "title": "Gift icon on the challenges button",
+    "parameters": [
+      { "name": "show_gift_icon", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "econ_q2_storelayout_adbanner_visible",
+    "area": "Store and avatar",
+    "title": "Store carousels",
+    "parameters": [
+      { "name": "carousel_order", "type": "list", "default": null, "options": ["banner", "allskus", "hotitem", "hotcustomitem", "fivestaritem", "hairdyeitem", "hotinvention", "mysubscriptioninvention", "newitem", "rrplusitem", "skinsitem"] },
+      { "name": "randomize_order", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "econ_q2_campaign_popup_cooldown",
+    "area": "Store and avatar",
+    "title": "Time between campaign pop-ups",
+    "parameters": [
+      { "name": "cooldownInMinutes", "type": "int", "default": null, "min": 0 }
+    ]
+  },
+  {
+    "name": "econ_q3_dorm_tab_spawn_qol",
+    "area": "Store and avatar",
+    "title": "Dorm tab",
+    "parameters": [
+      { "name": "has_qol", "type": "bool", "default": "false" },
+      { "name": "has_dormskin_tab", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "rrplus_upsells",
+    "area": "Store and avatar",
+    "title": "Outfit slots",
+    "parameters": [
+      { "name": "slot_count_rrplus", "type": "int", "default": null, "min": 0, "max": 100 },
+      { "name": "slot_count_non_rrplus", "type": "int", "default": null, "min": 0, "max": 100 }
+    ]
+  },
+  {
+    "name": "avatars_2023q1_screen_player_height_adjust",
+    "area": "Store and avatar",
+    "title": "Height of players on screens",
+    "parameters": [
+      { "name": "height_adjustment", "type": "float", "default": "0" }
+    ]
+  },
+  {
+    "name": "party_invites_in_chat",
+    "area": "Chat and sharing",
+    "title": "Party invites in chat",
+    "isGate": true,
+    "parameters": [
+      { "name": "", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "canseeusernameemoji",
+    "area": "Chat and sharing",
+    "title": "See emoji next to names",
+    "isGate": true,
+    "parameters": [
+      { "name": "", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "canaddusernameemoji",
+    "area": "Chat and sharing",
+    "title": "Add emoji next to your name",
+    "isGate": true,
+    "parameters": [
+      { "name": "", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "social_q2_chat_plus_button",
+    "area": "Chat and sharing",
+    "title": "Plus button in chat",
+    "parameters": [
+      { "name": "plus_button_enabled", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "social_q2_content_share_opens_chat",
+    "area": "Chat and sharing",
+    "title": "Sharing opens the chat",
+    "parameters": [
+      { "name": "show_chat_thread", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "social_q2_photo_content_linking_in_chat",
+    "area": "Chat and sharing",
+    "title": "Share photos in chat",
+    "parameters": [
+      { "name": "show_share_in_chat_button", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "social_q2_room_content_linking_in_chat",
+    "area": "Chat and sharing",
+    "title": "Share rooms in chat",
+    "parameters": [
+      { "name": "show_share_in_chat_button", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "discovery_q2_feed_sharing",
+    "area": "Chat and sharing",
+    "title": "Share to the feed",
+    "parameters": [
+      { "name": "Enabled", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "community_q3_s2t",
+    "area": "Chat and sharing",
+    "title": "Speech to text",
+    "parameters": [
+      { "name": "s2t_enabled", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "chat_party_invite_tutorial",
+    "area": "Chat and sharing",
+    "title": "Party invite tutorial",
+    "parameters": [
+      { "name": "tutorial_enabled", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "community_q4_club_chat_toast_rate_limiting",
+    "area": "Chat and sharing",
+    "title": "Limit club chat pop-ups",
+    "parameters": [
+      { "name": "LIMITING_ENABLED", "type": "bool", "default": "false" },
+      { "name": "TIMEOUT_PERIOD_IN_SECONDS", "type": "float", "default": "0" }
+    ]
+  },
+  {
+    "name": "growth_q2_room_jackpot",
+    "area": "New players",
+    "title": "Room shuffle",
+    "note": "The \"Test\" group turns this on.",
+    "parameters": [
+      { "name": "GroupName", "type": "string", "default": "Control", "options": ["Control", "Test"] },
+      { "name": "skip_details", "type": "bool", "default": "false" },
+      { "name": "display_tags", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "growth_q2_room_category",
+    "area": "New players",
+    "title": "Room categories",
+    "note": "The \"Test\" group turns this on.",
+    "parameters": [
+      { "name": "GroupName", "type": "string", "default": "Control", "options": ["Control", "Test"] },
+      { "name": "straight_to_room", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "lifecycle_q4_room_category_no_transition",
+    "area": "New players",
+    "title": "Room categories tab",
+    "parameters": [
+      { "name": "ShowCategoriesTab", "type": "bool", "default": "true" },
+      { "name": "ShowTransitionDialog", "type": "bool", "default": "true" }
+    ]
+  },
+  {
+    "name": "lifecycle_q4_show_me_all_rooms",
+    "area": "New players",
+    "title": "\"Show me all rooms\" button",
+    "parameters": [
+      { "name": "ShowShowMeAllRoomsButton", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "lifecycle_2023q1_play_menu_negative_tests_1",
+    "area": "New players",
+    "title": "Simpler play menu",
+    "parameters": [
+      { "name": "remove_horizontal_scroll", "type": "bool", "default": "false" },
+      { "name": "remove_chips", "type": "bool", "default": "false" },
+      { "name": "remove_metadata_from_cards", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "lifecycle_2023q1_play_menu_card_sizes_per_plat_2_1",
+    "area": "New players",
+    "title": "Play menu card size",
+    "note": "The game uses the smallest size that is on.",
+    "parameters": [
+      { "name": "smallest_size", "type": "bool", "default": "false" },
+      { "name": "mid_size", "type": "bool", "default": "false" },
+      { "name": "largest_size", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "lifecycle_2023q1_dropped_makerpen_flow",
+    "area": "New players",
+    "title": "Prompt after dropping the Maker Pen",
+    "parameters": [
+      { "name": "show_resume_prompt", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "growth_q2_quick_orientation",
+    "area": "New players",
+    "title": "Short orientation",
+    "parameters": [
+      { "name": "force_quick_orientation", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "growth_q3_language_selector",
+    "area": "New players",
+    "title": "Language selector",
+    "parameters": [
+      { "name": "loc_enabled", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "growth_platform_notification_permissions_request",
+    "area": "New players",
+    "title": "Asking to allow notifications",
+    "parameters": [
+      { "name": "low_count", "type": "int", "default": null },
+      { "name": "medium_count", "type": "int", "default": null },
+      { "name": "high_count", "type": "int", "default": null },
+      { "name": "low_med_days", "type": "float", "default": null },
+      { "name": "med_high_days", "type": "float", "default": null }
+    ]
+  },
+  {
+    "name": "growth_q2_account_creation_consolidated_info_jr",
+    "area": "Accounts and sign-in",
+    "title": "Sign-up details, juniors",
+    "parameters": [
+      { "name": "include_phone", "type": "bool", "default": "false" },
+      { "name": "include_email", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "growth_q2_account_creation_consolidated_info_nonjr",
+    "area": "Accounts and sign-in",
+    "title": "Sign-up details, everyone else",
+    "parameters": [
+      { "name": "include_phone", "type": "bool", "default": "false" },
+      { "name": "include_email", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "lifecycle_q4_passwordless_login",
+    "area": "Accounts and sign-in",
+    "title": "Sign in without a password",
+    "note": "Changes how players sign in. If they can no longer sign in, clear it and have them restart the game.",
+    "adminOnly": true,
+    "parameters": [
+      { "name": "workflow_variant", "type": "string", "default": "" }
+    ]
+  },
+  {
+    "name": "lifecycle_q4_passwordless_login_test_only",
+    "area": "Accounts and sign-in",
+    "title": "Sign in without a password (test copy)",
+    "note": "Changes how players sign in. If they can no longer sign in, clear it and have them restart the game.",
+    "adminOnly": true,
+    "parameters": [
+      { "name": "workflow_variant", "type": "string", "default": "" }
+    ]
+  },
+  {
+    "name": "social_q3_session_takeover",
+    "area": "Accounts and sign-in",
+    "title": "Take over a session from another device",
+    "note": "Changes how players sign in. If they can no longer sign in, clear it and have them restart the game.",
+    "adminOnly": true,
+    "parameters": [
+      { "name": "can_takeover", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "social_q4_juniors_can_create_rooms",
+    "area": "Accounts and sign-in",
+    "title": "Juniors can create rooms",
+    "parameters": [
+      { "name": "can_create_ugc", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "experience_controls",
+    "area": "Controls and camera",
+    "title": "Control schemes",
+    "parameters": [
+      { "name": "can_change_control_schemes", "type": "bool", "default": "true" },
+      { "name": "initial_control_scheme_gamepad", "type": "string", "default": "DEFAULT" },
+      { "name": "initial_control_scheme_keyboard", "type": "string", "default": "DEFAULT" }
+    ]
+  },
+  {
+    "name": "experience_controls_touch",
+    "area": "Controls and camera",
+    "title": "Touch controls",
+    "parameters": [
+      { "name": "floating_interact_prompt", "type": "bool", "default": "true" },
+      { "name": "recenter_walk_stick", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "experience_third_person",
+    "area": "Controls and camera",
+    "title": "Third-person camera",
+    "parameters": [
+      { "name": "third_person_availability", "type": "string", "default": "ENABLED", "options": ["ENABLED", "OPT_IN", "DISABLED"] }
+    ]
+  },
+  {
+    "name": "ugc_q1_makerpen_tools_page",
+    "area": "Building and rendering",
+    "title": "Maker Pen tools page",
+    "parameters": [
+      { "name": "show_new_colors", "type": "bool", "default": "false" },
+      { "name": "show_new_layout", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "platform_2023_q1_new_renderer",
+    "area": "Building and rendering",
+    "title": "New renderer",
+    "parameters": [
+      { "name": "enabled", "type": "bool", "default": "false" }
+    ]
+  },
+  {
+    "name": "ugc_toxmod_rollout",
+    "area": "Building and rendering",
+    "title": "Voice moderation warning",
+    "parameters": [
+      { "name": "show_warning", "type": "bool", "default": "false" }
+    ]
+  }
+]
