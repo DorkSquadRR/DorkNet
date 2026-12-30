@@ -216,6 +216,12 @@ Add these under **Manage Jenkins → Credentials**, with exactly these IDs:
 | `quest-config` | Secret file | your `dorknet-quest.cfg` |
 | `downloads-s3` | Username with password | S3 key for the downloads bucket: access key ID / secret. Give it read and write on that bucket only. |
 
+If the server only lets its own clients in
+([Only our own clients](../../docs/deploy.md#only-our-own-clients)), the key
+(`AccessClientId`, `AccessClientSecret`) belongs in `clientmod-config` and
+`quest-config`. After changing them, start a build by hand: only a push starts
+one by itself.
+
 `client-metadata-config` sets the values the 2023 PC client hardcodes. The
 full client needs it: ClientMod can't redirect the client's name server
 lookup, so without it the client keeps asking `ns.rec.net` and fails with

@@ -141,7 +141,9 @@ The client is IL2CPP, so it is patched at runtime with **MelonLoader
 3. Copy `DorkNet.ClientMod\dorknet-clientmod.json.template` to
    `<install>\UserData\dorknet-clientmod.json` (MelonLoader 0.6 keeps
    `UserData\` at the install root), then fill in your DorkNet apex and
-   Photon AppIds. The config is read once at startup.
+   Photon AppIds. The config is read once at startup. Leave `AccessClientId`
+   and `AccessClientSecret` empty unless your server
+   [only lets its own clients in](docs/deploy.md#only-our-own-clients).
 
 The mod rewrites all `*.rec.net` URIs to your DorkNet apex, swaps the
 Photon AppIds (they are hard-coded in the IL2CPP binary, so this has to

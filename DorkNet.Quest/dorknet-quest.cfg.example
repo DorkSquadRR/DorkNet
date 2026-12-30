@@ -27,6 +27,12 @@ PackageName = net.dorknet.RecRoom
 # Name shown in the headset library (Unknown Sources). Build-time only.
 AppName = DorkNet
 
+# Only for a server behind Cloudflare Access that lets just its own clients in
+# (docs/deploy.md, "Only our own clients"): the service token's Client ID and
+# Client Secret. Sent with every request to ServerHost. Blank = no key.
+AccessClientId =
+AccessClientSecret =
+
 # ---- Meta (Oculus) platform ----
 
 # Your registered Meta app id. Set it for the Meta build: real entitlement and
