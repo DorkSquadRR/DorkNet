@@ -29,15 +29,7 @@ public sealed class ActionLink(PlayerSettingEntity row, ActionLinkPayload payloa
         !(payload.ExpiresAt is { } expiry && expiry <= DateTime.UtcNow)
         && !(payload.MaxCount is { } max && payload.Uses >= max);
 
-    /// <summary>Counts one use. The caller saves.</summary>
-    /// <param name="renewHours">Lasts this long again from now on, when given.</param>
-    public void Use(int? renewHours = null)
-    {
-        payload.Uses++;
-        if (renewHours is > 0) payload.ExpiresAt = DateTime.UtcNow.AddHours(renewHours.Value);
-        var encoded = JsonSerializer.Serialize(payload);
-        if (encoded.Length <= ValueLimit) row.Value = encoded;
-    }
+    internal PlayerSettingEntity Row => row;
 
     /// <summary>Codes are stored uppercase so a player who types a share code in
     /// lowercase still redeems it.</summary>
@@ -55,6 +47,14 @@ public sealed class ActionLinkPayload
     [JsonPropertyName("u")] public int Uses { get; set; }
     [JsonPropertyName("t")] public int CodeType { get; set; }
     [JsonPropertyName("x")] public long? ExtraDataId { get; set; }
+
+    /// <summary>Whether it still fits its row when the uses and the end have
+    /// grown as long as they can get.</summary>
+    public bool FitsForGood() => JsonSerializer.Serialize(new ActionLinkPayload
+    {
+        Data = Data, MaxCount = MaxCount, CodeType = CodeType, ExtraDataId = ExtraDataId,
+        Uses = int.MaxValue, ExpiresAt = DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc),
+    }).Length <= ActionLink.ValueLimit;
 }
 
 public static class ActionLinkQueries
@@ -74,6 +74,31 @@ public static class ActionLinkQueries
         {
             return null; // not one of ours
         }
+    }
+
+    /// <summary>Counts one use, right away and in one step, so that two players
+    /// can't share the last one. False when the code can't be used (any more).</summary>
+    /// <param name="renewHours">Lasts this long again from now on, when given.</param>
+    public static async Task<bool> TryUseAsync(this DorkNetDbContext db, ActionLink link, int? renewHours = null)
+    {
+        while (link.IsUsable)
+        {
+            var before = link.Row.Value;
+            link.Payload.Uses++;
+            if (renewHours is > 0) link.Payload.ExpiresAt = DateTime.UtcNow.AddHours(renewHours.Value);
+            var after = JsonSerializer.Serialize(link.Payload);
+            // A code from before FitsForGood was asked: only a limited one needs its count.
+            if (after.Length > ActionLink.ValueLimit) return link.Payload.MaxCount is null;
+            var saved = await db.PlayerSettings.Where(s => s.Id == link.Row.Id && s.Value == before)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.Value, after));
+            await db.Entry(link.Row).ReloadAsync();
+            if (saved == 1) return true;
+            // Somebody else used it in between: look again.
+            if (db.Entry(link.Row).State == EntityState.Detached
+                || JsonSerializer.Deserialize<ActionLinkPayload>(link.Row.Value) is not { } now) return false;
+            link = new ActionLink(link.Row, now);
+        }
+        return false;
     }
 
     /// <summary>Notes that a player used a friend or referral code of

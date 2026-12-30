@@ -27,6 +27,7 @@ public class RoomsModerationController(
     IObjectStorage storage,
     PlayerPresenceService presence,
     NotificationService notifications,
+    RoomEntryService entry,
     ILogger<RoomsModerationController> logger) : ControllerBase
 {
     private const int PublicAccessibility = 1;
@@ -77,9 +78,8 @@ public class RoomsModerationController(
             var inside = presence.EnumerateActiveInstances(roomId, includePrivate: true).ToList();
             if (inside.Count == 0) continue;
             var ids = inside.SelectMany(i => i.PlayerIds).Distinct().ToList();
-            var banned = await db.RoomBans.AsNoTracking()
-                .Where(b => b.RoomId == roomId && ids.Contains(b.BannedPlayerId)
-                    && (b.Until == null || b.Until > DateTime.UtcNow))
+            var banned = await entry.ActiveBans(roomId)
+                .Where(b => ids.Contains(b.BannedPlayerId))
                 .Select(b => b.BannedPlayerId).ToListAsync();
             foreach (var (room, players) in inside)
                 foreach (var player in players.Intersect(banned))
@@ -258,7 +258,7 @@ public class RoomsModerationController(
     {
         public long RoomId { get; set; }
         public long PlayerId { get; set; }
-        public int BanType { get; set; }      // 0=Soft (kick), 1=Permanent, 2=Temp
+        public int BanType { get; set; } = 1; // 0=Soft (kick), 1=Permanent, 2=Temp
         public DateTime? Until { get; set; }
         public string? Reason { get; set; }
     }
@@ -269,6 +269,14 @@ public class RoomsModerationController(
         var (room, rank) = await RequireModeratedRoomAsync(req.RoomId);
         if (room is null) return NotFound();
         if ((await BannableAsync(room, rank, [req.PlayerId])).Count == 0) return Forbid();
+        if (req.BanType == 0)
+        {
+            // Out for now, and free to come back.
+            foreach (var (instance, players) in presence.EnumerateActiveInstances(req.RoomId, includePrivate: true).ToList())
+                if (players.Contains(req.PlayerId))
+                    await notifications.KickPlayerAsync(req.PlayerId, "You were removed from this room.", instance.RoomInstanceId);
+            return Ok(new { Result = 0 });
+        }
         db.RoomBans.Add(new RoomBanEntity
         {
             RoomId = req.RoomId,
@@ -305,7 +313,7 @@ public class RoomsModerationController(
                 RoomId = req.RoomId,
                 BannedPlayerId = b.PlayerId,
                 BannedByPlayerId = Me,
-                BanType = b.BanType,
+                BanType = b.BanType == 0 ? 1 : b.BanType, // a list of bans has no kicks
                 Until = b.Until,
                 Reason = b.Reason ?? string.Empty,
             });

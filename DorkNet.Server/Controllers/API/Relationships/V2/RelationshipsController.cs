@@ -206,6 +206,11 @@ public class RelationshipsController(
                         (r.RequesterId == id && r.TargetId == me))
             .ToListAsync();
 
+        // They asked first: now both want it.
+        if (pair.Any(r => r.RequesterId == id && r.Status == EntityStatus.PendingSent)
+            && !pair.Any(r => r.Status is EntityStatus.Blocked or EntityStatus.Friend))
+            return await BecomeFriendsAsync(me, id, pair);
+
         // Anything that already defines a status (friend/pending/block) wins —
         // a None row is preference-only and doesn't count as a relationship.
         if (pair.Any(r => r.Status != EntityStatus.None))
@@ -545,10 +550,10 @@ public class RelationshipsController(
     public async Task<ActionResult> AddFriendWithCode([FromQuery] string? code, [FromForm] string? formCode)
     {
         if (await db.FindActionLinkAsync(code ?? formCode) is not { IsUsable: true, Payload.CodeType: ActionLink.Friend } link
-            || link.CreatorId == CurrentPlayerId)
+            || link.CreatorId == CurrentPlayerId
+            || !await db.TryUseAsync(link))
             return Ok(EmptyRelationship(0));
 
-        link.Use();
         await db.RememberCodeOfAsync(CurrentPlayerId, link.CreatorId);
         await db.SaveChangesAsync();
         return await AddFriend(link.CreatorId);

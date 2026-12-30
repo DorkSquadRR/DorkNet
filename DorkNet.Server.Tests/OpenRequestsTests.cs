@@ -4,6 +4,7 @@ using DorkNet.Server.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc.Controllers;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DorkNet.Server.Tests;
@@ -56,6 +57,7 @@ public sealed class OpenRequestsTests(DorkNetServerFactory factory) : IClassFixt
     [InlineData("cdn", "{0}.room")]
     [InlineData("storage", "{0}.room")]
     [InlineData("img", "{0}.room")]
+    [InlineData("img", "data/{0}.room.")] // Windows drops the last dot
     [InlineData("cdn", "unity_assets/{0}/1/1")]
     public async Task What_players_built_is_only_for_players(string host, string path)
     {
@@ -63,6 +65,15 @@ public sealed class OpenRequestsTests(DorkNetServerFactory factory) : IClassFixt
         path = string.Format(path, name);
         var (bucket, key) = BlobRouter.Route(Path.GetFileName(path));
         await factory.Services.GetRequiredService<IObjectStorage>().PutAsync(bucket, key, [8, 1], "application/octet-stream");
+        var isBundle = path.StartsWith("unity_assets/", StringComparison.Ordinal);
+        if (isBundle)
+        {
+            var bundle = $"{Random.Shared.NextInt64(1L << 40)}__bundle_t1_v1.assetbundle";
+            (bucket, key) = BlobRouter.Route(bundle);
+            await factory.Services.GetRequiredService<IObjectStorage>().PutAsync(bucket, key, [8, 1], "application/octet-stream");
+            await factory.DbAsync(db => db.RoomScenes.Where(s => s.Id == db.RoomScenes.Min(x => x.Id)).ExecuteUpdateAsync(s => s
+                .SetProperty(x => x.StudioUnityAssetId, name).SetProperty(x => x.StudioAssetBundleNamesCsv, bundle)));
+        }
         using var client = factory.CreateClient();
         var session = await GameClientSessionFactory.CreateAsync(client, factory.ApexDomain);
 
@@ -73,6 +84,7 @@ public sealed class OpenRequestsTests(DorkNetServerFactory factory) : IClassFixt
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", session.AccessToken);
         using var player = await GetAsync(client, host, path);
         Assert.DoesNotContain(player.StatusCode, Refused);
+        if (isBundle) Assert.Equal([8, 1], await player.Content.ReadAsByteArrayAsync());
         // Nothing in between may hand it to somebody else.
         if (player.IsSuccessStatusCode) Assert.True(player.Headers.CacheControl?.Private, player.Headers.CacheControl?.ToString());
     }

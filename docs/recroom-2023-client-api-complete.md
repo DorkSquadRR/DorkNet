@@ -437,18 +437,19 @@ What the server no longer takes the game's word for:
 
 | Request | Rule |
 |---|---|
-| every way into a room | whoever is banned from it gets `errorCode` 55 (`BannedFromRoom`), however they come; the creator always gets in |
+| every way into a room | whoever is banned from it gets `errorCode` 55 (`BannedFromRoom`), however they come, and also when the ban came while the room was loading; the creator always gets in. Every stored row is a ban, whatever its `BanType`; a kick is not stored |
 | `rooms/{id}/bans` | from Moderator up, and only players below oneself; who is inside is sent to their dorm |
 | `PUT rooms/{id}/creator` | the creator only, to an accepted co-owner, never a dorm |
 | `matchmake/chatinvite` | members of that chat, for 30 minutes, to whoever sent the invite |
 | playlists | a private room is only listed for its owner |
 | `messages/v1/sendMultiple`, `v2/send` | only the types players send; roles, cheers and words from Coach are the server's (400 `invalid_type`) |
-| `relationships/v2/addfriend` | friends at once only with proof (a used friend code, being in the same room, both asking); otherwise a friend request |
+| `relationships/v2/addfriend` | friends at once only with proof (a used friend code, being in the same room, both asking); otherwise a friend request. `sendfriendrequest` to somebody who asked first also makes friends |
+| `actionlink`, `relationships/v1/addfriendwithcode` | a code with a limit is used no more often than that, also by players in the same moment |
 | `storefronts/v2/balance` | laser tag tickets (1) and quest loot (100, 101), never tokens (400 `invalid_currency`) |
 | purchases | the item says what it costs and in which currency, not the request |
 | `gifts/generate`, `gamerewards/v1/request` | 20 an hour per player together |
 | `storefronts/v1/objectives` | tokens for the daily challenges (types 10 to 13), as the game shows; everything else is worth XP only |
-| photos | public only when the player chose Public in the camera; their owner sees the private ones as well |
+| photos | public only when the player chose Public in the camera; their owner sees the private ones as well. Somebody else's private photo can't be reported either (404), and the reports themselves are for admins |
 
 ### Requests outside the route-literal sweep
 

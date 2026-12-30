@@ -159,7 +159,7 @@ public class CdnController(
     private static bool IsOpen(string path, bool isImg)
     {
         var name = Path.GetFileName(path);
-        if (IsImageName(name) || (isImg && !Path.HasExtension(name))) return true;
+        if (IsImageName(name) || (isImg && !name.Contains('.'))) return true;
         return !isImg && (path.Equals("config/LoadingScreenTipData", StringComparison.OrdinalIgnoreCase)
             || path.StartsWith("sigs/", StringComparison.OrdinalIgnoreCase)
             || MimeFromName(name).StartsWith("video/", StringComparison.Ordinal));

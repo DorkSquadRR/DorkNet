@@ -107,7 +107,7 @@ public class LinkController(DorkNetDbContext db, DomainConfig domain, ILogger<Li
         };
 
         var encoded = JsonSerializer.Serialize(payload);
-        if (encoded.Length > ActionLink.ValueLimit)
+        if (!payload.FitsForGood())
         {
             logger.LogWarning(
                 "[link] actionlink payload too large player={PlayerId} codeType={CodeType} bytes={Length} limit={Limit}",
@@ -213,7 +213,8 @@ public class LinkController(DorkNetDbContext db, DomainConfig domain, ILogger<Li
         // Clamped: this route is anonymous and the value is client-supplied,
         // so an unbounded renewal would let anyone holding the code extend
         // its life indefinitely past what the creator chose.
-        link.Use(req.ValidHours is > 0 ? Math.Min(req.ValidHours.Value, 720) : null);
+        if (!await db.TryUseAsync(link, req.ValidHours is > 0 ? Math.Min(req.ValidHours.Value, 720) : null))
+            return Ok(ActionLinkResult((int)link.CreatorId, string.Empty, false));
 
         var consumer = this.CurrentPlayerId();
         await CreditReferralAsync(payload, link.CreatorId, consumer, req.NewPlayer);

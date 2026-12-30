@@ -585,7 +585,9 @@ public class ImagesController(
     public async Task<IActionResult> ReportPhoto(long id)
     {
         var reporter = this.RequireCurrentPlayerId();
-        var photo = await db.Photos.FirstOrDefaultAsync(p => p.Id == id && p.DeletedAt == null);
+        // Nobody else gets to see a private photo, so there is nothing to report.
+        var photo = await db.Photos.FirstOrDefaultAsync(p => p.Id == id && p.DeletedAt == null
+            && (p.IsPublic || p.UploaderPlayerId == reporter));
         if (photo is null) return NotFound();
 
         // ReportEntity has no TargetPhotoId column, so the photo id + blob name
