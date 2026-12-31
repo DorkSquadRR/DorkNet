@@ -5,6 +5,7 @@ using System.Text.Json;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
+using DorkNet.Server.Services;
 
 namespace DorkNet.Server.Controllers.API.PlayerReporting;
 
@@ -128,14 +129,12 @@ public class ReportsController(DorkNetDbContext db, ILogger<ReportsController> l
         var target = await db.Players.FirstOrDefaultAsync(p => p.Id == req.PlayerId);
         if (target is null) return NotFound();
         target.BannedUntil = req.Until ?? DateTime.UtcNow.AddYears(100);
-        var reason = req.Reason ?? string.Empty;
-        if (reason.Length > 1000) reason = reason[..1000];
         db.Reports.Add(new ReportEntity
         {
             ReporterPlayerId = me,
             TargetPlayerId = req.PlayerId,
             Category = req.Category ?? 5,
-            Message = reason,
+            Message = ModerationBlocks.Short(req.Reason),
             ResolvedAt = DateTime.UtcNow,
             ResolverAdminId = me,
             ResolutionNote = "v2/ban",

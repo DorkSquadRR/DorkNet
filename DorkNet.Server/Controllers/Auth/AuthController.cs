@@ -22,6 +22,7 @@ public class AuthController(
     DorkNet.Server.Data.DorkNetDbContext db,
     DomainConfig domain,
     AccountDeletionService deletion,
+    NotificationService notifications,
     ILogger<AuthController> logger) : ControllerBase
 {
     /// <summary>What every successful sign-in does, whichever way it came.</summary>
@@ -29,7 +30,10 @@ public class AuthController(
     {
         await deletion.KeepAsync(playerId);
         await PlayerDevice.RememberClassAsync(db, playerId, deviceClass);
-        await RelationshipQueries.ApplyPlatformBlocksAsync(db, playerId);
+        // Whoever blocked this player may be playing already.
+        var blocks = await RelationshipQueries.ApplyPlatformBlocksAsync(db, playerId);
+        foreach (var blocker in blocks.Select(b => b.Blocker).Where(id => id != playerId).Distinct())
+            await notifications.NotifyAsync(blocker, DorkNet.Models.Notification.PushNotificationId.RelationshipsInvalid);
     }
 
     /// <summary>Award the per-day first-login XP if the calling

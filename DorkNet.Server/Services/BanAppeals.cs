@@ -48,7 +48,9 @@ public static class BanAppeals
                                            && r.ResolvedAt == null && r.Message.StartsWith(MessagePrefix)))
             return "already_sent";
 
-        // Of two clicks at once only one may take the code.
+        // Of two clicks at once only one may take the code, and it is only used
+        // up together with a saved appeal.
+        await using var tx = await db.Database.BeginTransactionAsync();
         if (await db.ObjectiveProgress.Where(o => o.Id == row.Id).ExecuteDeleteAsync() == 0) return "invalid_code";
         db.Entry(row).State = EntityState.Detached;
         db.Reports.Add(new ReportEntity
@@ -58,6 +60,7 @@ public static class BanAppeals
             Message = MessagePrefix + message,
         });
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
         return null;
     }
 
