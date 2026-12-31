@@ -187,6 +187,21 @@ public sealed class ChallengesTests(DorkNetServerFactory factory) : IClassFixtur
     }
 
     [Fact]
+    public async Task Of_reports_at_the_same_moment_the_highest_count_stays()
+    {
+        using var player = await TestPlayer.SignInAsync(factory);
+        for (var round = 0; round < 5; round++)
+        {
+            var most = (round + 1) * 10;
+            await Task.WhenAll(Enumerable.Range(most - 7, 8).Reverse().Select(async count => Assert.Equal(200,
+                (await player.JsonAsync(HttpMethod.Post, "api", "api/objectives/v1/updateobjective",
+                    new { Group = 0, Index = 2, Progress = (float)count, VisualProgress = (float)count, IsCompleted = false })).Status)));
+            Assert.Equal(most, await factory.DbAsync(db => db.ObjectiveProgress
+                .Where(o => o.PlayerId == player.Id && o.Key == "obj:0:2").Select(o => o.Progress).SingleAsync()));
+        }
+    }
+
+    [Fact]
     public async Task Every_day_of_the_week_has_three_challenges_of_its_own()
     {
         using var player = await TestPlayer.SignInAsync(factory);

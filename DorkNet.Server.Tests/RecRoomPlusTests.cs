@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DorkNet.Server.Services;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using static DorkNet.Server.Tests.TestHelpers;
 
@@ -41,6 +42,27 @@ public sealed class RecRoomPlusTests(DorkNetServerFactory factory) : IClassFixtu
         using var player = await TestPlayer.SignInAsync(factory);
         var (_, shop) = await player.GetAsync("api", "api/storefronts/v3/giftdropstore/3");
         Assert.Equal(RecRoomPlus.DiscountPercent, shop.GetProperty("SubscriberDiscountPercent").GetInt32());
+    }
+
+    /// <summary>The way older games buy.</summary>
+    [Fact]
+    public async Task An_item_costs_the_member_price_there_too()
+    {
+        using var player = await TestPlayer.SignInAsync(factory);
+        var item = await factory.DbAsync(db => db.StoreItems.AsNoTracking()
+            .Where(i => i.IsActive && i.CurrencyType == 2 && i.Price >= 100 && i.AvailableUntil == null).OrderBy(i => i.Id).FirstAsync());
+        await using var scope = factory.Services.CreateAsyncScope();
+        var level = scope.ServiceProvider.GetRequiredService<LevelService>();
+        var price = RecRoomPlus.PriceFor(item.Price, 2);
+        var before = await level.GetBalanceAsync(player.Id, 2);
+        await level.GrantCurrencyAsync(player.Id, 2, price - before - 1, "test");
+        Assert.Equal("insufficient_funds", await BuyAsync());
+        await level.GrantCurrencyAsync(player.Id, 2, 1, "test");
+        Assert.Equal("", await BuyAsync());
+        Assert.Equal(0, await level.GetBalanceAsync(player.Id, 2));
+
+        async Task<string?> BuyAsync() => Prop((await player.FormAsync(HttpMethod.Post, "api", "api/purchase/v1/processpurchase",
+            ("ItemId", item.Id))).Body, "error").GetString();
     }
 
     [Fact]

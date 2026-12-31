@@ -310,7 +310,10 @@ discipline: one release = one migration; everything else is
 
 ### Paying and handing out
 
-Whatever a player pays for or is given goes through `Services/PlayerTransactions.cs`:
+Purchases, payouts to a room's owners, opening a gift box, awarding a room's currency and
+reports of challenge progress go through `Services/PlayerTransactions.cs`. Picking a game
+reward or finishing a checklist item doesn't: a conditional update there lets one of two
+requests win. `PlayerTransactions` has:
 
 - `BeginForPlayerAsync(player, whoElseIsPaid)` starts a transaction and holds the players'
   rows, so two requests of one player run one after the other. Read balances and what the
