@@ -177,36 +177,32 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level, R
         }
 
         if (awards.Count == 0) return BadRequest("missing_awards");
+        if (awards.Count > MaxAwards) return BadRequest("too_many_awards");
 
         var results = new List<object>();
-        var currencyCache = new Dictionary<Guid, RoomCurrencyEntity?>();
-        var manageCache = new Dictionary<long, bool>();
         var awardedAt = DateTime.UtcNow;
 
-        await using var tx = await db.BeginForPlayersAsync(awards.Select(a => a.RecipientId));
+        // Who may award what comes first: only players who really get something
+        // are held up below.
+        var asked = awards.Select(a => a.CurrencyId).Distinct().ToList();
+        var currencies = await db.RoomCurrencies
+            .Where(c => asked.Contains(c.PublicId) && !c.IsDeleted).ToDictionaryAsync(c => c.PublicId);
+        var roomIds = currencies.Values.Select(c => c.RoomId).Distinct().ToList();
+        var mine = new HashSet<long>();
+        foreach (var room in await db.Rooms.Where(r => roomIds.Contains(r.Id)).ToListAsync())
+            if (await CanManageRoomAsync(room, Me)) mine.Add(room.Id);
+        bool MayAward(AwardRequest a) => currencies.TryGetValue(a.CurrencyId, out var c) && mine.Contains(c.RoomId);
+
+        await using var tx = await db.BeginForPlayersAsync(awards.Where(MayAward).Select(a => a.RecipientId));
         foreach (var award in awards)
         {
-            if (!currencyCache.TryGetValue(award.CurrencyId, out var currency))
-            {
-                currency = await db.RoomCurrencies
-                    .FirstOrDefaultAsync(c => c.PublicId == award.CurrencyId && !c.IsDeleted);
-                currencyCache[award.CurrencyId] = currency;
-            }
-
-            if (currency is null)
+            if (!currencies.TryGetValue(award.CurrencyId, out var currency))
             {
                 results.Add(AwardFailure(award, "currency_not_found"));
                 continue;
             }
 
-            if (!manageCache.TryGetValue(currency.RoomId, out var canManage))
-            {
-                var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == currency.RoomId);
-                canManage = room is not null && await CanManageRoomAsync(room, Me);
-                manageCache[currency.RoomId] = canManage;
-            }
-
-            if (!canManage)
+            if (!mine.Contains(currency.RoomId))
             {
                 results.Add(AwardFailure(award, "forbidden"));
                 continue;
@@ -235,6 +231,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level, R
     }
 
     private const int Tokens = 2;
+    private const int MaxAwards = 500; // in one request
 
     [HttpPost("api/roomcurrencies/v1/createPurchaseOffer")]
     [RecNetEnvelope(Noun = "currency")]
@@ -506,7 +503,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level, R
 
     private async Task<string?> ReadJsonBodyAsync()
     {
-        if ((Request.ContentLength ?? 0) <= 0) return null;
+        if (Request.ContentLength == 0) return null; // null when the length isn't said
         if (Request.ContentType?.Contains("json", StringComparison.OrdinalIgnoreCase) != true) return null;
         using var reader = new StreamReader(Request.Body, leaveOpen: true);
         return await reader.ReadToEndAsync();

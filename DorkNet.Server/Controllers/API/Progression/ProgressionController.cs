@@ -247,11 +247,14 @@ public class ProgressionController(
     {
         var pid = Me;
         var key = $"obj:{req.Group}:{req.Index}";
+        // Of two reports at once the later one sees what the first one saved.
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var row = await db.ObjectiveRowAsync(pid, key);
         row.Progress = Math.Max(row.Progress, float.IsFinite(req.Progress) ? Math.Clamp(req.Progress, 0f, 100_000f) : 0f);
         if (req.IsCompleted && !row.IsCompleted)
             (row.IsCompleted, row.ClearedAt) = (true, DateTime.UtcNow);
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
         return Ok(new
         {
             // 2020.12 NMEKJOABIFC.PPGFHEDFBEA: HasClaimedReward (not IsRewarded).

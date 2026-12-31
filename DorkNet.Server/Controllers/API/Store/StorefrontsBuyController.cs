@@ -459,8 +459,9 @@ public class StorefrontsBuyController(
             return NotFound();
         if (req.Count is < 1 or > maxAtOnce) return BadRequest(new { Error = "invalid_count" });
 
-        // As in BuyItem: two of these at once wait for each other here.
-        await using var tx = await db.BeginForPlayerAsync(pid);
+        // As in BuyItem: two of these at once wait for each other here, also
+        // when two players fill up the same button.
+        await using var tx = await db.BeginForPlayerAsync(pid, req.CreatorPlayerId);
         var price = RecRoomPlus.PriceFor(item.Price, Tokens) * req.Count;
         if (req.RequestedPrice is { } shown && shown < price) return Conflict(new { Error = "price_changed" });
         var balance = await level.GetBalanceAsync(pid, Tokens);
