@@ -454,11 +454,12 @@ server's values and the page. The Quest build doesn't have this yet.
 
 Always on in the PC mod:
 
-- **Nothing counts what you do.** The game's usage statistics, its record of
+- **No usage tracking.** The game's usage statistics, its record of
   A/B tests, its reports to `data/event` and `data/heartbeat`, Gamesight and
   Unity's statistics and crash reports are stopped where they start. No DorkNet
   server reads them, and writing their queue to disk held the game still for up
-  to half a second.
+  to half a second. One report is left: Gamesight's "App Launch" at the start. It
+  goes to the DorkNet server you play on, which does nothing with it.
 - Making a room while you stand in one whose circuits didn't load no longer ends
   in "Unknown error" although the room was made.
 - Codes and links that take you somewhere, friend codes among them, also work
