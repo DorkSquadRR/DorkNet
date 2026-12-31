@@ -24,6 +24,13 @@ public class AccountDeletionService(
     {
         player.DeletionRequestedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
+        // Sign-ins that were prepared before and not used yet would take the
+        // request back.
+        var approved = $"|{player.Id}";
+        await db.PlayerSettings
+            .Where(s => (s.PlayerId == player.Id && s.Key == Controllers.Accounts.AccountsController.RemoteLoginTokenKey)
+                        || (s.Key.StartsWith(DeviceAuthorizations.KeyPrefix) && s.Value.EndsWith(approved)))
+            .ExecuteDeleteAsync();
         logger.LogInformation("[accounts] {Id} ({Username}) will be deleted on {When:u} unless they sign in again",
             player.Id, player.Username, player.DeletionRequestedAt + Grace);
         await SignOutAsync(player.Id);
