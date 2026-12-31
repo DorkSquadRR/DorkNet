@@ -47,6 +47,17 @@ public class BanCheckMiddleware(RequestDelegate next)
     /// <summary>These lead into rooms, with any verb.</summary>
     private static readonly PathString[] Rooms = ["/matchmake", "/goto"];
 
+    /// <summary>The game changes a few things with GET. Those aren't reading.</summary>
+    private static readonly PathString[] ChangingGets =
+    [
+        "/api/relationships/v1", "/api/relationships/v2/sendfriendrequest", "/api/relationships/v2/acceptfriendrequest",
+        "/api/relationships/v2/removefriend", "/api/relationships/v2/addfriend",
+        "/api/inventions/v1/update", "/api/inventions/v1/delete", "/api/inventions/v1/unpublish", "/api/inventions/v3/publish",
+        "/api/roomCurrencies/v2/purchase", "/api/storefronts/v1/buyRoomKey", "/api/storefronts/v2/buyInvention",
+        "/api/storefronts/v1/buyForFreeGiftButton", "/api/storefronts/v1/buyProgressionEventXpBoost",
+        "/api/storefronts/v1/buyPurchaseReminder",
+    ];
+
     public async Task InvokeAsync(HttpContext ctx, DorkNetDbContext db)
     {
         if (ControllerBaseExtensions.CurrentPlayerId(ctx.User) is not long playerId)
@@ -85,6 +96,6 @@ public class BanCheckMiddleware(RequestDelegate next)
         if (path.StartsWithSegments("/roominstance") && value.EndsWith("/reportjoinresult", StringComparison.OrdinalIgnoreCase))
             return true;
         return (HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method) || HttpMethods.IsOptions(request.Method))
-               && !Rooms.Any(area => path.StartsWithSegments(area));
+               && !Rooms.Concat(ChangingGets).Any(area => path.StartsWithSegments(area));
     }
 }
