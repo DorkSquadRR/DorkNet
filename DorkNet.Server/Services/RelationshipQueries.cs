@@ -100,6 +100,21 @@ public static class RelationshipQueries
     /// "unignore" there lasts. Returns the new (blocker, blocked) pairs.</summary>
     public static async Task<List<(long Blocker, long Blocked)>> ApplyPlatformBlocksAsync(DorkNetDbContext db, long playerId)
     {
+        for (var again = false; ; again = true)
+        {
+            try { return await AddPlatformBlocksAsync(db, playerId); }
+            catch (DbUpdateException) when (!again)
+            {
+                // Both players signed in at once and the other one's sign-in
+                // wrote the same row first: look again at what is missing.
+                foreach (var entry in db.ChangeTracker.Entries<RelationshipEntity>().Where(e => e.State == EntityState.Added).ToList())
+                    entry.State = EntityState.Detached;
+            }
+        }
+    }
+
+    private static async Task<List<(long Blocker, long Blocked)>> AddPlatformBlocksAsync(DorkNetDbContext db, long playerId)
+    {
         var pairs = await (
             from block in db.PlatformIgnores
             join player in db.Players

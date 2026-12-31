@@ -45,16 +45,21 @@ public sealed class AccountSettings2023Tests(DorkNetServerFactory factory) : ICl
         Assert.Equal(0, await DeleteDueAsync(DateTime.UtcNow.AddDays(31)));
         Assert.Null(await PlayerAsync(player.Id, p => p.DeletionRequestedAt));
 
-        // A game that is still running can't take it back by renewing its session.
+        // A game that is still running can't take it back: not by renewing its
+        // session, and not with a sign-in for another device.
         var refresh = string.Empty;
         await InScopeAsync(s =>
         {
             refresh = s.GetRequiredService<AuthService>().GenerateTokenPair(player.Id).RefreshToken;
             return Task.CompletedTask;
         });
+        var prepared = (await player.FormAsync(HttpMethod.Post, "accounts", "account/me/createlogintoken")).Body.GetString();
         Assert.Equal(200, (await player.SendAsync(HttpMethod.Delete, "accounts", "account/me", null)).Status);
         Assert.Equal(400, (await player.FormAsync(HttpMethod.Post, "auth", "connect/token",
             ("grant_type", "refresh_token"), ("refresh_token", refresh))).Status);
+        Assert.Equal(400, (await player.FormAsync(HttpMethod.Post, "auth", "connect/token",
+            ("grant_type", "login_token"), ("account_id", player.Id), ("login_token", prepared))).Status);
+        Assert.Equal(401, (await player.FormAsync(HttpMethod.Post, "accounts", "account/me/createlogintoken")).Status);
         Assert.NotNull(await PlayerAsync(player.Id, p => p.DeletionRequestedAt));
 
         // Signing in does, and then the session can be renewed again.
