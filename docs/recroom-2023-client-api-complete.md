@@ -560,10 +560,13 @@ in the game only sends: the name server's `/`; `gameconfigs/v1/all`,
 
 From then on `HTTPManager.OnSendingHeaders` (`PAPLNIPKAMG.KPBOHOBOHLB`) adds
 `Authorization: Bearer` to each request whose host is in the name server's list,
-the CDN included. So the CDN asks for it too: `room/`, `data/`, `invention/` and
-`unity_assets/` answer 401 to anybody else, and `Cache-Control: private` keeps them
-out of shared caches. Pictures, videos (Unity's VideoPlayer sends no login),
-`config/LoadingScreenTipData` and `sigs/` are open.
+**except Images, CDN and Strings** (`OFDONCPGFIP.FMKKFFNMJPO` leaves out services 5,
+6 and 24 when `HGLKFGNLFFF` builds the list). So `cdn` must never ask for a login:
+a 401 on `room/` means nobody can enter any room, not even their dorm. `room/`,
+`data/`, `invention/` and `unity_assets/` are sent with `Cache-Control: private` to
+keep them out of shared caches, and the same files on `storage`, `data` and `img`,
+where the game doesn't fetch them, do need a login. To keep strangers off the `cdn`
+host, use the key described in [deploy.md](deploy.md#keeping-strangers-out).
 
 What the server no longer takes the game's word for:
 

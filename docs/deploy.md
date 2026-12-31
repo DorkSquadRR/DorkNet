@@ -147,21 +147,15 @@ traffic should go to `http://gateway:8080`.
 
 ### Keeping strangers out
 
-The server only answers signed-in players, on the CDN hosts as well: room,
-invention and recording files need the login the game sends with every
-request. Pictures, videos and the loading tips are open. Room files are sent
-with `Cache-Control: private`, so don't add a cache rule that overrides it.
+The server only answers signed-in players. Open are signing in, what the game
+asks before that, what the website shows (`OpenRequestsTests` has the list), and
+the `cdn` host: the game sends no login there, so room, invention and recording
+files go out to whoever knows a file's name. They are sent with `Cache-Control: private`; don't
+add a cache rule that overrides it. Don't block requests to `cdn` that come
+without an `Authorization` header either, in Cloudflare or in the server: the
+game's own requests look like that, and nobody could enter a room.
 
-To stop such requests before they reach the server, add a WAF custom rule in
-Cloudflare (Security rules, action Block):
-
-```text
-http.host eq "cdn.yourdomain.com"
-and (starts_with(http.request.uri.path, "/room/")
-  or starts_with(http.request.uri.path, "/invention/")
-  or starts_with(http.request.uri.path, "/unity_assets/"))
-and not any(http.request.headers.names[*] eq "authorization")
-```
+What closes that host is the key in the next section.
 
 ### Only our own clients
 
@@ -699,6 +693,14 @@ in the database (`PlexProgress`), separately for each Plex server, and goes when
 Cloudflare: a Cache Rule with *Bypass cache*). Responses say
 `Cache-Control: private, no-store`, but a cache-everything rule can override
 that. Check your provider's terms too: some plans restrict serving video.
+
+---
+
+## Room archive
+
+Optional. Lets admins import rooms from a folder on an SFTP server. The settings
+are `RoomArchive__*`, and the login is a Docker secret or a mounted file under
+`/run/secrets/`: [room-archive.md](room-archive.md#1-connecting-it).
 
 ---
 
