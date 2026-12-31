@@ -33,7 +33,7 @@ public static class RelationshipQueries
 
     /// <summary>True when <paramref name="username"/> is still an
     /// auto-generated placeholder name (<c>Player_</c> followed by digits
-    /// only — see <c>PlayerService.GenerateUsername</c>). These are accounts
+    /// only — see <c>PlayerService.FreeUsernameAsync</c>). These are accounts
     /// that never set a real username; the global-friends toggle hides them
     /// from the synthesized "everyone" list so they don't clutter it. A
     /// genuine Friend row still surfaces them — only the synthetic pairing is
