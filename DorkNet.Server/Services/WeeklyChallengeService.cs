@@ -59,13 +59,17 @@ public sealed class WeeklyChallengeService(
         var challenge = weekly.Challenges.FirstOrDefault(c => ChallengeId(week, c.Index) == challengeId);
         if (challenge is null) return null;
 
-        var row = await db.ObjectiveRowAsync(playerId, KeyPrefix(week) + challenge.Index);
-        if (!row.IsCompleted)
+        await using (var tx = await db.BeginForPlayerAsync(playerId))
         {
-            // Counts only go up, whatever order two reports arrive in.
-            row.Progress = Math.Max(row.Progress, CountIn(config));
-            if (complete) (row.IsCompleted, row.ClearedAt) = (true, DateTime.UtcNow);
-            await db.SaveChangesAsync();
+            var row = await db.ObjectiveRowAsync(playerId, KeyPrefix(week) + challenge.Index);
+            if (!row.IsCompleted)
+            {
+                // Counts only go up, whatever order two reports arrive in.
+                row.Progress = Math.Max(row.Progress, CountIn(config));
+                if (complete) (row.IsCompleted, row.ClearedAt) = (true, DateTime.UtcNow);
+                await db.SaveChangesAsync();
+            }
+            await tx.CommitAsync();
         }
 
         var state = await GetAsync(playerId, week);

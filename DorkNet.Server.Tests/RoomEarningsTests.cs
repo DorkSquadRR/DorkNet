@@ -200,6 +200,49 @@ public sealed class RoomEarningsTests(DorkNetServerFactory factory) : IClassFixt
             new(fields.ToDictionary(f => f.Key, f => f.Value));
     }
 
+    [Fact]
+    public async Task Only_those_who_run_the_room_hand_out_its_currency()
+    {
+        var shop = await OpenAsync(price: 10);
+        var other = await OpenAsync(price: 10);
+        var (shells, theirs) = (await CurrencyAsync(shop), await CurrencyAsync(other));
+
+        // One that isn't allowed doesn't cost the others theirs.
+        var answers = await AwardAsync(shop.CoOwner, (theirs, 5), (shells, 5), (Guid.NewGuid(), 5), (shells, 2));
+        Assert.Equal(["forbidden", null, "currency_not_found", null], answers!);
+        Assert.Equal(7, await HasAsync(shells));
+        Assert.Equal(0, await HasAsync(theirs));
+
+        Assert.Equal(["forbidden"], (await AwardAsync(shop.Buyer, (shells, 100)))!);
+        Assert.Null(await AwardAsync(shop.Owner, [.. Enumerable.Repeat((shells, 1L), 501)]));
+        Assert.Equal(7, await HasAsync(shells));
+
+        async Task<Guid> CurrencyAsync(Shop of)
+        {
+            await using var scope = factory.Services.CreateAsyncScope();
+            return await scope.ServiceProvider.GetRequiredService<DorkNetDbContext>().RoomCurrencies
+                .Where(c => c.RoomId == of.RoomId).Select(c => c.PublicId).SingleAsync();
+        }
+        async Task<long> HasAsync(Guid currency)
+        {
+            await using var scope = factory.Services.CreateAsyncScope();
+            var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+            return await db.RoomCurrencyBalances.Where(b => b.PlayerId == shop.Buyer.PlayerId
+                && db.RoomCurrencies.Any(c => c.Id == b.RoomCurrencyId && c.PublicId == currency)).SumAsync(b => b.Balance);
+        }
+        async Task<List<string?>?> AwardAsync(GameClientSession who, params (Guid Currency, long Amount)[] awards)
+        {
+            using var client = Client(who, "api");
+            using var answer = await client.PostAsJsonAsync("/api/roomcurrencies/v1/awardCurrency/bulk", awards.Select(a =>
+                new { CurrencyId = a.Currency, RecipientId = shop.Buyer.PlayerId, a.Amount, TransactionId = Guid.NewGuid() }));
+            if (answer.StatusCode == HttpStatusCode.BadRequest) return null;
+            answer.EnsureSuccessStatusCode();
+            return (await answer.Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray()
+                .Select(a => (TestHelpers.Prop(a, "Success").GetBoolean(), TestHelpers.Prop(a, "Error").GetString()))
+                .Select(a => a.Item1 ? null : a.Item2).ToList();
+        }
+    }
+
     private async Task<Shop> OpenAsync(int price)
     {
         using var setup = Client(null, "api");
