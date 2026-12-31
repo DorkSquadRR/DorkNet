@@ -114,6 +114,20 @@ public sealed class BackpackAndChallenges2023Tests(DorkNetServerFactory factory)
         Assert.True(Prop(offered, "IsTransferable").GetBoolean());
         Assert.Empty((await visitor.GetAsync("api", $"api/consumables/v1/getTransferable/{friend.Id}")).Body.EnumerateArray());
 
+        // Two players who fill the same new button at once.
+        const string other = "consumable-headpotionconsumable-dkmode";
+        var potion = await factory.DbAsync(db => db.StoreItems.AsNoTracking().SingleAsync(i => i.Slug == other));
+        foreach (var payer in new[] { friend, visitor })
+        {
+            await factory.DbAsync(db => db.CurrencyBalances.Where(b => b.PlayerId == payer.Id && b.CurrencyType == 2).ExecuteDeleteAsync());
+            await factory.AddAsync(new CurrencyBalanceEntity { PlayerId = payer.Id, CurrencyType = 2, Balance = potion.Price, UpdatedAt = DateTime.UtcNow });
+        }
+        await Task.WhenAll(new[] { friend, visitor }.Select(async payer => Assert.True(Prop((await payer.JsonAsync(HttpMethod.Post, "api",
+            "api/storefronts/v1/buyForFreeGiftButton", new { PurchasableItemId = potion.Id, Count = 1, RequestedPrice = potion.Price, CreatorPlayerId = creator.Id })).Body,
+            "success").GetBoolean())));
+        Assert.Equal(2, await factory.DbAsync(db => db.FreeGiftStock.Where(s => s.PlayerId == creator.Id && s.ItemSlug == other).Select(s => s.Quantity).SingleAsync()));
+        await factory.DbAsync(db => db.FreeGiftStock.Where(s => s.PlayerId == creator.Id && s.ItemSlug == other).ExecuteDeleteAsync());
+
         // Only in a room of theirs, and only while there are any.
         Assert.False(await TakeAsync());
         var room = await factory.AddAsync(new RoomEntity { Name = $"Gifts{Guid.NewGuid():N}"[..20], CreatorPlayerId = creator.Id, Accessibility = 1 });
