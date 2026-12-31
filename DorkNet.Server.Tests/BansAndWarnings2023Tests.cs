@@ -1,7 +1,9 @@
 using System.Text.Json;
+using DorkNet.Server.Controllers.Match;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DorkNet.Server.Tests;
 
@@ -61,6 +63,57 @@ public sealed class BansAndWarnings2023Tests(DorkNetServerFactory factory) : ICl
         Assert.Equal(403, (await player.FormAsync(HttpMethod.Put, "accounts", "account/me/displayname", ("displayName", "Free"))).Status);
         Assert.Equal(403, (await player.FormAsync(HttpMethod.Post, "api", "api/messages/v2/send",
             ("ToPlayerId", moderator.Id), ("Type", 30), ("Data", "hi"))).Status);
+
+        // The game asks for these with GET, but they change something.
+        foreach (var path in new[]
+        {
+            $"api/relationships/v2/sendfriendrequest?id={moderator.Id}", $"api/relationships/v2/addfriend?id={moderator.Id}",
+            "api/relationships/v1/addfriendwithcode?code=ABC", "api/inventions/v3/publish?inventionId=1",
+            "api/storefronts/v2/buyInvention?inventionId=1", "api/roomCurrencies/v2/purchase?id=1",
+        })
+            Assert.Equal(403, (await player.GetAsync("api", path)).Status);
+        Assert.Equal(200, (await player.GetAsync("api", "api/relationships/v2/get")).Status);
+    }
+
+    [Fact]
+    public async Task A_ban_takes_the_player_out_of_the_room_even_if_the_game_stays_connected()
+    {
+        using var moderator = await ModeratorAsync();
+        using var player = await TestPlayer.SignInAsync(factory);
+        await player.FormAsync(HttpMethod.Post, "match", "player/login");
+        Assert.Equal(200, (await player.FormAsync(HttpMethod.Post, "match", "matchmake/dorm")).Status);
+        var dorm = await HereAsync();
+        var elsewhere = await factory.DbAsync(db => db.Rooms.Where(r => !r.IsDormRoom).Select(r => r.Id).FirstAsync());
+        factory.Services.GetRequiredService<JoinTimeoutService>().Cancel(player.Id, "test");
+        factory.Services.GetRequiredService<PlayerPresenceService>().SetRoom(player.Id,
+            new RoomInstanceDto { RoomId = elsewhere, RoomInstanceId = 4711, Name = "Elsewhere" });
+        Assert.Equal(elsewhere, await HereAsync());
+
+        await BanAsync(moderator, player);
+        Assert.Equal(dorm, await HereAsync());
+        Assert.Equal(dorm, await HereAsync());
+
+        async Task<long> HereAsync() => TestHelpers.Prop(TestHelpers.Prop((await player.FormAsync(
+            HttpMethod.Post, "match", "player/heartbeat", ("LoginLock", ""))).Body, "roomInstance"), "roomId").GetInt64();
+    }
+
+    [Fact]
+    public async Task Somebody_blocked_on_Steam_is_ignored_as_soon_as_they_sign_in()
+    {
+        var (server, hub) = CapturingHubContext.Attach(factory);
+        using var _ = server;
+        using var blocker = await TestPlayer.SignInAsync(server, factory.ApexDomain);
+        using var blocked = await TestPlayer.SignInAsync(server, factory.ApexDomain);
+        var them = await factory.DbAsync(db => db.Players.Where(p => p.Id == blocked.Id)
+            .Select(p => new { p.LastPlatform, p.LastPlatformId, p.DeviceId }).SingleAsync());
+        await factory.AddAsync(new PlatformIgnoreEntity { PlayerId = blocker.Id, Platform = them.LastPlatform, PlatformUserId = them.LastPlatformId! });
+
+        for (var i = 0; i < 2; i++)
+            Assert.Equal(200, (await blocked.FormAsync(HttpMethod.Post, "auth", "connect/token",
+                ("grant_type", "cached_login"), ("account_id", blocked.Id), ("device_id", them.DeviceId))).Status);
+        Assert.True(await factory.DbAsync(db => db.Relationships.Where(r => r.RequesterId == blocker.Id && r.TargetId == blocked.Id)
+            .Select(r => r.Ignored).SingleAsync()));
+        Assert.Single(hub.To(CapturingHubContext.PlayerGroup(blocker.Id), "50"));
     }
 
     [Fact]
@@ -95,10 +148,13 @@ public sealed class BansAndWarnings2023Tests(DorkNetServerFactory factory) : ICl
         await factory.AddAsync(
             new PlayerSettingEntity { PlayerId = player.Id, Key = "warning:1", Value = "Old one|2|2026-01-02T03:04:05.0000000Z|true" },
             new PlayerSettingEntity { PlayerId = player.Id, Key = "warning:2", Value = "New one|2|2026-02-02T03:04:05.0000000Z|false" },
-            new PlayerSettingEntity { PlayerId = player.Id, Key = "password_recovery_code", Value = "123456|x" });
+            new PlayerSettingEntity { PlayerId = player.Id, Key = "password_recovery_code", Value = "123456|x" },
+            new PlayerSettingEntity { PlayerId = player.Id, Key = "warning:3", Value = new string('x', 999) + "\U0001F600 and more" });
         await factory.DbAsync(async db => { await ModerationBlocks.MoveSettingsAsync(db); return 0; });
 
         Assert.Equal("New one", (await player.GetAsync("api", Details)).Body.GetProperty("Message").GetString());
+        // Postgres takes neither more than 1000 characters nor half an emoji.
+        Assert.True(await factory.DbAsync(db => db.PlayerWarnings.AnyAsync(w => w.PlayerId == player.Id && w.DisplayReason == new string('x', 999))));
         Assert.False(await factory.DbAsync(db => db.PlayerSettings.AnyAsync(s => s.PlayerId == player.Id
             && (s.Key.StartsWith("warning:") || s.Key == "password_recovery_code"))));
     }

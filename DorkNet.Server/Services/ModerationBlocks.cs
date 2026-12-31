@@ -84,7 +84,7 @@ public static class ModerationBlocks
             db.PlayerWarnings.Add(new PlayerWarningEntity
             {
                 PlayerId = row.PlayerId,
-                DisplayReason = parts[0],
+                DisplayReason = Short(parts[0]), // a setting may be longer than a warning
                 ReportCategory = int.TryParse(parts.ElementAtOrDefault(1), out var category) ? category : 0,
                 CreatedAt = created,
                 AcknowledgedAt = parts.ElementAtOrDefault(3) == "true" ? created : null,

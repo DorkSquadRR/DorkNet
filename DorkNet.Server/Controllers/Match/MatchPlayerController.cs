@@ -162,7 +162,8 @@ public class MatchPlayerController(
         // an HTTP 401 mid-heartbeat.
         var playerId = TryGetCurrentPlayerId();
         var room = await GetPresenceRoomForResponseAsync(playerId);
-        if (room is not null && await entry.ActiveBans(room.RoomId).AnyAsync(b => b.BannedPlayerId == playerId))
+        if (room is not null && (await entry.ActiveBans(room.RoomId).AnyAsync(b => b.BannedPlayerId == playerId)
+                                 || await IsBannedOutsideDormAsync(playerId, room.RoomId)))
         {
             // The kick that comes with a ban is lost when the live connection
             // is down at that moment. The dorm in this answer does the same:
@@ -191,6 +192,12 @@ public class MatchPlayerController(
             RoomInstance = room,
         });
     }
+
+    /// <summary>A player who is banned from the whole server may only be in
+    /// their own dorm (<see cref="Auth.BanCheckMiddleware"/>).</summary>
+    private async Task<bool> IsBannedOutsideDormAsync(long playerId, long roomId) =>
+        await db.Players.AnyAsync(p => p.Id == playerId && p.BannedUntil > DateTime.UtcNow)
+        && !await db.Rooms.AnyAsync(r => r.Id == roomId && r.IsDormRoom && r.CreatorPlayerId == playerId);
 
     [HttpPut("/player/statusvisibility")]
     [Consumes("application/x-www-form-urlencoded", "multipart/form-data")]
