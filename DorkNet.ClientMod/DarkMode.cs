@@ -309,6 +309,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             {
                 Choices.Add(new Choice(contents, "DorkNet Theme", "Theme", new[] { "Light", "Dark", "DorkNet", "DorkNet Light" }, t => t.Current, (t, to) => t.Current = to));
                 if (OldLogin.CanPick) Choices.Add(new Choice(contents, "DorkNet Login", "Login screen", new[] { "New", "Old" }, _ => OldLogin.Picked, (_, to) => OldLogin.Picked = to));
+                if (OldPen.CanPick) Choices.Add(new Choice(contents, "DorkNet Maker Pen", "Maker Pen menus", new[] { "New", "Old" }, _ => OldPen.Picked, (_, to) => OldPen.Picked = to, () => OldPen.CanPick));
             }
             if (name.StartsWith(HomePage, StringComparison.Ordinal) && !Homes.Any(h => WatchUi.Same(h.Page, contents)))
                 Homes.Add(new Home(contents));
@@ -375,7 +376,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
 
     // ── The choice ────────────────────────────────────────────────────────
 
-    /// <summary>"Theme" or "Login screen", with a round button for each, at
+    /// <summary>"Theme", "Login screen" or "Maker Pen menus", with a round button for each, at
     /// the top of the UI section of the game's visual settings. Made from the
     /// one for graphics quality, which has a four-button row in the section
     /// above.</summary>
@@ -390,18 +391,24 @@ tiler    DialogPage                 eef6fa66 a9d3e400
         private readonly string[] _options;
         private readonly Func<Theme, int> _read;
         private readonly Action<Theme, int> _write;
+        private readonly Func<bool>? _can; // goes away while this says no
         private readonly object[] _buttons;
         private int? _shown;
         private float _look;
 
-        public Choice(object page, string name, string title, string[] options, Func<Theme, int> read, Action<Theme, int> write)
+        public Choice(object page, string name, string title, string[] options, Func<Theme, int> read, Action<Theme, int> write, Func<bool>? can = null)
         {
-            (Page, _name, _title, _options, _read, _write) = (page, name, title, options, read, write);
+            (Page, _name, _title, _options, _read, _write, _can) = (page, name, title, options, read, write, can);
             _buttons = new object[options.Length];
         }
 
         public void Update(Theme ui)
         {
+            if (_can is not null && !_can())
+            {
+                if (ui.Alive(_row)) ui.Show(_row!, false);
+                return;
+            }
             if (!ui.Alive(_row))
             {
                 // The game fills this page in a moment after it opens.

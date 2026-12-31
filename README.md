@@ -504,14 +504,17 @@ watch has the video page, but not these menus.
 
 ### The old Maker Pen menus
 
-With a Maker Pen in your hand, **F7** opens and closes the old palette, and **F6**
-swaps the small menu on the pen for the old one and back. The game still has both,
-but nothing opens them any more and parts of them had broken. The mod repairs the
-tabs, adds a **Shapes** page in place of the one that was removed, and puts the
-new menu's settings on the old **Settings** tab.
+**Settings > Visuals > Maker Pen menus** (**Settings > Experience** on the old watch)
+chooses between the game's own menus and those of 2022: the small menu on the pen,
+and the palette its **Open Palette** button opens. It changes at once and is off
+until you pick it. The game still has both old menus, but nothing opens them any
+more and parts of them had broken. The mod repairs the tabs, adds a **Shapes** page
+in place of the one that was removed, and puts the new menu's settings on the old
+**Settings** tab.
 
-`"OldMakerPen": false` in `dorknet-clientmod.json` turns the keys off. PC only,
-and only with a keyboard.
+`"OldMakerPen": false` in `dorknet-clientmod.json` takes the choice away. So does
+`"DarkMode": false` on the new watch, because that page is part of the themes. PC
+only.
 
 ### RRO quest team size (opt-in)
 

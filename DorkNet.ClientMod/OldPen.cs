@@ -1,7 +1,8 @@
-// The Maker Pen's menus of 2022: F7 opens and closes the old palette, F6 swaps
-// the small menu on the pen for the old one, both with the functions the game
-// itself still has for them. Repairs what broke in them since the game stopped
-// using them. Off with "OldMakerPen": false.
+// The Maker Pen's menus of 2022, for players who pick them in the watch's
+// settings: the small menu on the pen, and the palette its "Open Palette" button
+// opens, both with the functions the game itself still has for them. Repairs
+// what broke in them since the game stopped using them. Off with
+// "OldMakerPen": false.
 using System;
 using System.Reflection;
 
@@ -10,53 +11,89 @@ namespace DorkNet.ClientMod;
 internal static class OldPen
 {
     private const int Gadgets = 3; // MakerPenPaletteMainScreen's tabs
+    private const string Setting = "DorkNet.MakerPenMenus"; // with the game's own settings: 0 new, 1 old
+    private const int TooManyFailures = 5; // one after another, which is as many frames
 
     private static bool _ready, _off;
-    private static object? _key, _smallKey;
+    private static int? _picked;
+    private static int _failures;
+    private static bool _worked; // this frame, up to Late
     private static bool _small, _smallShown;
     private static long _smallLook;
-    private static MethodInfo? _pressed, _pen;
+    private static MethodInfo? _pen;
     private static long _look;
     private static string? _last;
+
+    /// <summary>The old menus can be picked.</summary>
+    public static bool CanPick => _ready && !_off;
+
+    /// <summary>0 the game's own menus, 1 those of 2022. Counts at once, also
+    /// for a pen in the hand.</summary>
+    public static int Picked
+    {
+        get => _picked ??= (float)OldPenShapes.Ui().ReadSetting.Invoke(null, new object[] { Setting, 0f })! > 0.5f ? 1 : 0;
+        set
+        {
+            _picked = value == 1 ? 1 : 0;
+            OldPenShapes.Ui().WriteSetting.Invoke(null, new object[] { Setting, (float)_picked });
+            OldPenShapes.Ui().SaveSettings.Invoke(null, null);
+        }
+    }
 
     public static void Tick()
     {
         if (_off) return;
+        _worked = false;
         try
         {
             if (!_ready)
             {
-                var keys = Mod.ResolveType("UnityEngine.KeyCode");
-                var input = Mod.ResolveType("UnityEngine.Input");
-                if (keys is null || input is null) return;
+                if (Mod.ResolveType("RRUI.Data.MakerPenHomeScreenModelController") is not { } menus) return; // the game's code isn't loaded yet
+                _pen = menus.GetMethod("ALLIJJAGDDC", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                _off = _pen is null;
+                var picked = _off ? 0 : Picked;
                 _ready = true;
-                _key = Enum.Parse(keys, "F7");
-                _smallKey = Enum.Parse(keys, "F6");
-                _pressed = input.GetMethod("GetKeyDown", new[] { keys });
-                _pen = Mod.ResolveType("RRUI.Data.MakerPenHomeScreenModelController")?.GetMethod("ALLIJJAGDDC", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-                Mod.Log.Msg($"[old-pen] {(_pressed is null || _pen is null ? $"can't work: key={_pressed is not null} pen={_pen is not null}" : "ready: hold a Maker Pen and press F7 for the palette, F6 for the small menu")}");
-                _off = _pressed is null || _pen is null;
+                Mod.Log.Msg($"[old-pen] {(_off ? "off: this game version has no way to the pen in the hand" : $"ready: Settings > Maker Pen menus, now {(picked == 1 ? "old" : "new")}")}");
                 return;
             }
-            if (_pressed!.Invoke(null, new[] { _key }) is true) Toggle();
-            if (_pressed.Invoke(null, new[] { _smallKey }) is true) ToggleSmall();
+            if (Picked == 1) _small = true;
+            else if (_small) NewSmall();
             if (_small) WatchSmall();
             if (_look != 0) Watch();
+            _worked = true;
         }
-        catch (Exception ex) { _look = 0; Say("failed", ex); }
+        catch (Exception ex) { Failed("failed", ex); }
+    }
+
+    /// <summary>After all scripts of a frame, before it is drawn.</summary>
+    public static void Late()
+    {
+        if (_off) return;
+        try
+        {
+            if (_look != 0) Tidy();
+            if (_worked) _failures = 0;
+        }
+        catch (Exception ex) { Failed("tidying the tabs", ex); }
+    }
+
+    private static void Failed(string what, Exception ex)
+    {
+        _look = 0;
+        Say(what, ex);
+        if (++_failures >= TooManyFailures) GiveUp();
+    }
+
+    // It would fail in every frame from now on, and a pen without any menu is of no use.
+    private static void GiveUp()
+    {
+        _off = true;
+        Mod.Log.Warning("[old-pen] back to the new menus until the game starts again");
+        if (_small) NewSmall();
     }
 
     private static object? Pen() => _pen!.Invoke(null, null);
     private static bool Open(object pen) => Get(Get(pen, "paletteMenu"), "IsMenuVisible") is true;
-
-    private static void Toggle()
-    {
-        if (Pen() is not { } pen) { Mod.Log.Msg("[old-pen] no Maker Pen of yours found"); return; }
-        var open = Open(pen);
-        Mod.Log.Msg($"[old-pen] F7: the old palette is {(open ? "open, closing" : "closed, opening")}");
-        Call(pen, open ? "AuthorityHidePaletteMenu" : "AuthorityShowPaletteMenu");
-        if (open) { _last = null; _look = 0; } else Begin();
-    }
 
     private static void Begin()
     {
@@ -68,8 +105,8 @@ internal static class OldPen
     // ── The small menu on the pen ─────────────────────────────────────────
     // The game still makes it for every pen. When the pen's menu opens, though,
     // it calls a function the pen left there, which shows the new menu; with no
-    // such function it shows its own page, the old one. So F6 takes that away,
-    // and gives it back.
+    // such function it shows its own page, the old one. So the old menus take that
+    // away, and the new ones get it back.
 
     private static object? _smallPen, _shows;
     private static readonly System.Collections.Generic.List<object> TurnedOn = new();
@@ -77,15 +114,7 @@ internal static class OldPen
     private static object? Projector(object? pen) => Get(Get(pen, "Tool"), "MenuProjector");
     private static bool On(object? node) => Get(Get(node, "gameObject"), "activeInHierarchy") is true;
 
-    private static void ToggleSmall()
-    {
-        if (_small) { NewSmall(); return; }
-        if (Pen() is not { } pen || Projector(pen) is null) { Mod.Log.Msg("[old-pen] F6: no Maker Pen of yours with a menu found"); return; }
-        _small = true;
-        OldSmall(pen, true);
-    }
-
-    private static void OldSmall(object pen, bool open)
+    private static void OldSmall(object pen)
     {
         var projector = Projector(pen)!;
         Mod.Log.Msg($"[old-pen] the old small menu for this pen; its page: {Name(Get(pen, "MainScreen"))}");
@@ -98,30 +127,49 @@ internal static class OldPen
         _shows = Get(projector, "GFLKLAFNEEM");
         Method(projector, "SetCustomSetChildrenActiveBehaviour").Invoke(projector, new object?[] { null });
         if (_shows is null) Mod.Log.Msg("[old-pen] the pen had left no function there");
-        if (open) Call(projector, "OpenMenu");
-        _smallLook = open ? Environment.TickCount64 + 400 : 0;
+        _smallLook = 0;
     }
 
     private static void NewSmall()
     {
         _small = false;
+        Try("closing the palette", () => { if (Pen() is { } held && Open(held)) Call(held, "AuthorityHidePaletteMenu"); });
+        GiveBack();
+        foreach (var (node, size) in Shrunk)
+            Try("showing the new menu", () => { if (OldPenShapes.Alive(node)) Resize(node, size); });
+        Shrunk.Clear();
+        Mod.Log.Msg("[old-pen] back to the new menus");
+    }
+
+    // The pen gets its new menu back: when that is picked, and when another pen is taken instead.
+    // Each step for itself, because nothing tries again if one fails.
+    private static void GiveBack()
+    {
         _smallLook = 0;
-        if (OldPenShapes.Alive(_smallPen) && Projector(_smallPen) is { } projector)
+        _smallShown = false;
+        var pen = _smallPen;
+        var shows = _shows;
+        _smallPen = _shows = null;
+        object? projector = null;
+        Try("finding the pen", () => projector = OldPenShapes.Alive(pen) ? Projector(pen) : null);
+        if (projector is not null)
         {
-            if (Get(projector, "IsMenuVisible") is true) Call(projector, "CloseMenu");
-            foreach (var go in TurnedOn) if (OldPenShapes.Alive(go)) Activate(go, false);
-            if (_shows is not null) Method(projector, "SetCustomSetChildrenActiveBehaviour").Invoke(projector, new[] { _shows });
+            Try("closing the small menu", () => { if (Get(projector, "IsMenuVisible") is true) Call(projector, "CloseMenu"); });
+            foreach (var go in TurnedOn) Try("hiding the old menu", () => { if (OldPenShapes.Alive(go)) Activate(go, false); });
+            if (shows is not null)
+                Try("giving the function back", () => Method(projector, "SetCustomSetChildrenActiveBehaviour").Invoke(projector, new[] { shows }));
             // Closing the old menu turned these off, and the new one never turns them on.
-            foreach (var (root, on) in Roots)
-                Activate(root, on);
+            foreach (var (root, on) in Roots) Try("turning the menu on", () => { if (OldPenShapes.Alive(root)) Activate(root, on); });
         }
         Roots.Clear();
         TurnedOn.Clear();
-        foreach (var (node, size) in Shrunk) if (OldPenShapes.Alive(node)) Resize(node, size);
-        Shrunk.Clear();
-        if (OldPenShapes.Alive(_smallPen)) Call(_smallPen!, "AuthorityRestoreTetheredMenus");
-        _smallPen = _shows = null;
-        Mod.Log.Msg("[old-pen] F6: back to the new small menu");
+        Try("restoring the menus", () => { if (OldPenShapes.Alive(pen)) Call(pen!, "AuthorityRestoreTetheredMenus"); });
+    }
+
+    private static void Try(string what, Action step)
+    {
+        try { step(); }
+        catch (Exception ex) { Say(what, ex); }
     }
 
     // What the pen's menu hangs under, and whether that was on for the new menu.
@@ -157,7 +205,7 @@ internal static class OldPen
     private static void WatchSmall()
     {
         if (Pen() is not { } pen || Projector(pen) is not { } projector) return; // put away: once there is one again
-        if (!OldPenShapes.Alive(_smallPen) || Game.Pointer(_smallPen!) != Game.Pointer(pen)) { TurnedOn.Clear(); OldSmall(pen, false); }
+        if (!OldPenShapes.Alive(_smallPen) || Game.Pointer(_smallPen!) != Game.Pointer(pen)) { GiveBack(); OldSmall(pen); }
         ShrinkNew(pen);
         var visible = Get(projector, "IsMenuVisible") is true;
         if (visible != _smallShown)
@@ -183,7 +231,7 @@ internal static class OldPen
             Mod.Log.Msg($"[old-pen] the small menu now: menu on {On(menu)}, on the pen {Get(projector, "IsAttachedToTool")}, page on {On(page)}"
                 + $"{(off.Count == 0 ? "" : ", after turning on " + string.Join(", ", off))}; at {(menu is null ? "-" : Get(Get(menu, "transform"), "position"))}, pen at {Get(Get(pen, "transform"), "position")}");
         }
-        // Its own button opens the palette without F7.
+        // Its own button opens the palette.
         if (_look == 0 && Open(pen)) { Mod.Log.Msg("[old-pen] the palette was opened from the small menu"); Begin(); }
     }
 
@@ -191,14 +239,6 @@ internal static class OldPen
     {
         OldPenShapes.Prepare(main);
         if (OldPenShapes.Done(main)) OldPenSettings.Prepare(main);
-    }
-
-    /// <summary>After all scripts of a frame, before it is drawn.</summary>
-    public static void Late()
-    {
-        if (_look == 0) return;
-        try { Tidy(); }
-        catch (Exception ex) { _look = 0; Say("tidying the tabs", ex); }
     }
 
     // While it is open: some tab must be chosen, and only that one on.

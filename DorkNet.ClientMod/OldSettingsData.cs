@@ -14,7 +14,7 @@ internal enum OldSettingsKey
     // Experience
     PersonalSpace, IgnoreBubble, AppearOnlineTo, HeadBob, FriendsComeOnline, IComeOnline, TapToOpenWatch, WatchNotifications,
     NoGiftNotifications, AvoidJuniors, NoBubblesForFriends, FullBody, WatchSize, OutsideScrollbars, WatchScrollbarSide, ToolScrollbarSide,
-    TouchGrid, FadeCursor, QuickClicks, TutorialSubtitles, Theme, LoginScreen,
+    TouchGrid, FadeCursor, QuickClicks, TutorialSubtitles, Theme, LoginScreen, MakerPenMenus,
     // Watch notifications
     FriendRequests, FriendOnline, Cheers, Rooms, Invites, Subscriptions, Events, Clubs, CreatorFeedback, RoomNotifications,
     // Gameplay

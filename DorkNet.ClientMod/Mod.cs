@@ -203,7 +203,8 @@ public class Mod : MelonMod
         // as it always did. See SplitTests and SplitTestsPage.
         public static bool   SplitTests = true;
 
-        // The Maker Pen's menus of 2022 on F6 and F7. See OldPen.
+        // Let players pick the Maker Pen's menus of 2022 in the watch's
+        // settings. See OldPen.
         public static bool   OldMakerPen = true;
     }
     public override void OnInitializeMelon()
