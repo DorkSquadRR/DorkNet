@@ -194,7 +194,7 @@ their `id` from the list; a request can't name a path.
 | Request | Does |
 |---|---|
 | `GET /` | is it connected, is the converter there, how old is the list |
-| `GET /rooms?source=&q=&show=&page=` | 50 rooms a page; `show` is `ready`, `convert`, `missing`, `new` or `here` |
+| `GET /rooms?source=&q=&folder=&show=&page=` | 50 rooms a page; `folder` is one of the answer's `Folders`; `show` is `ready`, `convert`, `missing`, `new` or `here` |
 | `GET /rooms/all` | the same search, every usable room in short |
 | `GET /rooms/{id}`, `GET /rooms/{id}/picture` | one room with its other copies |
 | `GET /rooms.json` | the list |

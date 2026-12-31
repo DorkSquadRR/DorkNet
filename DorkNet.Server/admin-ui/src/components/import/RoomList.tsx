@@ -32,6 +32,7 @@ export function RoomList({ source, converter, busy, version, onStarted }: {
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const show = SHOWS.find(s => s.key === params.get('show'))?.key ?? 'all';
+  const folder = params.get('folder') ?? '';
   const page = Math.max(1, Number(params.get('page')) || 1);
   const [typed, setTyped] = useState(params.get('query') ?? '');
   const [query, setQuery] = useState(typed);
@@ -48,7 +49,7 @@ export function RoomList({ source, converter, busy, version, onStarted }: {
     return () => window.clearTimeout(id);
   });
 
-  const search = [sourceQuery(source), query && `q=${encodeURIComponent(query)}`, show !== 'all' && `show=${show}`].filter(Boolean).join('&');
+  const search = [sourceQuery(source), query && `q=${encodeURIComponent(query)}`, folder && `folder=${encodeURIComponent(folder)}`, show !== 'all' && `show=${show}`].filter(Boolean).join('&');
   const { data, error, stale, refresh } = useLive<RoomPage>(`/room-archive/rooms?${search}&page=${page - 1}`);
   useEffect(() => { void refresh(); }, [version, refresh]);
   const [chosen, setChosen] = useState<Map<string, Chosen>>(new Map());
@@ -82,6 +83,7 @@ export function RoomList({ source, converter, busy, version, onStarted }: {
           <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-400" />
           <input type="search" value={typed} onChange={e => setTyped(e.target.value)} placeholder="Name, text, tag, number or folder" aria-label="Find a room" className="input !pl-8" />
         </div>
+        <FolderFilter folders={data?.folders ?? []} value={folder} onChange={f => set({ folder: f })} />
         <Segmented label="Which rooms" options={SHOWS.map(s => ({ key: s.key, label: data ? `${s.label} ${data.counts[s.key].toLocaleString()}` : s.label }))} value={show} onChange={k => set({ show: k === 'all' ? '' : k })} />
       </div>
       <div className="flex min-h-[46px] flex-wrap items-center gap-2 border-t border-ink-800 px-3 py-2 text-[13px] sm:px-3.5">
@@ -95,7 +97,7 @@ export function RoomList({ source, converter, busy, version, onStarted }: {
       </div>
       {error && <LoadError what="the rooms" error={error} onRetry={refresh} className="m-3" />}
       {!data && !error && <Loading what="rooms" />}
-      {data && shown.length === 0 && <Empty title="No rooms found" blurb={query || show !== 'all' ? 'Try other words, or show all rooms.' : 'There is no room in here that can be imported.'} />}
+      {data && shown.length === 0 && <Empty title="No rooms found" blurb={query || folder || show !== 'all' ? 'Try other words or another folder, or show all rooms.' : 'There is no room in here that can be imported.'} />}
       {shown.length > 0 && (
         <div className={`table-scroll ${stale ? 'opacity-60' : ''}`}>
           <table className="data min-w-[860px]">
@@ -154,5 +156,21 @@ export function RoomList({ source, converter, busy, version, onStarted }: {
           onStarted={() => { setImporting(null); setDetails(null); change(m => m.clear()); onStarted(); }} />
       )}
     </div>
+  );
+}
+
+// The folders of the archive as a tree. People keep their rooms in a folder or
+// zip with their name.
+function FolderFilter({ folders, value, onChange }: { folders: RoomPage['folders']; value: string; onChange: (folder: string) => void }) {
+  if (folders.length === 0 && !value) return null;
+  return (
+    <select aria-label="Folder" value={value} onChange={e => onChange(e.target.value)} className={`input w-full sm:!w-[280px] ${value ? '!bg-tint font-semibold text-tint-text' : ''}`}>
+      <option value="">All folders</option>
+      {value && !folders.some(f => f.path === value) && <option value={value}>{value}</option>}
+      {folders.map(f => {
+        const parts = f.path.split('/');
+        return <option key={f.path} value={f.path}>{'\u00a0'.repeat(4 * (parts.length - 1))}{parts.at(-1)} ({f.rooms.toLocaleString()})</option>;
+      })}
+    </select>
   );
 }

@@ -57,6 +57,8 @@ export interface RoomPage {
   counts: Record<Show, number>;
   inventions: number;
   problems: string[];
+  /** Folders, and zips with several rooms. Each comes after the folder it is in. */
+  folders: Array<{ path: string; rooms: number }>;
   rooms: ListedRoom[];
 }
 

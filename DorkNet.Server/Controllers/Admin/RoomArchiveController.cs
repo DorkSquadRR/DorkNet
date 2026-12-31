@@ -44,13 +44,15 @@ public sealed class RoomArchiveController(
     }
 
     /// <param name="source">Empty for the archive, or the id of an uploaded zip.</param>
+    /// <param name="folder">Only rooms in this folder or zip of the archive, or below it.</param>
     /// <param name="show">"ready", "convert", "missing", "new" or "here".</param>
     [HttpGet("rooms")]
     public async Task<IActionResult> Rooms(
-        [FromQuery] string? source, [FromQuery] string? q, [FromQuery] string? show, [FromQuery] int page, CancellationToken ct)
+        [FromQuery] string? source, [FromQuery] string? q, [FromQuery] string? folder, [FromQuery] string? show, [FromQuery] int page,
+        CancellationToken ct)
     {
         if (await FindIndexAsync(source, ct) is not { } index) return NotFound(new { error = "no_list" });
-        var found = await SearchAsync(index, q, ct);
+        var found = await SearchAsync(index, q, folder, ct);
         var shown = found.Where(r => Shows(r, show)).ToList();
         return Ok(new
         {
@@ -67,6 +69,7 @@ public sealed class RoomArchiveController(
             },
             Inventions = FindUpload(source)?.Inventions.Count ?? 0,
             index.Problems,
+            Folders = Folders(index),
             Rooms = shown.Skip(Math.Max(0, page) * PageSize).Take(PageSize).Select(r => new
             {
                 r.Room.Id, r.Room.Name, r.Room.Description, r.Room.RoomId, r.Room.Path, r.Room.InZip, r.Room.LastSavedAt, r.Room.Bytes,
@@ -77,9 +80,10 @@ public sealed class RoomArchiveController(
 
     /// <summary>Every usable room the same search shows, for "choose all".</summary>
     [HttpGet("rooms/all")]
-    public async Task<IActionResult> All([FromQuery] string? source, [FromQuery] string? q, [FromQuery] string? show, CancellationToken ct) =>
+    public async Task<IActionResult> All(
+        [FromQuery] string? source, [FromQuery] string? q, [FromQuery] string? folder, [FromQuery] string? show, CancellationToken ct) =>
         await FindIndexAsync(source, ct) is { } index
-            ? Ok((await SearchAsync(index, q, ct)).Where(r => Shows(r, show) && r.Room.Problem is null).Select(r => new { r.Room.Id, r.Room.Name, r.Room.Needs, r.HereId }))
+            ? Ok((await SearchAsync(index, q, folder, ct)).Where(r => Shows(r, show) && r.Room.Problem is null).Select(r => new { r.Room.Id, r.Room.Name, r.Room.Needs, r.HereId }))
             : NotFound(new { error = "no_list" });
 
     [HttpGet("rooms/{id}")]
@@ -179,6 +183,7 @@ public sealed class RoomArchiveController(
 
     // ── The list ──────────────────────────────────────────────────────
 
+    private sealed record Folder(string Path, int Rooms);
     private sealed record Found(ArchivedRoom Room, int Copies, string? HereId);
 
     private UploadedZips.Upload? FindUpload(string? source) => Guid.TryParse(source, out var id) ? uploads.Find(id, AdminId) : null;
@@ -200,13 +205,40 @@ public sealed class RoomArchiveController(
         return Rank(a).CompareTo(Rank(b));
     });
 
-    private static List<(ArchivedRoom Room, int Copies)> Best(ArchiveIndex index) =>
-        index.Rooms.GroupBy(SameRoom).Select(g => (g.Order(BetterFirst).First(), g.Count())).ToList();
+    /// <summary>Every room once. With a folder, only the rooms that have a
+    /// copy in it, and then that copy.</summary>
+    private static List<(ArchivedRoom Room, int Copies)> Best(ArchiveIndex index, string? folder = null) =>
+        index.Rooms.GroupBy(SameRoom)
+            .Select(g => (Room: g.Where(r => IsIn(r, folder)).Order(BetterFirst).FirstOrDefault(), Copies: g.Count()))
+            .Where(r => r.Room is not null).Select(r => (r.Room!, r.Copies)).ToList();
 
-    private async Task<List<Found>> SearchAsync(ArchiveIndex index, string? q, CancellationToken ct)
+    private static bool IsIn(ArchivedRoom room, string? folder) =>
+        string.IsNullOrEmpty(folder) || room.Path == folder || room.Path.StartsWith(folder + "/", StringComparison.Ordinal);
+
+    /// <summary>The folders with rooms in them and how many, each one after the
+    /// folder it is in. A zip with several rooms counts as a folder.</summary>
+    private static List<Folder> Folders(ArchiveIndex index)
+    {
+        var zips = index.Rooms.Where(r => r.InZip is not null).GroupBy(r => r.Path).Where(g => g.Count() > 1).Select(g => g.Key).ToHashSet();
+        var rooms = new Dictionary<string, HashSet<string>>();
+        foreach (var room in index.Rooms)
+        {
+            for (var path = zips.Contains(room.Path) ? room.Path : Above(room.Path); path.Length > 0; path = Above(path))
+            {
+                if (!rooms.TryGetValue(path, out var inside)) rooms[path] = inside = [];
+                inside.Add(SameRoom(room));
+            }
+        }
+        // The lowest character for "/" keeps "A/B" right after "A" and before "A 2".
+        return rooms.Select(f => new Folder(f.Key, f.Value.Count)).OrderBy(f => f.Path.Replace('/', '\0'), StringComparer.OrdinalIgnoreCase).ToList();
+
+        static string Above(string path) => path.LastIndexOf('/') is > 0 and var at ? path[..at] : string.Empty;
+    }
+
+    private async Task<List<Found>> SearchAsync(ArchiveIndex index, string? q, string? folder, CancellationToken ct)
     {
         var words = (q ?? string.Empty).Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var best = Best(index).Where(r => words.All(w =>
+        var best = Best(index, folder).Where(r => words.All(w =>
             r.Room.Name.Contains(w, StringComparison.OrdinalIgnoreCase)
             || r.Room.Description.Contains(w, StringComparison.OrdinalIgnoreCase)
             || r.Room.Path.Contains(w, StringComparison.OrdinalIgnoreCase)
