@@ -202,6 +202,9 @@ public class Mod : MelonMod
         // tests" page in the watch's settings. With none set the game behaves
         // as it always did. See SplitTests and SplitTestsPage.
         public static bool   SplitTests = true;
+
+        // The Maker Pen's menus of 2022 on F6 and F7. See OldPen.
+        public static bool   OldMakerPen = true;
     }
     public override void OnInitializeMelon()
     {
@@ -391,6 +394,10 @@ public class Mod : MelonMod
         bool NoAnalytics(string type, string method, string prefix = nameof(AnalyticsOff.AnalyticsOff_Prefix)) =>
             TryPatchByName(type, method, prefix: prefix);
 
+        _oldPenArmed = Cfg.OldMakerPen
+            && TryPatchByName("SubscreenControl", "ShowSubscreen", prefix: nameof(OldPen.OldPenShowSubscreen_Prefix))
+            && TryPatchByName("RecRoom.AGUI.ToolUIs.MakerPenPaletteMainScreen", "Button_ShapesAndColors", postfix: nameof(OldPen.OldPenShapes_Postfix));
+
         // Rec Royale night mode: armed when enabled OR when a hotkey is set
         // (so it can be switched on in-game). Scene detection + mood apply
         // run from OnSceneWasLoaded / OnUpdate below.
@@ -403,7 +410,7 @@ public class Mod : MelonMod
     private bool _recRoyaleNightArmed;
     private bool _darkModeArmed, _oldLoginArmed;
     private bool _splitTestsPageArmed;
-    private bool _oldMenusArmed;
+    private bool _oldMenusArmed, _oldPenArmed;
     private bool _plexArmed;
     private bool _watchVideoPageArmed;
     private bool _mpvArmed;
@@ -594,8 +601,13 @@ public class Mod : MelonMod
 
         return true;
     }
+    public override void OnLateUpdate()
+    {
+        if (_oldPenArmed) OldPen.Late();
+    }
     public override void OnUpdate()
     {
+        if (_oldPenArmed) OldPen.Tick();
         if (_oldMenusArmed)
         {
             OldMenusInGame.Tick();
@@ -663,6 +675,7 @@ public class Mod : MelonMod
             if (TryGetConfigValue(r, "DarkMode", out v))                          Cfg.DarkMode = v.GetBoolean();
             if (TryGetConfigValue(r, "DorkNetLogo", out v))                       Cfg.DorkNetLogo = v.GetBoolean();
             if (TryGetConfigValue(r, "SplitTests", out v))                        Cfg.SplitTests = v.GetBoolean();
+            if (TryGetConfigValue(r, "OldMakerPen", out v))                       Cfg.OldMakerPen = v.GetBoolean();
             if (TryGetConfigValue(r, "QuestMaxTeamSize", out v))                  Cfg.QuestMaxTeamSize = v.GetInt32();
             if (TryGetConfigValue(r, "QuestMaxTeamSizeRooms", out v) && v.ValueKind == JsonValueKind.Array)
             {
@@ -868,7 +881,7 @@ public class Mod : MelonMod
     // The core + feature patch holder classes. Patches are named only by their
     // method, so no two of these may have one of the same name.
     private static readonly Type[] PatchHolders =
-        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(OldLogin), typeof(TitleLogo), typeof(DorkNetName), typeof(SteamVrLoading), typeof(SplitTests), typeof(AccessKey), typeof(SplitTestsPage), typeof(AnalyticsOff), typeof(CodeJourneys), typeof(RewardPicture), typeof(RoomBanImport), typeof(BanScreenText), typeof(DeviceMark), typeof(TourRooms), typeof(OldMenusInGame) };
+        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(OldLogin), typeof(TitleLogo), typeof(DorkNetName), typeof(SteamVrLoading), typeof(SplitTests), typeof(AccessKey), typeof(SplitTestsPage), typeof(OldPen), typeof(AnalyticsOff), typeof(CodeJourneys), typeof(RewardPicture), typeof(RoomBanImport), typeof(BanScreenText), typeof(DeviceMark), typeof(TourRooms), typeof(OldMenusInGame) };
     private MethodInfo GetPatchMethod(string name)
     {
         var found = PatchHolders.Select(h => h.GetMethod(name, BindingFlags.Public | BindingFlags.Static)).OfType<MethodInfo>().ToList();

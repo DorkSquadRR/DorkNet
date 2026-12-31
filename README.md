@@ -502,6 +502,17 @@ The menus' texts are in English. Pick the old watch in **Settings → A/B tests 
 Watch and home**, or as the server's admin for everyone. PC only: on Quest the old
 watch has the video page, but not these menus.
 
+### The old Maker Pen menus
+
+With a Maker Pen in your hand, **F7** opens and closes the old palette, and **F6**
+swaps the small menu on the pen for the old one and back. The game still has both,
+but nothing opens them any more and parts of them had broken. The mod repairs the
+tabs, adds a **Shapes** page in place of the one that was removed, and puts the
+new menu's settings on the old **Settings** tab.
+
+`"OldMakerPen": false` in `dorknet-clientmod.json` turns the keys off. PC only,
+and only with a keyboard.
+
 ### RRO quest team size (opt-in)
 
 RRO quests ship with a baked 4-player `GameConfigurationAsset` team cap.
