@@ -162,8 +162,7 @@ public class AdminController(
         player.BannedUntil = DateTime.UtcNow.AddDays(days);
         player.BannedAt = DateTime.UtcNow;
         player.BanCategory = 0;
-        player.BanReason = body.PlayerMessage?.Trim() is { Length: > 0 } message
-            ? message[..Math.Min(message.Length, 1000)] : null;
+        player.BanReason = ModerationBlocks.Short(body.PlayerMessage) is { Length: > 0 } message ? message : null;
 
         await LogAsync("ban_player", "player", id, body.Reason ?? "");
         await db.SaveChangesAsync();
