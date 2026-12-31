@@ -13,6 +13,7 @@ using DorkNet.Server.Data;
 using DorkNet.Server.Services;
 using DorkNet.Server.Services.Operations;
 using DorkNet.Server.Services.Plex;
+using DorkNet.Server.Services.RoomImport;
 using DorkNet.Server.Versions.Late2020;
 using Serilog;
 using Serilog.Formatting.Compact;
@@ -226,6 +227,18 @@ public static class ServiceCollectionExtensions
         // once at startup; no need to rebuild per request.
         services.AddSingleton<RoomDataBlobService>();
         services.AddSingleton<RoomBlobNormalizerService>();
+        // Importing rooms: from the archive (off until RoomArchive is set up)
+        // and from uploaded zips. No client timeout: a big room takes the
+        // converter minutes, and RoomConverter limits the wait itself.
+        services.AddScoped<RoomImporter>();
+        services.AddSingleton<RoomArchiveSettings>();
+        services.AddSingleton<RoomArchive>();
+        services.AddSingleton<ArchiveScanner>();
+        services.AddSingleton<UploadedZips>();
+        services.AddHttpClient(RoomConverter.HttpClientName, c => c.Timeout = Timeout.InfiniteTimeSpan);
+        services.AddSingleton<RoomConverter>();
+        services.AddSingleton<RoomArchiveJobs>();
+        services.AddHostedService(sp => sp.GetRequiredService<RoomArchiveJobs>());
         services.AddHttpClient();
         services.AddSingleton<HtrAssetMirrorService>();
         // QA test cases ↔ GitHub issues. Singleton because it holds only

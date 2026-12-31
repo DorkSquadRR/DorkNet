@@ -79,7 +79,7 @@ name.
 | | Sign-up codes | `/signup-codes` | Single-use account codes |
 | Rooms | Live rooms | `/live` | Open instances, who is in them, close one |
 | | All rooms | `/rooms`, `/rooms/:id?tab=roles` | Room list and room details |
-| | Import a room | `/import-room`, `/import-room-legacy` | `.zip` export, or loose `.room` files |
+| | Import rooms | `/import-room`, `/import-room-legacy` | the [room archive](room-archive.md), a `.zip`, or loose `.room` files |
 | In the game | Announcements | `/announcements` | Message to everyone online, maintenance countdown |
 | | Store | `/store` | Prices, what is on sale and where ([below](#store-store)) |
 | | Plex | `/plex` | Plex account, server, libraries and watch history ([below](#plex-on-video-players-plex)) |
@@ -279,17 +279,39 @@ RecNet zip exports carry room-data blobs whose top-level version varints
 (field 1 `DEPRECATED_RoomPersistenceVersion`, field 30
 `PersistedRoomVersion`) are far past what the March-2023 client knows —
 a Sep-2025 save stamps `version=131` against the client's maximum of 16
-(`RoomDataBlobService.Client2023MaxPersistedRoomVersion`; the proto's
-`LatestVersion=19` came from a newer build's dump and this client rejects
-it) — and the client rejects the whole room with its "update Rec Room to
+(`RoomDataBlobService.Client2023MaxPersistedRoomVersion`; the schema's
+`LatestVersion` is 19, but this client was seen rejecting it) — and the client rejects the whole room with its "update Rec Room to
 visit this room" gate before spawning anything.
 
 This clamp only addresses the room-**header** version gate. A room whose
-CircuitsV2 chip graph (`circuit_data`, field 18) was saved in a newer Rec
-Room is rejected by a separate CircuitsV2 version gate regardless — check
-the client's `Player.log`, where the stack frame under "Booting player to
-dorm" names the failing subsystem (`CircuitsV2Manager` = the circuit
-graph, not the header). That case is not fixable by this clamp.
+CircuitsV2 graph (`circuit_v2_data`, field 28, version above 26) was saved in
+a newer Rec Room is rejected by a separate CircuitsV2 version gate regardless
+— check the client's `Player.log`, where the stack frame under "Booting player
+to dorm" names the failing subsystem (`CircuitsV2Manager` = the circuit
+graph, not the header). The clamp can't fix that: the graph holds chips this
+client does not have, so the room has to be converted before the import. See
+[room files](recroom-room-files.md#5-converting-a-later-room).
+
+## Import rooms (`/import-room`)
+
+**From the archive** shows the rooms on a connected SFTP server or folder: what
+each one is, what it needs, and whether it is already here. **From a zip** does
+the same for a zip you upload. Choose rooms, then **Import**; the server does the
+work, so you can leave the page. Connecting an archive, the list and the
+converter are in [room-archive.md](room-archive.md).
+
+Rooms saved by a later game go through the converter first. The rest is stored
+as it was saved, with two changes for the 2023 client;
+[room files](recroom-room-files.md) has the reasons:
+
+- A Studio sub-room only names its Unity asset when the archive has a bundle for
+  Unity 2020.3 (`…_v1.assetbundle`). Without one the room opens without its
+  Studio scenery, and the result list names those sub-rooms.
+- A base scene this client does not have ("Rooms 2" and a few others) becomes
+  the Maker Room.
+
+`zip-bulk-import` still takes `normalizeBlobs=true`, which rewrites rooms for the
+2020 client. Leave it out for this one.
 
 While the clamp is active (the default), the CDN serve path rewrites the
 two varints down to the 2023 maxima on the way out for `.room` / `.meta` /
@@ -629,4 +651,5 @@ non-admin host such as `api.<domain>`.
 | Admin page loads but actions 404 | Gateway `/internal/routes`, then whether the request host is `admin.<domain>` or a path-routed host |
 | Login or actions return 401 | Token expired, local session cleared, or the player no longer has `IsAdmin = true` |
 | Browser spins forever | Open the browser network tab, then check `gateway` and `web` logs for the stuck URL |
-| Upload/import fails near 100 MB | Use the chunked importer; the SPA uses 50 MB chunks to stay below Cloudflare request limits |
+| Upload/import fails near 100 MB | Upload the zip on the Import rooms page: it sends 50 MB pieces to stay below Cloudflare's request limit |
+| "Update the list" fails | The page says why: login, host key or folder. See [room-archive.md](room-archive.md#1-connecting-it) |
