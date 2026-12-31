@@ -48,19 +48,26 @@ internal class WatchUi : Plex.Bindings
     private readonly MethodInfo _fontFace, _setFontFace, _facePoints, _ascent, _setAscent, _descent, _setDescent, _lineHeight, _setLineHeight;
     private readonly ConstructorInfo _newFont;
     private readonly MethodInfo _setText, _getText, _wrap, _overflow, _margin, _upright, _labelSize, _toggleSize;
-    private readonly MethodInfo _slideTo, _slidTo, _held, _wholeSteps, _slideFrom, _slideUpTo;
+    private readonly MethodInfo _slideTo, _slidTo, _held;
+    protected readonly MethodInfo _wholeSteps, _slideFrom, _slideUpTo;
     private readonly MethodInfo[] _sliderLinks;
-    private readonly MethodInfo _setClick, _addClick, _interactable, _toAction, _setToggle;
+    private readonly MethodInfo _setClick, _setToggle;
+    protected readonly MethodInfo _addClick, _interactable, _toAction;
     private readonly MethodInfo _fieldText, _setFieldText, _fieldLimit, _fieldHint;
     private readonly MethodInfo _minWidth, _minHeight, _preferredWidth, _preferredHeight, _flexibleWidth, _flexibleHeight;
     private readonly MethodInfo _padding, _alignment, _spacing, _controlWidth, _controlHeight, _expandWidth, _expandHeight;
     private readonly MethodInfo _fitWidth, _fitHeight;
     private readonly MethodInfo _scrollContent, _scrollView, _scrollX, _scrollY, _scrollMode, _scrollSpeed;
-    private readonly MethodInfo _showPicture, _setTexture, _setGraphicColor, _newSprite, _setSprite, _toObject, _loadPixels, _upload;
-    private readonly ConstructorInfo _newObject, _newVector2, _newVector4, _newRect, _newPadding, _newClick;
+    private readonly MethodInfo _showPicture, _newSprite, _setSprite, _toObject, _loadPixels, _upload;
+    protected readonly MethodInfo _setTexture, _setGraphicColor;
+    private readonly ConstructorInfo _newObject, _newVector2, _newVector4, _newPadding, _newClick;
+    protected readonly ConstructorInfo _newRect;
     private readonly FieldInfo _x2, _y2;
-    private readonly Type _rectType, _textType, _screenTextType, _labelType, _buttonType, _toggleType, _fieldType, _behaviourType, _sliderType, _gameSliderType;
-    private readonly Type _elementType, _rowType, _columnType, _groupType, _fitterType, _scrollType, _pictureType, _imageType, _gameObjectType;
+    protected readonly Type _textType;
+    protected Type _pictureType;
+    protected readonly Type _imageType, _rectType;
+    private readonly Type _screenTextType, _labelType, _buttonType, _toggleType, _fieldType, _behaviourType, _sliderType, _gameSliderType;
+    private readonly Type _elementType, _rowType, _columnType, _groupType, _fitterType, _scrollType, _gameObjectType;
 
     // The watch's pages. A page's address (Uri) is a chain of Routes plus
     // data; a Route is a GUID that RoutesConfig turns into a prefab.
@@ -68,6 +75,9 @@ internal class WatchUi : Plex.Bindings
     private readonly MethodInfo _wrapperCanvas, _isOn;
     private readonly Type _wrapperType;
     private readonly ConstructorInfo _newRoute, _newId, _newView, _newPrefabRef, _newAddress;
+
+    // The old watch, which a game may run with instead (see OldWatchUi).
+    private readonly MethodInfo _watch, _watchOpen, _watchIsNew;
 
     // The room we're in, and what we may do there.
     private readonly MethodInfo _currentRoom, _myRole, _roomIsLocal;
@@ -237,6 +247,11 @@ internal class WatchUi : Plex.Bindings
         _setViewPrefab = M(view, "set_prefabReference", "AssetReference");
         _newPrefabRef = C(T("UnityEngine.AddressableAssets.AssetReference"), "String");
 
+        var watch = T("RecRoom.Core.WatchUI");
+        _watch = M(watch, "get_Local");
+        _watchOpen = M(watch, "get_FullyVisible");
+        _watchIsNew = M(watch, "get_UseRRUIHomeScreen");
+
         _currentRoom = M(T("RecNet.Matchmaking"), "PLJAKMDEAEG");
         _myRole = M(ReturnType(_currentRoom), "BIBIBNPPPFN");
         _roomModelType = T("RRUI.Data.RoomModel");
@@ -255,6 +270,13 @@ internal class WatchUi : Plex.Bindings
 
     /// <summary>Whether a room page shows the room we're in.</summary>
     public bool ShowsThisRoom(object page) => Part(page, _roomModelType) is { } room && _roomIsLocal.Invoke(room, null) is true;
+
+    /// <summary>The old watch while the player looks at it; null when it's
+    /// closed or the game runs with the new one. The game decides that once,
+    /// when it is first asked, so don't ask before a watch is open.</summary>
+    public object? OldWatch() =>
+        _watch.Invoke(null, null) is { } watch && !IsNull(watch) && _watchOpen.Invoke(watch, null) is true
+        && ActiveInScene.Invoke(ComponentGameObject.Invoke(watch, null), null) is true && _watchIsNew.Invoke(watch, null) is false ? watch : null;
 
     // ── Pages ─────────────────────────────────────────────────────────────
 
@@ -392,7 +414,7 @@ internal class WatchUi : Plex.Bindings
     private object? ComponentOf(object gameObject, Type type) =>
         GetComponent.Invoke(gameObject, new[] { TypeOf(type) }) is { } c && !IsNull(c) ? c : null;
 
-    private object PartBelow(object node, Type type) =>
+    protected object PartBelow(object node, Type type) =>
         PartsBelow(node, type).FirstOrDefault() ?? throw new MissingMemberException($"no {type.Name} in '{Name(node)}'");
 
     protected IEnumerable<object> PartsBelow(object node, Type type)
@@ -402,7 +424,7 @@ internal class WatchUi : Plex.Bindings
             if (Item(found, i) is { } c) yield return As(c, type); // null: a script this build lacks
     }
 
-    private object AddPart(object node, Type type) =>
+    protected object AddPart(object node, Type type) =>
         Part(node, type) ?? As(_addComponent.Invoke(Go(node), new[] { TypeOf(type) })
                                ?? throw new InvalidOperationException($"'{Name(node)}' can't have a {type.Name}"), type);
 
@@ -585,6 +607,11 @@ internal class WatchUi : Plex.Bindings
         if (!wrap) AnyHeight(node);
     }
 
+    /// <summary>Keeps a label's text within its box again, after
+    /// <see cref="AnyHeight"/>.</summary>
+    public void OwnHeight(object node) =>
+        _margin.Invoke(PartBelow(node, _textType), new[] { _newVector4.Invoke(new object[] { 0f, 0f, 0f, 0f }) });
+
     /// <summary>Lets a label of one line draw letters higher than its box. The
     /// game leaves out a text that doesn't fit its box, and the fonts it has
     /// for other scripts are up to a quarter higher than Roboto. The text
@@ -605,7 +632,7 @@ internal class WatchUi : Plex.Bindings
     public void ButtonTextSize(object chip, Size size) => _toggleSize.Invoke(PartBelow(chip, _toggleType), new[] { Value(_toggleSize, (int)size) });
 
     public void Selected(object node, bool selected) => _setToggle.Invoke(PartBelow(node, _toggleType), new object[] { selected });
-    public void Usable(object node, bool usable) => _interactable.Invoke(PartBelow(node, _buttonType), new object[] { usable });
+    public virtual void Usable(object node, bool usable) => _interactable.Invoke(PartBelow(node, _buttonType), new object[] { usable });
 
     /// <summary>A button chip as wide as asked, not as its text.</summary>
     public void WideChip(object chip, float width, float height)
@@ -623,7 +650,7 @@ internal class WatchUi : Plex.Bindings
         _alignment.Invoke(Part(node, _groupType), new[] { Value(_alignment, middleCenter) });
     }
 
-    public void Click(object node, Action done)
+    public virtual void Click(object node, Action done)
     {
         var click = _newClick.Invoke(null);
         _addClick.Invoke(click, new[] { _toAction.Invoke(null, new object[] { done }) });
@@ -632,7 +659,7 @@ internal class WatchUi : Plex.Bindings
 
     /// <summary>Prepares a copy of the game's slider, not shown yet: any
     /// place from 0 to 1, and without the number field that goes with it.</summary>
-    public object Slider(object node)
+    public virtual object Slider(object node)
     {
         var slider = PartBelow(node, _gameSliderType);
         foreach (var link in _sliderLinks) link.Invoke(slider, new object?[] { null });
@@ -644,7 +671,7 @@ internal class WatchUi : Plex.Bindings
 
     public float SlidTo(object slider) => (float)_slidTo.Invoke(slider, null)!;
     public void SlideTo(object slider, float value) => _slideTo.Invoke(slider, new object[] { value });
-    public bool Held(object slider) => _held.Invoke(slider, null) is true;
+    public virtual bool Held(object slider) => _held.Invoke(slider, null) is true;
     public void SliderUsable(object slider, bool usable) => _interactable.Invoke(slider, new object[] { usable });
 
     public object Field(object node)
@@ -703,12 +730,18 @@ internal class WatchUi : Plex.Bindings
 
     /// <summary>Shows a JPEG or PNG in one of the game's picture frames;
     /// returns its texture, which the caller destroys.</summary>
-    public object Picture(object node, byte[] image)
+    public virtual object Picture(object node, byte[] image)
+    {
+        var texture = Decode(image);
+        _showPicture.Invoke(PartBelow(node, _pictureType), new[] { texture });
+        return texture;
+    }
+
+    protected object Decode(byte[] image)
     {
         const int rgb24 = 3;
         var texture = NewTexture.Invoke(new[] { 2, 2, Enum.ToObject(TextureFormat, rgb24), false });
         LoadImage.Invoke(null, new[] { texture, Game.Bytes(image) });
-        _showPicture.Invoke(PartBelow(node, _pictureType), new[] { texture });
         return texture;
     }
 
