@@ -22,6 +22,21 @@ public sealed class CreateAccountTests : IClassFixture<DorkNetServerFactory>
     public CreateAccountTests(DorkNetServerFactory factory) => _factory = factory;
 
     [Fact]
+    public async Task A_new_player_never_gets_a_name_that_is_taken()
+    {
+        var asked = new List<string>();
+        var name = await PlayerService.FreeUsernameAsync(n =>
+        {
+            asked.Add(n);
+            return Task.FromResult(n.Length <= "Player_99999".Length); // all the short ones
+        });
+        Assert.True(asked.Count > 1);
+        Assert.Equal(asked[^1], name);
+        Assert.True(name.Length > "Player_99999".Length);
+        Assert.True(RelationshipQueries.IsPlaceholderUsername(name));
+    }
+
+    [Fact]
     public async Task The_button_makes_another_account_when_logged_in()
     {
         using var client = Client();
