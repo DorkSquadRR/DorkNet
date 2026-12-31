@@ -262,7 +262,7 @@ public static class DatabaseBootstrap
     /// behind is closed to other replicas' inserts while it is read again and
     /// moved. SQLite keeps up by itself and only gets the start for new rooms,
     /// 1000, since the ids below belong to the built-in ones.</summary>
-    internal static async Task SyncIdCountersAsync(DorkNetDbContext db)
+    public static async Task SyncIdCountersAsync(DorkNetDbContext db)
     {
         if (db.Database.IsSqlite())
         {
@@ -292,7 +292,10 @@ public static class DatabaseBootstrap
                     IF c.tab = 'Rooms' THEN highest := GREATEST(highest, 1000); END IF;
                     EXECUTE format('SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM %s', c.seq) INTO given;
                     CONTINUE WHEN highest <= given;
-                    EXECUTE format('LOCK TABLE %I.%I IN SHARE ROW EXCLUSIVE MODE', c.ns, c.tab);
+                    -- Changes nothing, but waits for whoever holds a number that isn't
+                    -- saved yet, and nobody gets a new one until this is done. Locking
+                    -- the table wouldn't stop a number taken before its row (rooms).
+                    EXECUTE format('ALTER SEQUENCE %s NO CYCLE', c.seq);
                     EXECUTE format('SELECT setval(%L, GREATEST(%s, (SELECT COALESCE(MAX(%I), 0) FROM %I.%I), last_value)) FROM %s',
                         c.seq, highest, c.col, c.ns, c.tab, c.seq);
                 END LOOP;
