@@ -1532,20 +1532,9 @@ public class RoomsModerationController(
             newName = $"{baseName}{suffix}";
         }
 
-        // Assign an explicit user-room id (> 1000), the same way
-        // RoomService.CloneAsync does. Relying on DB auto-increment is unsafe:
-        // seeded rooms were inserted with manual ids (100..1000) without
-        // advancing the Postgres identity sequence, so auto-increment collides
-        // with a seeded id → PK violation → the clone POST 500s → the client
-        // reports "Failed to clone room" and boots the player to their dorm.
-        // (SQLite in tests tracks max(id), which is why the probe passed.)
-        var nextId = await db.Rooms
-            .Where(r => r.Id > 1000)
-            .MaxAsync(r => (long?)r.Id) ?? 1000L;
-
+        // The database numbers it (see RoomService.CloneAsync).
         var clone = new RoomEntity
         {
-            Id = nextId + 1,
             Name = newName,
             Description = source.Description,
             CreatorPlayerId = Me,
@@ -1630,14 +1619,10 @@ public class RoomsModerationController(
             .Where(s => s.RoomId == source.Id)
             .OrderBy(s => s.OrderIndex)
             .ToListAsync();
-        // Scene ids need to be explicit for the same reason room ids do —
-        // RoomSceneEntity.Id is an auto/identity column whose Postgres sequence
-        // lags behind the manually-seeded rows, so relying on DB generation
-        // collides and the whole clone SaveChanges 500s.
-        var nextSceneId = await db.RoomScenes.MaxAsync(s => (long?)s.Id) ?? 0L;
+        // The database assigns the ids. Choosing them here left the Postgres
+        // sequence behind, and the next sub-room anyone added collided.
         var clonedScenes = sourceScenes.Select(s => new RoomSceneEntity
         {
-            Id = ++nextSceneId,
             RoomId = clone.Id,
             OrderIndex = s.OrderIndex,
             Name = s.Name,
@@ -1661,7 +1646,6 @@ public class RoomsModerationController(
         if (clonedScenes.Count == 0)
         {
             var home = Services.RoomService.NewHomeScene(clone);
-            home.Id = ++nextSceneId;
             clonedScenes.Add(home);
         }
         foreach (var scene in clonedScenes.Where(s => string.IsNullOrWhiteSpace(s.Name)))

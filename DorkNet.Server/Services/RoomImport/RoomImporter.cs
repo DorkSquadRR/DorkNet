@@ -772,7 +772,7 @@ public sealed class RoomImporter(
         var before = old?.Id ?? 0;
         if (await db.Rooms.AnyAsync(r => r.Name == name && r.Id != before))
             return new { name, ok = false, error = "duplicate_name", folder = roomFolder };
-        roomId = (await db.Rooms.Where(r => r.Id >= 1000).MaxAsync(r => (long?)r.Id) ?? 999) + 1;
+        roomId = await RoomService.TakeRoomIdAsync(db);
 
         var existingHtrNames = new HashSet<string>(
             await db.RoomDataBlobs

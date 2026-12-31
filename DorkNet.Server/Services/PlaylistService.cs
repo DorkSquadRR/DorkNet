@@ -298,13 +298,11 @@ public class PlaylistService(DorkNetDbContext db)
                 new[] { "sport" }),
         };
 
-        long playlistId = 1;
         int orderIndex = 0;
         foreach (var entry in curated)
         {
             var p = new PlaylistEntity
             {
-                Id = playlistId++,
                 Name = entry.Name,
                 Description = entry.Description,
                 ImageName = entry.Image,
