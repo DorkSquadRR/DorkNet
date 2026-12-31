@@ -13,7 +13,7 @@ namespace DorkNet.Server.Controllers.API.FreeGifts;
 
 [ApiController]
 [Authorize]
-public class FreeGiftsController(DorkNetDbContext db, NotificationService notifications) : ControllerBase
+public class FreeGiftsController(DorkNetDbContext db, NotificationService notifications, StoreService store) : ControllerBase
 {
     private const string FreeGiftVariant = "FreeGift";
 
@@ -30,7 +30,7 @@ public class FreeGiftsController(DorkNetDbContext db, NotificationService notifi
     /// <summary>POST <c>api/freegifts/v1/sendmultiple</c>: the Friendotron's
     /// "send a gift to these players" (IMFFJDBAMJA.txt:203, called from
     /// RRUI/Data/FriendotronModel). Each recipient gets a gift box holding a
-    /// random wardrobe item, at most one a day from the same sender, and the
+    /// random item, at most one a day from the same sender, and the
     /// answer is <c>{Success, Error}</c>.</summary>
     [HttpPost("api/freegifts/v1/sendmultiple")]
     public async Task<IActionResult> SendMultiple(
@@ -55,8 +55,7 @@ public class FreeGiftsController(DorkNetDbContext db, NotificationService notifi
         var gifts = new List<GiftPackageEntity>();
         foreach (var recipient in recipients)
         {
-            var gift = await AvatarGiftsController.RandomWardrobeGiftAsync(
-                db, recipient, (int)(req.GiftContext ?? 0), Random.Shared);
+            var gift = await store.RandomBoxAsync(recipient, (int)(req.GiftContext ?? 0));
             if (gift is null) return RecNetResults.Fail("There is nothing to send right now.");
             gift.FromPlayerId = (int)sender;
             gift.PackageVariant = FreeGiftVariant;
@@ -69,8 +68,7 @@ public class FreeGiftsController(DorkNetDbContext db, NotificationService notifi
         // The full package, as GET api/avatar/v2/gifts lists it: the client
         // consumes a gift by its Id.
         foreach (var gift in gifts)
-            await notifications.NotifyAsync(gift.RecipientPlayerId,
-                PushNotificationId.GiftPackageReceived, AvatarGiftsController.ToWire(gift));
+            await notifications.GiftArrivedAsync(gift);
         return RecNetResults.Ok();
     }
 }

@@ -31,6 +31,8 @@ namespace DorkNet.Server.Controllers.API.Inventory;
 [Authorize]
 public class InventoryController(
     DorkNetDbContext db,
+    StoreService store,
+    PlayerPresenceService presence,
     NotificationService notifications) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
@@ -239,7 +241,10 @@ public class InventoryController(
         Ok(await BulkConsumablesAsync(Me));
 
     /// <summary>The player's consumables as the client's BulkConsumable
-    /// (reader APOJHADGCNA): one entry per consumable type.</summary>
+    /// (reader APOJHADGCNA): one entry per consumable type, and one for every
+    /// bottle of a potion. The backpack adds up Count for what is counted in
+    /// uses and the entries for what is counted in seconds
+    /// (<c>ConsumableModel.get_Count</c>).</summary>
     private async Task<List<object>> BulkConsumablesAsync(long playerId)
     {
         var rows = await (from inv in db.PlayerInventory
@@ -249,17 +254,18 @@ public class InventoryController(
                                 && ConsumableCategories.Contains(item.Category)
                           select new { inv, item }).ToListAsync();
         return rows
-            .GroupBy(r => StoreService.TryGetConsumableItemDesc(r.item.Slug, out var d) ? d : r.item.Slug)
+            .Where(r => !StoreService.TryGetHairDyePayload(r.item.Slug, out _)) // in the wardrobe, not the backpack
+            .GroupBy(r => (Item: StoreService.TryGetConsumableItemDesc(r.item.Slug, out var d) ? d : r.item.Slug, r.inv.Bottle))
             .Select(g => (object)new
             {
                 Ids                   = g.Select(r => r.inv.Id).ToArray(),
                 CreatedAts            = g.Select(r => r.inv.AcquiredAt).ToArray(),
-                ConsumableItemDesc    = g.Key,
+                ConsumableItemDesc    = g.Key.Item,
                 Count                 = g.Sum(r => r.inv.Quantity),
-                InitialCount          = g.Sum(r => r.inv.Quantity),
+                InitialCount          = g.Sum(r => InitialCount(r.inv)),
                 IsActive              = g.Any(r => r.inv.IsActive),
                 ActiveDurationMinutes = 0,
-                IsTransferable        = true,
+                IsTransferable        = false,
             })
             .ToList();
     }
@@ -282,92 +288,69 @@ public class InventoryController(
         if (row.Quantity == 0) db.PlayerInventory.Remove(row);
         await db.SaveChangesAsync();
 
-        // A consume always changes an existing mapping, so it is always
-        // ConsumableMappingRemoved (71) carrying the count that is left;
-        // Added (70) would make the client treat it as a new stack.
-        await notifications.NotifyAsync(pid,
-            PushNotificationId.ConsumableMappingRemoved, ConsumableMappingWire(row));
+        // The client lowered the count itself before asking
+        // (DNNDEMBIDKJ.NNLKHEFFPIE) but keeps an empty stack until it is told
+        // to drop it. While some is left it must hear nothing: any
+        // ConsumableMappingRemoved takes the whole stack out of the backpack.
+        if (row.Quantity == 0) await notifications.ConsumableStackChanged(row);
         return Ok(new { row.Id, Count = row.Quantity });
     }
 
-    /// <summary>POST <c>api/consumables/v1/transfer</c> — give one consumable
-    /// to another player. The 2023 client posts JSON
-    /// <c>{CreatorPlayerId, ConsumableItemDesc}</c>: <c>CreatorPlayerId</c> is
-    /// the RECIPIENT, and the item is named by its descriptor, not by an
-    /// inventory id. The promise is untyped, so the body is a RecNetResult.
-    /// Older callers may still send <c>{Id, RecipientPlayerId,
-    /// Quantity}</c>.</summary>
+    public sealed class TakeFreeGiftRequest
+    {
+        public long CreatorPlayerId { get; set; }
+        public string? ConsumableItemDesc { get; set; }
+    }
+
+    /// <summary>POST <c>api/consumables/v1/transfer</c> — a visitor presses a
+    /// Free Gift Button: one item goes from the stock of the room's creator
+    /// (<c>CreatorPlayerId</c>) to the caller's backpack. The wait between two
+    /// gifts is kept by the game.</summary>
     [HttpPost("api/consumables/v1/transfer")]
     [Consumes("application/json", "application/x-www-form-urlencoded", "multipart/form-data")]
-    public async Task<IActionResult> TransferConsumable(
-        [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] TransferConsumableRequest req)
+    public async Task<IActionResult> TakeFreeGift(
+        [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] TakeFreeGiftRequest req)
     {
         var pid = Me;
-        var recipient = req.RecipientPlayerId ?? req.CreatorPlayerId ?? 0;
-        var amount = Math.Clamp(req.Quantity ?? 1, 1, 1000);
-        if (recipient <= 0 || recipient == pid) return RecNetResults.Fail("Pick another player to give this to.");
-        if (!await db.Players.AnyAsync(p => p.Id == recipient)) return RecNetResults.Fail("That player doesn't exist.");
+        // Only from a button that can be in front of them, or anybody could
+        // empty everybody's stock from home.
+        var roomId = presence.GetRoom(pid)?.RoomId ?? 0;
+        if (!await db.Rooms.AnyAsync(r => r.Id == roomId && (r.CreatorPlayerId == req.CreatorPlayerId
+                || db.RoomRoles.Any(x => x.RoomId == roomId && x.PlayerId == req.CreatorPlayerId && x.Role == 0 && x.Accepted))))
+            return RecNetResults.Fail("You are not in one of their rooms.");
 
-        var owned = await (from inv in db.PlayerInventory
-                           join item in db.StoreItems on inv.ItemSlug equals item.Slug
-                           where inv.PlayerId == pid
-                                 && inv.Quantity >= amount
-                                 && ConsumableCategories.Contains(item.Category)
-                           orderby inv.Id
-                           select inv).ToListAsync();
-        var source = req.Id is > 0
-            ? owned.FirstOrDefault(i => i.Id == req.Id)
-            : owned.FirstOrDefault(i => !string.IsNullOrEmpty(req.ConsumableItemDesc)
-                && (StoreService.TryGetConsumableItemDesc(i.ItemSlug, out var desc) ? desc : i.ItemSlug)
-                    == req.ConsumableItemDesc);
-        if (source is null) return RecNetResults.Fail("You don't have that to give.");
-
-        // Taken with a conditional update, so two gifts sent at once can't
-        // both spend the last one.
+        var stock = (await db.FreeGiftStock.AsNoTracking()
+                .Where(s => s.PlayerId == req.CreatorPlayerId && s.Quantity > 0).ToListAsync())
+            .FirstOrDefault(s => (StoreService.TryGetConsumableItemDesc(s.ItemSlug, out var desc) ? desc : s.ItemSlug) == req.ConsumableItemDesc);
+        // Two visitors at once can't both take the last one.
         await using var tx = await db.Database.BeginTransactionAsync();
-        var taken = await db.PlayerInventory
-            .Where(p => p.Id == source.Id && p.Quantity >= amount)
-            .ExecuteUpdateAsync(s => s.SetProperty(p => p.Quantity, p => p.Quantity - amount));
-        if (taken == 0) return RecNetResults.Fail("You don't have that to give.");
-        await db.Entry(source).ReloadAsync();
-        if (source.Quantity == 0) db.PlayerInventory.Remove(source);
-
-        var target = await db.PlayerInventory
-            .FirstOrDefaultAsync(p => p.PlayerId == recipient && p.ItemSlug == source.ItemSlug);
-        if (target is null)
-        {
-            target = new PlayerInventoryEntity { PlayerId = recipient, ItemSlug = source.ItemSlug, Quantity = 0 };
-            db.PlayerInventory.Add(target);
-        }
-        target.Quantity += amount;
-        await db.SaveChangesAsync();
+        if (stock is null || await db.FreeGiftStock.Where(s => s.Id == stock.Id && s.Quantity > 0)
+                .ExecuteUpdateAsync(set => set.SetProperty(s => s.Quantity, s => s.Quantity - 1)) == 0)
+            return RecNetResults.Fail("There are none left.");
+        await store.AddToInventoryAsync(pid, stock.ItemSlug);
         await tx.CommitAsync();
-
-        await notifications.NotifyAsync(pid,
-            PushNotificationId.ConsumableMappingRemoved, ConsumableMappingWire(source));
-        await notifications.NotifyAsync(recipient,
-            PushNotificationId.ConsumableMappingAdded, ConsumableMappingWire(target));
         return RecNetResults.Ok();
     }
 
-    public sealed class TransferConsumableRequest
-    {
-        public long? CreatorPlayerId { get; set; }
-        public string? ConsumableItemDesc { get; set; }
-        public long? Id { get; set; }
-        public long? RecipientPlayerId { get; set; }
-        public int? Quantity { get; set; }
-    }
-
-    /// <summary>GET <c>api/consumables/v1/getTransferable/{playerId}</c> — the
-    /// consumables the caller may gift to <c>playerId</c>, in the same shape
-    /// as <c>v2/getUnlocked</c>.</summary>
+    /// <summary>GET <c>api/consumables/v1/getTransferable/{playerId}</c> — what
+    /// is left in the Free Gift Buttons of the creator <c>playerId</c>, in the
+    /// shape of <c>v2/getUnlocked</c>.</summary>
     [HttpGet("api/consumables/v1/getTransferable/{playerId:long}")]
-    public async Task<IActionResult> GetTransferableConsumables(long playerId)
+    public async Task<IActionResult> GetFreeGiftStock(long playerId)
     {
-        var pid = Me;
-        // Can't gift to yourself; everything else the caller holds is fair game.
-        return Ok(playerId == pid ? [] : await BulkConsumablesAsync(pid));
+        var rows = await db.FreeGiftStock.AsNoTracking().Where(s => s.PlayerId == playerId && s.Quantity > 0).ToListAsync();
+        return Ok(rows.Select(s => new
+        {
+            // The button counts these, not Count: one for every single item.
+            Ids                   = Enumerable.Range(0, s.Quantity).Select(i => s.Id * 1_000_000 + i).ToArray(),
+            CreatedAts            = Enumerable.Repeat(s.AddedAt, s.Quantity).ToArray(),
+            ConsumableItemDesc    = StoreService.TryGetConsumableItemDesc(s.ItemSlug, out var desc) ? desc : s.ItemSlug,
+            Count                 = 1,
+            InitialCount          = 1,
+            IsActive              = false,
+            ActiveDurationMinutes = 0,
+            IsTransferable        = true,
+        }));
     }
 
     public sealed class ActivateConsumableRequest
@@ -382,7 +365,8 @@ public class InventoryController(
         var pid = Me;
         var row = await db.PlayerInventory
             .FirstOrDefaultAsync(p => p.PlayerId == pid && p.Id == req.Id);
-        if (row is null) return NotFound();
+        // An empty potion is switched off after it is gone.
+        if (row is null) return req.IsActive ? NotFound() : Ok(new { req.Id, req.IsActive });
         row.IsActive = req.IsActive;
         await db.SaveChangesAsync();
         return Ok(new { row.Id, row.IsActive });
@@ -394,12 +378,11 @@ public class InventoryController(
     {
         var prefabName = item.Slug;
         var modificationGuid = inv.ItemSlug;
-        var rarity = 0;
-        if (StoreService.TryGetEquipmentPayload(item.Slug, out var prefab, out var mod, out var skin))
+        var rarity = StoreService.RarityOf(item.Slug, item.Category);
+        if (StoreService.TryGetEquipmentPayload(item.Slug, out var prefab, out var mod))
         {
             prefabName = prefab;
             modificationGuid = mod;
-            rarity = skin?.rarity ?? 0;
         }
 
         return new
@@ -430,14 +413,19 @@ public class InventoryController(
         inv.Id,
         ConsumableItemDesc = StoreService.TryGetConsumableItemDesc(inv.ItemSlug, out var desc) ? desc : inv.ItemSlug,
         Count = inv.Quantity,
-        InitialCount = inv.Quantity, // the original purchase count isn't tracked
+        InitialCount = InitialCount(inv),
         CreatedAt = inv.AcquiredAt,
         ActiveDurationMinutes = (int?)null,
         inv.IsActive,
-        // Same as GET api/consumables/v2/getUnlocked, so a push never flips
-        // what the inventory list says.
-        IsTransferable = true,
+        // The backpack shows only non-transferable consumables: a pushed
+        // stack marked transferable is filed with the ones to give away
+        // (ConsumableManager.PBCFOBKFPHK) and never appears.
+        IsTransferable = false,
     };
+
+    /// <summary>A full bottle; the original count of a stack isn't kept.</summary>
+    private static int InitialCount(PlayerInventoryEntity inv) =>
+        StoreService.IsBottle(inv.ItemSlug, out var seconds) ? seconds : inv.Quantity;
 
     private static object ToConsumableWire(PlayerInventoryEntity inv, StoreItemEntity item)
     {
@@ -455,7 +443,7 @@ public class InventoryController(
             ConsumableType = type,
             PlatformMask = -1,
             Count = inv.Quantity,
-            InitialCount = inv.Quantity, // we don't track original purchase count
+            InitialCount = InitialCount(inv),
             UnlockedLevel = 0,
             CreatedAt = inv.AcquiredAt,
             ActiveDurationMinutes = (int?)null,

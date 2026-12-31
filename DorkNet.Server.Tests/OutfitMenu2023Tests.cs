@@ -53,6 +53,35 @@ public sealed class OutfitMenu2023Tests : IClassFixture<DorkNetServerFactory>
     }
 
     [Fact]
+    public async Task New_clothing_is_drawn_on_the_shirt_template()
+    {
+        using var setup = ApiClient();
+        var player = await GameClientSessionFactory.CreateAsync(setup, _factory.ApexDomain);
+        using var client = ApiClient(player);
+
+        // Where the clothing board gets the id from that it sends along.
+        var setting = (await GetJsonAsync(client, "/api/gameconfigs/v1/all")).EnumerateArray()
+            .Single(row => row.GetProperty("Key").GetString() == "CustomAvatarItems.CustomShirtId");
+        Assert.Equal("2184", setting.GetProperty("Value").GetString());
+
+        // Without that setting it sent 0, which is no template at all.
+        using var form = new MultipartFormDataContent
+        {
+            { new StringContent("""{"Name":"Test shirt","Description":"Made by a test","Price":1000,"BaseAvatarItemId":0,"BaseAvatarItemColor":"#C13709","Accessibility":0}"""), "metadata" },
+            { new ByteArrayContent([0x89, 0x50, 0x4E, 0x47, 1]), "thumbnailImage", "file.bin" },
+            { new ByteArrayContent([0x89, 0x50, 0x4E, 0x47, 2]), "design", "file.bin" },
+        };
+        using var answer = await client.PostAsync("/api/customAvatarItems/v1", form);
+        answer.EnsureSuccessStatusCode();
+        var made = JsonDocument.Parse(await answer.Content.ReadAsStringAsync()).RootElement.GetProperty("value");
+        Assert.Equal(2184, made.GetProperty("BaseAvatarItemId").GetInt32());
+        Assert.Equal("#C13709", made.GetProperty("BaseAvatarItemColor").GetString());
+        Assert.NotEqual(made.GetProperty("DesignFilename").GetString(), made.GetProperty("ThumbnailImageFilename").GetString());
+
+        Assert.Equal(2184, (await GetJsonAsync(client, "/api/customAvatarItems/v1/design")).GetProperty("BaseAvatarItemId").GetInt32());
+    }
+
+    [Fact]
     public async Task Saved_outfit_round_trips_every_client_key()
     {
         using var setup = ApiClient();

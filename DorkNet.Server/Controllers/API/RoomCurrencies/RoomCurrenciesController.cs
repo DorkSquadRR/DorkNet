@@ -11,7 +11,8 @@ namespace DorkNet.Server.Controllers.API.RoomCurrencies;
 
 [ApiController]
 [Authorize]
-public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) : ControllerBase
+public class RoomCurrenciesController(DorkNetDbContext db, LevelService level, RoomEarningsService earnings,
+    RoomUpdatePusher pusher) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -53,7 +54,16 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
         };
         db.RoomCurrencies.Add(currency);
         await db.SaveChangesAsync();
-        return Ok(ToWire(currency));
+        return await SavedAsync("RoomCurrencyCreated", currency);
+    }
+
+    /// <summary>The game reads a room's currencies once, when it enters, and
+    /// changes that list on these pushes only (MIHKAJFMIPE.txt:101).</summary>
+    private async Task<IActionResult> SavedAsync(string push, RoomCurrencyEntity currency)
+    {
+        var wire = ToWire(currency);
+        await pusher.SendNamedAsync(currency.RoomId, push, wire, Me);
+        return Ok(wire);
     }
 
     [HttpPost("api/roomcurrencies/v1/updateCurrency")]
@@ -74,7 +84,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
         if (ReadLong(fields, "limit", "Limit", "dailyLimit", "DailyLimit") is long dailyLimit) currency.DailyLimit = ClampToInt(dailyLimit);
         currency.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
-        return Ok(ToWire(currency));
+        return await SavedAsync("RoomCurrencyModified", currency);
     }
 
     [HttpGet("api/roomcurrencies/v1/getBalance")]
@@ -167,41 +177,38 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
         }
 
         if (awards.Count == 0) return BadRequest("missing_awards");
+        if (awards.Count > MaxAwards) return BadRequest("too_many_awards");
 
         var results = new List<object>();
-        var currencyCache = new Dictionary<Guid, RoomCurrencyEntity?>();
-        var manageCache = new Dictionary<long, bool>();
         var awardedAt = DateTime.UtcNow;
 
+        // Who may award what comes first: only players who really get something
+        // are held up below.
+        var asked = awards.Select(a => a.CurrencyId).Distinct().ToList();
+        var currencies = await db.RoomCurrencies
+            .Where(c => asked.Contains(c.PublicId) && !c.IsDeleted).ToDictionaryAsync(c => c.PublicId);
+        var roomIds = currencies.Values.Select(c => c.RoomId).Distinct().ToList();
+        var mine = new HashSet<long>();
+        foreach (var room in await db.Rooms.Where(r => roomIds.Contains(r.Id)).ToListAsync())
+            if (await CanManageRoomAsync(room, Me)) mine.Add(room.Id);
+        bool MayAward(AwardRequest a) => currencies.TryGetValue(a.CurrencyId, out var c) && mine.Contains(c.RoomId);
+
+        await using var tx = await db.BeginForPlayersAsync(awards.Where(MayAward).Select(a => a.RecipientId));
         foreach (var award in awards)
         {
-            if (!currencyCache.TryGetValue(award.CurrencyId, out var currency))
-            {
-                currency = await db.RoomCurrencies
-                    .FirstOrDefaultAsync(c => c.PublicId == award.CurrencyId && !c.IsDeleted);
-                currencyCache[award.CurrencyId] = currency;
-            }
-
-            if (currency is null)
+            if (!currencies.TryGetValue(award.CurrencyId, out var currency))
             {
                 results.Add(AwardFailure(award, "currency_not_found"));
                 continue;
             }
 
-            if (!manageCache.TryGetValue(currency.RoomId, out var canManage))
-            {
-                var room = await db.Rooms.FirstOrDefaultAsync(r => r.Id == currency.RoomId);
-                canManage = room is not null && await CanManageRoomAsync(room, Me);
-                manageCache[currency.RoomId] = canManage;
-            }
-
-            if (!canManage)
+            if (!mine.Contains(currency.RoomId))
             {
                 results.Add(AwardFailure(award, "forbidden"));
                 continue;
             }
 
-            var balance = await AddBalanceAsync(award.RecipientId, currency.Id, award.Amount);
+            var balance = await db.AddRoomCurrencyAsync(award.RecipientId, currency.Id, award.Amount);
             results.Add(new
             {
                 AccountId = (int)award.RecipientId,
@@ -219,9 +226,12 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
             });
         }
 
-        await db.SaveChangesAsync();
+        await tx.CommitAsync();
         return Ok(results);
     }
+
+    private const int Tokens = 2;
+    private const int MaxAwards = 500; // in one request
 
     [HttpPost("api/roomcurrencies/v1/createPurchaseOffer")]
     [RecNetEnvelope(Noun = "currency")]
@@ -244,7 +254,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
             // The client never sends currencyType for an offer (its params are
             // CurrencyId/Name/Amount/Price/Order, MIHKAJFMIPE.txt:2336-2383); the
             // default 2 = tokens is what the v2/purchase path debits.
-            CurrencyType = Math.Max(0, ReadInt(fields, "currencyType", "CurrencyType") ?? 2),
+            CurrencyType = Math.Max(0, ReadInt(fields, "currencyType", "CurrencyType") ?? Tokens),
             Order = ReadInt(fields, "order", "Order") ?? 0,
         };
         db.RoomCurrencyPurchaseOffers.Add(offer);
@@ -356,23 +366,25 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
         // as a price agreement so an offer edited mid-purchase cannot overcharge.
         var requestedPrice = ReadLong(fields, "requestedPrice", "RequestedPrice");
         var requestedAmount = ReadLong(fields, "requestedAmount", "RequestedAmount");
-        if ((requestedPrice is long rp && rp != offer.Price)
+        if (await earnings.PriceForAsync(currency.RoomId, pid, offer.Price, requestedPrice ?? offer.Price) is not long toPay
             || (requestedAmount is long ra && ra != offer.Amount))
             return Conflict(new { Error = "offer_changed" });
 
+        await using var tx = await db.BeginForPlayerAsync(pid, await earnings.OwnersAsync(currency.RoomId));
         var balance = await level.GetBalanceAsync(pid, offer.CurrencyType);
 
         // The value has room for exactly CurrencyBalanceResponse and
         // TokenBalanceResponse (formatter KNGMIABFJHK.txt:215/242). A refusal
         // travels in the envelope around it, which the filter builds from this.
-        if (balance < offer.Price)
+        if (balance < toPay)
             return Conflict(new { Error = "insufficient_funds" });
 
-        var newBalance = offer.Price == 0
-            ? balance
-            : await level.GrantCurrencyAsync(pid, offer.CurrencyType, -offer.Price, $"roomCurrency:{offer.PublicId}");
-        var customBalance = await AddBalanceAsync(pid, currency.Id, offer.Amount);
-        await db.SaveChangesAsync();
+        var newBalance = await level.GrantCurrencyAsync(pid, offer.CurrencyType, -toPay, $"roomCurrency:{offer.PublicId}");
+        // The room earns tokens, so a sale for anything else earns it nothing.
+        if (offer.CurrencyType == Tokens)
+            await earnings.PayOutAsync(currency.RoomId, toPay, $"sellRoomCurrency:{offer.PublicId}");
+        var customBalance = await db.AddRoomCurrencyAsync(pid, currency.Id, offer.Amount);
+        await tx.CommitAsync();
         return Ok(new
         {
             // Nested shapes: DPNLANKOHON.txt:331-398 {AccountId, CurrencyId,
@@ -421,27 +433,6 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
             .Where(b => b.PlayerId == playerId && b.RoomCurrencyId == currencyId)
             .Select(b => b.Balance)
             .FirstOrDefaultAsync();
-
-    private async Task<long> AddBalanceAsync(long playerId, long currencyId, long amount)
-    {
-        // Check the change tracker first: a bulk award can name the same
-        // (player, currency) pair twice, and an unsaved row is invisible to a
-        // fresh query — without this the second hit would insert a duplicate
-        // balance row and lose the first award.
-        var row = db.RoomCurrencyBalances.Local
-                      .FirstOrDefault(b => b.PlayerId == playerId && b.RoomCurrencyId == currencyId)
-                  ?? await db.RoomCurrencyBalances
-                      .FirstOrDefaultAsync(b => b.PlayerId == playerId && b.RoomCurrencyId == currencyId);
-        if (row is null)
-        {
-            row = new RoomCurrencyBalanceEntity { PlayerId = playerId, RoomCurrencyId = currencyId };
-            db.RoomCurrencyBalances.Add(row);
-        }
-
-        row.Balance = Math.Max(0, row.Balance + amount);
-        row.UpdatedAt = DateTime.UtcNow;
-        return row.Balance;
-    }
 
     private async Task<bool> CanManageRoomAsync(RoomEntity room, long playerId)
     {
@@ -512,7 +503,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level) :
 
     private async Task<string?> ReadJsonBodyAsync()
     {
-        if ((Request.ContentLength ?? 0) <= 0) return null;
+        if (Request.ContentLength == 0) return null; // null when the length isn't said
         if (Request.ContentType?.Contains("json", StringComparison.OrdinalIgnoreCase) != true) return null;
         using var reader = new StreamReader(Request.Body, leaveOpen: true);
         return await reader.ReadToEndAsync();

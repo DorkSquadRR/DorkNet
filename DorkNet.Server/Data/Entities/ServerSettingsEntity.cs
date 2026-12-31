@@ -42,20 +42,18 @@ public class ServerSettingsEntity
     /// variants and player-made custom (UGC) items are out of scope.</summary>
     public bool AllAvatarItemsOwned { get; set; }
 
-    /// <summary>When true, the challenge map tells the 2020 watch that
-    /// weekly challenge completion is required for the weekly reward flow.
-    /// Individual player challenge rows still default to incomplete until
-    /// the client reports progress.</summary>
+    /// <summary>No longer read: what the client calls CompletedRequired is
+    /// whether a player finished enough of the weekly challenges, not a
+    /// setting. The column stays so that an older server still starts.</summary>
     public bool WeeklyChallengesCompletedRequired { get; set; } = true;
 
-    /// <summary>Admin-managed weekly challenge templates as JSON. Challenge
-    /// ids are generated per weekly map so old progress rows stay scoped to
-    /// that week's map id.</summary>
+    /// <summary>The weekly challenges an admin wrote, as JSON; empty while
+    /// DorkNet picks them (<c>WeeklyChallengeCatalog</c>). Challenge ids are
+    /// generated per week, so progress never counts for another one.</summary>
     public string WeeklyChallengesJson { get; set; } = string.Empty;
 
-    /// <summary>Admin-managed weekly reward JSON. The progression API uses
-    /// this for both the watch's ChallengeGift payload and the once-per-week
-    /// server-side XP/token grant.</summary>
+    /// <summary>Admin-managed weekly reward JSON: what the watch shows and
+    /// what is in the gift box.</summary>
     public string WeeklyChallengeRewardJson { get; set; } = string.Empty;
 
     /// <summary>Admin-managed Play menu room filter chips as JSON. Stores

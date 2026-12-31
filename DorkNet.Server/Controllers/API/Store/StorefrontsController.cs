@@ -22,6 +22,7 @@ namespace DorkNet.Server.Controllers.API.Store;
 [ApiController]
 public class StorefrontsController(
     StoreService store,
+    SeasonPassService seasons,
     DorkNetDbContext db,
     IConfiguration config,
     LevelService level,
@@ -52,7 +53,14 @@ public class StorefrontsController(
     {
         var items = await store.GetRenderableGiftDropItemsAsync();
         var max = Math.Max(1, config.GetValue("Store:MaxTopTodayItems", 12));
-        return Ok(items.Take(max).Select(StoreService.PurchasableItemIdFor).ToArray());
+        var since = DateTime.UtcNow.AddDays(-1);
+        var sold = await db.PlayerActivity
+            .Where(a => a.Kind == PlayerActivityEntity.Purchase && a.At > since && a.Detail.StartsWith("buyItem:"))
+            .GroupBy(a => a.Detail).Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionaryAsync(g => g.Key["buyItem:".Length..], g => g.Count);
+        // On a quiet day the rest of the strip is the usual one.
+        return Ok(items.OrderByDescending(i => sold.GetValueOrDefault(i.Slug)).Take(max)
+            .Select(StoreService.PurchasableItemIdFor).ToArray());
     }
 
     /// <summary>GET <c>api/storefronts/v1/adcarouselitems</c> — the rotating
@@ -85,12 +93,13 @@ public class StorefrontsController(
     public IActionResult P2PBetaEnabled() => Content("false", "application/json");
 
     /// <summary>GET <c>api/storefronts/v1/trialInvention/duration</c>.
-    /// The 2020.12 client's public promise projects the Duration
-    /// property from this object, so the wire body is not a bare int.</summary>
+    /// The client reads the Duration property of this object, in
+    /// <b>minutes</b>: it counts in minutes (<c>GetTrialPeriodInMinutes</c>)
+    /// and says "Trial … started, lasting {0} minutes."</summary>
     [HttpGet("api/storefronts/v1/trialInvention/duration")]
     public IActionResult TrialInventionDuration() => Ok(new
     {
-        Duration = Math.Max(0, config.GetValue("Store:TrialInventionDurationSeconds", 300)),
+        Duration = Math.Max(0, config.GetValue("Store:TrialInventionMinutes", 5)),
     });
 
     /// <summary>GET api/storefronts/v3/season — items currently in the
@@ -100,7 +109,7 @@ public class StorefrontsController(
     [HttpGet("api/storefronts/v3/season")]
     public async Task<IActionResult> Season()
     {
-        var items = await store.GetActiveByStorefrontAsync("season:1");
+        var items = await store.GetActiveByStorefrontAsync(SeasonPassService.ShelfFor(SeasonPassService.RecRoyale));
         return Ok(items.Select(i => StoreService.ToItemDto(i, domain.Apex)).ToArray());
     }
 
@@ -219,78 +228,64 @@ public class StorefrontsController(
         return Ok(StoreService.ToStorefrontDto("Main", rows, domain.Apex));
     }
 
-    /// <summary>GET <c>api/storefronts/v1/season/{seasonId}</c> — the
-    /// season-pass track (reader DICIOFKDIEE), one tier per StoreItem in
-    /// storefront <c>season:{id}</c>, cheapest first. A season with no items
-    /// has no tiers. The elite upgrade isn't sold here, so it is null and
-    /// nobody has it.</summary>
+    /// <summary>GET <c>api/storefronts/v1/season/{seasonId}</c> — the season
+    /// page of Rec Royale (reader DICIOFKDIEE): its tiers, the Elite upgrade
+    /// and how far the player is. See <see cref="SeasonPassService"/>. A season
+    /// without tiers sells no upgrade.</summary>
     [HttpGet("api/storefronts/v1/season/{seasonId:int}")]
     public async Task<IActionResult> Season(int seasonId)
     {
-        const int seasonTierItem = 1; // PurchasableItemType.SeasonTier
-        var key = $"season:{seasonId}";
-        var items = await db.StoreItems
-            .Where(s => s.IsActive && s.Storefront == key)
-            .OrderBy(s => s.Price).ThenBy(s => s.Id)
-            .ToListAsync();
+        const int tierItem = 1, eliteItem = 2; // PurchasableItemType SeasonTier, SeasonEliteUpgrade
+        const int tokens = 2;
+        var tiers = await seasons.TiersAsync(seasonId);
+        var progress = this.CurrentPlayerId() is { } me
+            ? await seasons.ProgressAsync(me, seasonId)
+            : new SeasonPassService.Progress(0, false, null);
+        var startAt = tiers.Count > 0 ? tiers.Min(t => t.Basic.CreatedAt) : DateTime.UnixEpoch;
 
-        // The player's tier is the highest one they own.
-        var currentTier = 0;
-        DateTime? reachedAt = null;
-        if (this.CurrentPlayerId() is long me && items.Count > 0)
+        object Purchasable(int id, int type, object? rewards, int tier, params int[] currencies) => new
         {
-            var slugs = items.Select(i => i.Slug).ToList();
-            var owned = await db.PlayerInventory
-                .Where(p => p.PlayerId == me && slugs.Contains(p.ItemSlug))
-                .Select(p => new { p.ItemSlug, p.AcquiredAt })
-                .ToListAsync();
-            foreach (var row in owned)
+            Tier = tier,
+            Rewards = rewards,
+            PurchasableItemId = id,
+            Type = type,
+            Prices = currencies.Select(c => new
             {
-                currentTier = Math.Max(currentTier, slugs.IndexOf(row.ItemSlug) + 1);
-                if (reachedAt is null || row.AcquiredAt > reachedAt) reachedAt = row.AcquiredAt;
-            }
-        }
+                CurrencyType = c,
+                Price = type == eliteItem ? SeasonPassService.ElitePrice(c) : SeasonPassService.PriceOf(tiers[tier - 1], c),
+            }),
+            SubscriberPrices = Array.Empty<object>(),
+            IsFeatured = false,
+            AvailableAt = startAt,
+            AvailableUntil = (DateTime?)null,
+            NewUntil = (DateTime?)null,
+        };
+        static object Reward(StoreItemEntity item, bool elite) => new
+        {
+            RequiresEliteUpgrade = elite,
+            GiftDrop = StoreService.BuildGiftDrop(item, StoreService.PurchasableItemIdFor(item)),
+            SeasonXpBoost = 0f, // a number, not null: the game drops the whole season otherwise
+        };
 
-        var startAt = items.Count > 0 ? items.Min(i => i.CreatedAt) : DateTime.UnixEpoch;
         return Ok(new
         {
             Season = seasonId,
-            Name = $"Season {seasonId}",
+            Name = "Season 1",
             StartAt = startAt,
             EndAt = WireDates.FarFutureIso,
-            CurrencyType = items.FirstOrDefault()?.CurrencyType ?? 2,
-            EliteUpgrade = (object?)null,
-            Tiers = items.Select((i, index) =>
-            {
-                var itemId = StoreService.PurchasableItemIdFor(i);
-                return new
-                {
-                    Tier = index + 1,
-                    Rewards = new[]
-                    {
-                        new
-                        {
-                            RequiresEliteUpgrade = false,
-                            GiftDrop = StoreService.BuildGiftDrop(i, itemId),
-                            SeasonXpBoost = (object?)null,
-                        },
-                    },
-                    PurchasableItemId = itemId,
-                    Type = seasonTierItem,
-                    Prices = new[] { new { i.CurrencyType, Price = (int)i.Price } },
-                    SubscriberPrices = Array.Empty<object>(),
-                    IsFeatured = false,
-                    AvailableAt = i.CreatedAt,
-                    AvailableUntil = i.AvailableUntil,
-                    NewUntil = (DateTime?)null,
-                };
-            }).ToList(),
+            CurrencyType = SeasonPassService.Acorns,
+            EliteUpgrade = tiers.Any(t => t.Elite is not null)
+                ? Purchasable(SeasonPassService.EliteItemId, eliteItem, null, 0, tokens)
+                : null,
+            Tiers = tiers.Select(t => Purchasable(t.ItemId, tierItem,
+                t.Elite is null ? new[] { Reward(t.Basic, false) } : [Reward(t.Basic, false), Reward(t.Elite, true)],
+                t.Number, SeasonPassService.Acorns, tokens)),
             PersonalDetails = new
             {
-                HasEliteUpgrade = false,
-                HasEliteUpgradePlatformMask = 0,
-                CurrentSeasonTier = currentTier,
-                ModifiedAt = reachedAt ?? startAt,
+                HasEliteUpgrade = progress.HasElite,
+                HasEliteUpgradePlatformMask = progress.HasElite ? -1 : 0,
+                CurrentSeasonTier = Math.Min(progress.Tier, tiers.Count),
+                ModifiedAt = progress.ModifiedAt ?? startAt,
             },
             StorefrontType = seasonId,
             NextUpdate = WireDates.FarFutureIso,
@@ -327,11 +322,14 @@ public class StorefrontsController(
         var pid = this.RequireCurrentPlayerId();
         var records = await ReadStorefrontObjectiveRecordsAsync();
         var (xp, tokens) = (0, 0);
+        await using var tx = await db.BeginForPlayerAsync(pid);
+        var day = await db.DayKeyAsync(pid);
         foreach (var record in records ?? new())
         {
             if (record.CompletionPercentage <= 0f) continue;
-            var rewardKey = $"storefront-objective:{record.ObjectiveType}:{DateTime.UtcNow:yyyyMMdd}";
-            if (await MarkRewardOnceAsync(pid, rewardKey))
+            var reason = $"storefront-objective:{record.ObjectiveType}";
+            if (await db.PaidTwiceTodayAsync(pid, reason)) continue;
+            if (await MarkRewardOnceAsync(pid, $"{reason}:{day}"))
             {
                 var award = record.ObjectiveType switch
                 {
@@ -351,6 +349,7 @@ public class StorefrontsController(
 
         if (xp > 0) await level.AwardXpAsync(pid, xp, "storefront-objectives");
         if (tokens > 0) await level.GrantCurrencyAsync(pid, 2, tokens, "storefront-objectives");
+        await tx.CommitAsync();
         var balance = await level.GetBalanceAsync(pid, 2);
         return Ok(BalanceUpdateResponse(balance, 2, new[]
         {
@@ -412,7 +411,6 @@ public class StorefrontsController(
         if (total > 0)
         {
             await level.GrantCurrencyAsync(pid, currencyType, total, "storefront-balance-reward");
-            await level.AwardXpAsync(pid, Math.Max(10, total / 2), "storefront-balance-reward");
         }
 
         var balance = await level.GetBalanceAsync(pid, currencyType);

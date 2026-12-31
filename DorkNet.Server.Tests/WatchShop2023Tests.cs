@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Text.Json;
+using DorkNet.Server.Services;
 
 namespace DorkNet.Server.Tests;
 
@@ -62,17 +63,14 @@ public sealed class WatchShop2023Tests : IClassFixture<DorkNetServerFactory>
     }
 
     [Fact]
-    public async Task Storefront_includes_food_consumables_with_literal_desc()
+    public async Task Storefront_includes_food_consumables_by_guid()
     {
         using var client = await ApiClient().SignedInAsync(_factory.ApexDomain);
         var storefront = await GetJsonAsync(client, "/api/storefronts/v3/giftdropstore/3");
         var rows = storefront.GetProperty("StoreItems");
 
-        // Food / KO / camera consumables surface with the client's literal
-        // ConsumableItemDesc and no avatar item — that's what routes them to
-        // the Shop's Consumables tab and binds the baked prefab. (Hair dyes
-        // are a hybrid: they also carry an AvatarItemDesc colour guid, so
-        // they're excluded from the no-avatar-item check.)
+        // Food / KO / camera consumables carry the guid the client looks them
+        // up by and no avatar item; hair dyes are the other way round.
         var byDesc = new Dictionary<string, JsonElement>();
         foreach (var row in rows.EnumerateArray())
         {
@@ -81,9 +79,10 @@ public sealed class WatchShop2023Tests : IClassFixture<DorkNetServerFactory>
             if (desc.Length > 0) byDesc[desc] = gd;
         }
 
-        foreach (var key in new[] { "[FoodConsumable_RootBeer]", "[KOConsumable_Cola]" })
+        Assert.DoesNotContain(byDesc.Keys, key => key.StartsWith('['));
+        foreach (var food in StoreService.ConsumableCatalog.Values)
         {
-            Assert.True(byDesc.TryGetValue(key, out var gd), $"missing consumable {key}");
+            Assert.True(byDesc.TryGetValue(food.guid, out var gd), $"missing consumable {food.slug}");
             Assert.Equal("", gd.GetProperty("AvatarItemDesc").GetString());
             Assert.Equal(JsonValueKind.Null, gd.GetProperty("AvatarItemType").ValueKind);
         }

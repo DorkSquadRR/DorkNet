@@ -34,8 +34,12 @@ public class StorefrontsBuyController(
     LevelService level,
     NotificationService notifications,
     StoreService store,
+    SeasonPassService seasons,
+    RoomEarningsService earnings,
     IConfiguration config) : ControllerBase
 {
+    private const int Tokens = 2;
+
     private long Me => this.RequireCurrentPlayerId();
 
     public sealed class RequestPurchaseItemDto
@@ -45,8 +49,7 @@ public class StorefrontsBuyController(
         public int CurrencyType { get; set; } = 2;
 
         /// <summary>The price the tile displayed, sent as a stale-price guard.
-        /// The field was missing here, so buyTier/buyElite had nothing to
-        /// validate against and fell back to a flat cost. Verified on the
+        /// Verified on the
         /// 2023-03-21 build: <c>Nullable&lt;Int64&gt;</c> at +32 in
         /// <c>RecNet.Runtime/DCFKEFHJAGC_NestedType_RequestPurchaseItemDTO.txt:123-137</c>,
         /// wire key <c>"RequestedPrice"</c> in the generated JSON contract
@@ -68,14 +71,13 @@ public class StorefrontsBuyController(
     /// <summary>What the shop, inventions and season tiers cost. Which currency
     /// a purchase takes is never up to the request: laser tag tickets are paid
     /// out on the game's word.</summary>
-    private const int Tokens = 2;
 
     /// <summary>Why a purchase went through or didn't (client enum
     /// <c>DCFKEFHJAGC/CABBDKFODEC</c>). The shop screens read it from the
     /// first balance update and show the matching message for anything but
     /// <see cref="Ok"/> (<c>DCFKEFHJAGC.PCILDBKAFPK</c>), so a refusal sent as
     /// Ok looks like a purchase that did nothing.</summary>
-    private enum PurchaseResult { Ok = 0, NotEnoughCredit = 2, NotAvailable = 4, PriceChanged = 6 }
+    private enum PurchaseResult { Ok = 0, NotEnoughCredit = 2, AlreadyOwned = 3, NotAvailable = 4, PriceChanged = 6 }
 
     private static object Refused(long balance, int currencyType, PurchaseResult why) =>
         BalanceUpdateResponse(balance, currencyType, result: why);
@@ -90,15 +92,19 @@ public class StorefrontsBuyController(
             return Ok(Refused(await level.GetBalanceAsync(pid, 2), 2, PurchaseResult.NotAvailable));
         // The item says what it costs, not the request.
         req.CurrencyType = item.CurrencyType;
+        var price = RecRoomPlus.PriceFor(item.Price, item.CurrencyType);
 
+        // Paying and packing the box go together or not at all. Two purchases
+        // at once wait for each other here, so the second one sees the first
+        // one's box and the balance it left.
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var balance = await level.GetBalanceAsync(pid, req.CurrencyType);
         // A shop loaded before the price went up still shows the old one:
         // never charge more than the player saw. (A coupon lowers the
         // requested price by itself.)
         var priceWentUp = req.CouponConsumablePlayerMappingId is null
-            && req.RequestedPrice is > 0 and var shown && shown < item.Price;
+            && req.RequestedPrice is > 0 and var shown && shown < price;
         if (priceWentUp) return Ok(Refused(balance, req.CurrencyType, PurchaseResult.PriceChanged));
-        if (balance < item.Price) return Ok(Refused(balance, req.CurrencyType, PurchaseResult.NotEnoughCredit));
 
         // Gift block (when present) means the BUYER spends the tokens but
         // the ITEM goes to Gift.ToPlayerId. Self-gifting is disallowed —
@@ -109,171 +115,106 @@ public class StorefrontsBuyController(
         var recipient = giftTarget?.ToPlayerId ?? pid;
         var isGift = giftTarget is not null;
 
-        var newBalance = await level.GrantCurrencyAsync(pid, req.CurrencyType, -item.Price,
+        // An item in a box that isn't opened yet counts as well.
+        if (await store.HasOrAwaitsAsync(recipient, item, isGift))
+            return Ok(Refused(balance, req.CurrencyType, PurchaseResult.AlreadyOwned));
+        if (balance < price) return Ok(Refused(balance, req.CurrencyType, PurchaseResult.NotEnoughCredit));
+
+        var newBalance = price == 0 ? balance : await level.GrantCurrencyAsync(pid, req.CurrencyType, -price,
             isGift ? $"giftItem:{item.Slug}->{recipient}" : $"buyItem:{item.Slug}");
 
-        // Grant the item to the RECIPIENT (= buyer for self-purchase, gift
-        // target for gift purchase).
-        await store.GiveAsync(recipient, item.Slug);
-
-        // Insert a real GiftPackageEntity for the gift-box flow. The watch
-        // shows a gift-box animation after a purchase, then POSTs the
-        // package Id to /api/avatar/v2/gifts/consume/ to claim it. If the
-        // Id isn't a real row, that consume returns 404 and the watch
-        // logs 'Server failed to consume gift … HTTP Error 404' — the
-        // user's symptom on every successful buy. By writing the row
-        // synchronously and returning its DB-assigned Id in the
-        // BalanceUpdate response, the subsequent consume succeeds.
-        StoreService.TryGetAvatarItemPayload(item.Slug, out var avatarItemType, out var avatarItemDesc);
-        var inventoryAvatarDesc = StoreService.InventoryAvatarItemDesc(avatarItemDesc);
-        StoreService.TryGetConsumableItemDesc(item.Slug, out var consumableItemDesc);
-        StoreService.TryGetEquipmentPayload(item.Slug, out var equipmentPrefabName, out var equipmentModificationGuid);
-        if (StoreService.TryGetHairDyePayload(item.Slug, out var hairDyeConsumableDesc, out var hairDyeColorGuid))
-        {
-            avatarItemType = 1;
-            inventoryAvatarDesc = hairDyeColorGuid;
-            consumableItemDesc = hairDyeConsumableDesc;
-        }
-        // The client matches this gift's item against api/avatar/v4/items by
-        // EXACT AvatarItemDesc string in OutfitManager.UnlockAvatarItemAndMarkNew
-        // (fired after the buyer consumes the post-purchase gift box). v4/items
-        // emits outfit items as the 4-part "{guid},,," desc (the bare guid
-        // crashes the client's AvatarItem parser), so the gift must carry the
-        // SAME 4-part desc — sending the stripped bare guid made Find() miss and
-        // NRE, which surfaced as items vanishing on every buy. Hair dyes match
-        // by their bare colour guid (inventoryAvatarDesc), unchanged.
-        var giftWireDesc = string.IsNullOrEmpty(avatarItemDesc) ? inventoryAvatarDesc : avatarItemDesc;
-        var gift = new GiftPackageEntity
-        {
-            RecipientPlayerId           = recipient,
-            FromPlayerId                = isGift && !giftTarget!.Anonymous ? (int?)pid : null,
-            AvatarItemType              = string.IsNullOrEmpty(giftWireDesc) ? null : avatarItemType,
-            AvatarItemDescOrHairDyeDesc = giftWireDesc,
-            ConsumableItemDesc          = consumableItemDesc,
-            EquipmentPrefabName         = equipmentPrefabName,
-            EquipmentModificationGuid   = equipmentModificationGuid,
-            CurrencyType                = req.CurrencyType,
-            Currency                    = 0,
-            Xp                          = 0,
-            Level                       = 1,
-            GiftContext                 = isGift ? giftTarget!.GiftContext : 0,
-            GiftRarity                  = 0,
-            Message                     = isGift ? (giftTarget!.Message ?? string.Empty) : string.Empty,
-            Platform                    = -1,
-            PackageVariant              = "Standard",
-            PackageMaterial             = string.Empty,
-            Consumed                    = false,
-            IsValid                     = true,
-            SupportsCurrentPlatform     = true,
-        };
-        db.GiftPackages.Add(gift);
-        await db.SaveChangesAsync();
-
-        // Push the buyer's balance update so their wallet UI refreshes.
-        // StorefrontBalancePurchase "62" is PurchaseBalanceModificationDTO
-        // {BalanceAddType, Delta, Balance, Platform, CurrencyType}; Balance
-        // is the absolute new balance, Delta only feeds the client's log.
-        await notifications.NotifyAsync(pid,
-            PushNotificationId.StorefrontBalancePurchase,
-            new
-            {
-                BalanceAddType = 0,
-                Delta = (int)-item.Price,
-                Balance = newBalance,
-                Platform = 0,
-                req.CurrencyType,
-            });
-
+        // What was bought is in this box. The recipient gets the item when the
+        // game reports the box as opened (api/avatar/v2/gifts/consume with the
+        // Id from this answer); until then it stays in their gift list.
+        var gift = StoreService.BoxWith(item, recipient);
         if (isGift)
         {
-            // Tell the recipient a gift is waiting. The watch dispatches
-            // GiftPackageReceived (id=30) to refresh /api/avatar/v2/gifts
-            // and pop the "you got a gift" toast; the gift box itself
-            // appears next time the recipient opens their inventory.
-            // GiftPackageReceived "30" carries the client's full gift package
-            // (FHMABOHAEED) — the same object GET api/avatar/v2/gifts lists.
-            // A hand-picked subset left out PlatformsToSpawnOn (-1 = every
-            // platform), so the box could count as spawning nowhere.
-            await notifications.NotifyAsync(recipient,
-                PushNotificationId.GiftPackageReceived,
-                DorkNet.Server.Controllers.API.Avatar.V2.AvatarGiftsController.ToWire(gift));
+            if (!giftTarget!.Anonymous) gift.FromPlayerId = (int)pid;
+            gift.GiftContext = giftTarget.GiftContext;
+            gift.Message = giftTarget.Message ?? string.Empty;
         }
+        db.GiftPackages.Add(gift);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+
+        // Push the buyer's balance update so their wallet UI refreshes.
+        await PushPurchaseAsync(pid, req.CurrencyType, -price, newBalance);
+
+        if (isGift) await notifications.GiftArrivedAsync(gift);
 
         // For gift purchases the buyer doesn't get a box — their flow
         // ends with the balance update. Returning an empty Data array
-        // (giftPackageId = null) makes the watch's BuyItem callback
+        //  makes the watch's BuyItem callback
         // skip the gift-receive animation on the sender's screen.
         return Ok(BalanceUpdateResponse(newBalance, req.CurrencyType,
-            isGift ? null : item.Slug,
-            isGift ? null : gift.Id));
+            isGift ? null : [gift]));
     }
 
-    /// <summary>POST <c>api/storefronts/v2/buyTier</c> — season-pass "skip a
-    /// tier" button. The tier is an ordinary StoreItems row on the
-    /// <c>season:{n}</c> storefront (see StorefrontsController.Season), so its
-    /// real price is charged rather than a flat 1 token, and the purchase is
-    /// recorded as a <c>seasonTier:*</c> progress row so the season page can
-    /// count how many tiers the player bought.</summary>
+    /// <summary>POST <c>api/storefronts/v2/buyTier</c> — the next tier of a
+    /// season (<see cref="SeasonPassService"/>). The game sends this by itself
+    /// when the player has the acorns, and from "skip a tier" with tokens. The
+    /// answer's Data is the list of boxes it drops in front of the player.</summary>
     [HttpPost("api/storefronts/v2/buyTier")]
-    public async Task<IActionResult> BuyTier([FromBody] RequestPurchaseItemDto req)
-    {
-        if (req is null) return BadRequest("missing body");
-        var pid = Me;
-        var item = await db.StoreItems
-            .FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
-        // Tiers that aren't seeded as StoreItems still cost the catalogue
-        // default so the button isn't free on a bare install.
-        var cost = Math.Max(0, item?.Price ?? StoreService.StoreItemPrice);
-        req.CurrencyType = item?.CurrencyType ?? Tokens;
+    public Task<IActionResult> BuyTier([FromBody] RequestPurchaseItemDto req) =>
+        BuyFromSeasonAsync(req, "buyTier", (tiers, progress) =>
+        {
+            // One after the other: only the tier after the player's last one.
+            var next = tiers.ElementAtOrDefault(progress.Tier);
+            return next?.ItemId != req.PurchasableItemId ? null
+                : (SeasonPassService.PriceOf(next, req.CurrencyType),
+                    () => seasons.UnlockAsync(Me, req.StorefrontType, next, progress.HasElite));
+        });
 
-        var balance = await level.GetBalanceAsync(pid, req.CurrencyType);
-        // Stale-price guard: the client sends the price its tile showed.
-        if (req.RequestedPrice is long requested && requested != cost)
-            return Ok(Refused(balance, req.CurrencyType, PurchaseResult.PriceChanged));
-        if (balance < cost) return Ok(Refused(balance, req.CurrencyType, PurchaseResult.NotEnoughCredit));
-
-        var newBalance = cost == 0
-            ? balance
-            : await level.GrantCurrencyAsync(pid, req.CurrencyType, -cost,
-                $"buyTier:{req.PurchasableItemId}");
-        await RecordSeasonProgressAsync(pid,
-            $"seasonTier:{req.StorefrontType}:{req.PurchasableItemId}");
-        return Ok(BalanceUpdateResponse(newBalance, req.CurrencyType));
-    }
-
-    /// <summary>POST <c>api/storefronts/v2/buyElite</c> — season "elite
-    /// upgrade" (the paid premium track). There is no real-money flow on a
-    /// private server, so it is priced in tokens off the same StoreItems row
-    /// the season storefront advertised. The flag is persisted as a
-    /// <c>seasonElite:*</c> progress row.</summary>
+    /// <summary>POST <c>api/storefronts/v2/buyElite</c> — the upgrade that adds
+    /// a second item to every tier, for tokens. The player gets the ones of the
+    /// tiers they already have right away.</summary>
     [HttpPost("api/storefronts/v2/buyElite")]
-    public async Task<IActionResult> BuyElite([FromBody] RequestPurchaseItemDto req)
+    public Task<IActionResult> BuyElite([FromBody] RequestPurchaseItemDto req) =>
+        BuyFromSeasonAsync(req, "buyElite", (tiers, progress) =>
+            progress.HasElite || req.PurchasableItemId != SeasonPassService.EliteItemId || tiers.All(t => t.Elite is null) ? null
+                : (SeasonPassService.ElitePrice(req.CurrencyType),
+                    () => seasons.UpgradeAsync(Me, req.StorefrontType, tiers.Take(progress.Tier))));
+
+    /// <summary>Checks, charges and hands out in one go. <paramref name="offer"/>
+    /// gives the price and what paying it does, or null when the player can't
+    /// buy this now.</summary>
+    private async Task<IActionResult> BuyFromSeasonAsync(RequestPurchaseItemDto req, string reason,
+        Func<List<SeasonPassService.Tier>, SeasonPassService.Progress, (long? Price, Func<Task<List<GiftPackageEntity>>> Hand)?> offer)
     {
         if (req is null) return BadRequest("missing body");
         var pid = Me;
-        var eliteKey = $"seasonElite:{req.StorefrontType}";
-        var item = await db.StoreItems
-            .FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
-        req.CurrencyType = item?.CurrencyType ?? Tokens;
+        var tiers = await seasons.TiersAsync(req.StorefrontType);
+
+        // As in BuyItem: two of these at once wait for each other here.
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var balance = await level.GetBalanceAsync(pid, req.CurrencyType);
-
-        // Already upgraded — ack without charging again so a replayed tap
-        // can't drain the wallet.
-        if (await db.ObjectiveProgress.AnyAsync(o => o.PlayerId == pid && o.Key == eliteKey))
-            return Ok(BalanceUpdateResponse(balance, req.CurrencyType));
-
-        var cost = Math.Max(0, item?.Price ?? StoreService.StoreItemPrice);
-        if (req.RequestedPrice is long requested && requested != cost)
+        if (offer(tiers, await seasons.ProgressAsync(pid, req.StorefrontType)) is not ({ } listed, var hand))
+            return Ok(Refused(balance, req.CurrencyType, PurchaseResult.NotAvailable));
+        var price = RecRoomPlus.PriceFor(listed, req.CurrencyType);
+        if (req.RequestedPrice is { } shown && shown < price)
             return Ok(Refused(balance, req.CurrencyType, PurchaseResult.PriceChanged));
-        if (balance < cost) return Ok(Refused(balance, req.CurrencyType, PurchaseResult.NotEnoughCredit));
+        if (balance < price) return Ok(Refused(balance, req.CurrencyType, PurchaseResult.NotEnoughCredit));
 
-        var newBalance = cost == 0
-            ? balance
-            : await level.GrantCurrencyAsync(pid, req.CurrencyType, -cost,
-                $"buyElite:{req.PurchasableItemId}");
-        await RecordSeasonProgressAsync(pid, eliteKey);
-        return Ok(BalanceUpdateResponse(newBalance, req.CurrencyType));
+        var newBalance = await level.GrantCurrencyAsync(pid, req.CurrencyType, -price, $"{reason}:{req.PurchasableItemId}");
+        var boxes = await hand();
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+        await PushPurchaseAsync(pid, req.CurrencyType, -price, newBalance);
+        return Ok(BalanceUpdateResponse(newBalance, req.CurrencyType, boxes));
     }
+
+    /// <summary>StorefrontBalancePurchase "62" is PurchaseBalanceModificationDTO
+    /// {BalanceAddType, Delta, Balance, Platform, CurrencyType}; Balance is the
+    /// absolute new balance, Delta only feeds the client's log.</summary>
+    private Task PushPurchaseAsync(long pid, int currencyType, long delta, long balance) =>
+        notifications.NotifyAsync(pid, PushNotificationId.StorefrontBalancePurchase, new
+        {
+            BalanceAddType = 0,
+            Delta = (int)delta,
+            Balance = balance,
+            Platform = 0,
+            CurrencyType = currencyType,
+        });
 
     /// <summary>GET <c>api/storefronts/v1/buyRoomKey</c> — purchase a
     /// persisted room key. The 2020.12 client sends roomKeyId and the
@@ -287,11 +228,13 @@ public class StorefrontsBuyController(
         var key = await db.RoomKeys.FirstOrDefaultAsync(k => k.Id == roomKeyId && !k.IsDeleted);
         if (key is null)
             return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.DoesNotExist, null, await level.GetBalanceAsync(pid, 2)));
+        await using var tx = await db.BeginForPlayerAsync(pid, await earnings.OwnersAsync(key.RoomId));
         if (key.CreatorPlayerId == pid)
             return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.PlayerAlreadyOwns, key, await level.GetBalanceAsync(pid, 2)));
         // A key priced in a room currency can't be had for the same number of
         // tokens; it goes through PurchaseRoomKeyWithCurrency.
-        if (requestedPrice != key.Price || key.PurchaseCurrencyId is not null)
+        if (key.PurchaseCurrencyId is not null
+            || await earnings.PriceForAsync(key.RoomId, pid, key.Price, requestedPrice) is not long toPay)
             return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.InvalidParameters, key, await level.GetBalanceAsync(pid, 2)));
 
         var existing = await db.RoomKeyPurchases
@@ -300,20 +243,20 @@ public class StorefrontsBuyController(
             return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.PlayerAlreadyOwns, key, await level.GetBalanceAsync(pid, 2)));
 
         var balance = await level.GetBalanceAsync(pid, 2);
-        if (balance < key.Price)
+        if (balance < toPay)
             return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.PurchaseFailed, key, balance));
 
-        var newBalance = await level.GrantCurrencyAsync(pid, 2, -key.Price, $"buyRoomKey:{key.Id}");
+        var newBalance = await level.GrantCurrencyAsync(pid, 2, -toPay, $"buyRoomKey:{key.Id}");
         db.RoomKeyPurchases.Add(new RoomKeyPurchaseEntity
         {
             RoomKeyId = key.Id,
             PlayerId = pid,
-            PaidPrice = key.Price,
+            PaidPrice = (int)toPay,
         });
         await db.SaveChangesAsync();
 
-        if (key.CreatorPlayerId != pid && key.Price > 0)
-            await level.GrantCurrencyAsync(key.CreatorPlayerId, 2, key.Price, $"sellRoomKey:{key.Id}");
+        await earnings.PayOutAsync(key.RoomId, toPay, $"sellRoomKey:{key.Id}");
+        await tx.CommitAsync();
 
         return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.Success, key, newBalance));
     }
@@ -348,6 +291,7 @@ public class StorefrontsBuyController(
         PurchaseRoomKeyWithCurrencyRequest req)
     {
         var pid = Me;
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var currency = await db.RoomCurrencies.FirstOrDefaultAsync(
             c => c.PublicId == req.RequestedPurchaseCurrencyId && !c.IsDeleted);
         var key = await db.RoomKeys.FirstOrDefaultAsync(
@@ -357,7 +301,7 @@ public class StorefrontsBuyController(
         if (currency is not null)
         {
             var currencyRowId = currency.Id;
-            row = await db.RoomCurrencyBalances.FirstOrDefaultAsync(
+            row = await db.RoomCurrencyBalances.AsNoTracking().FirstOrDefaultAsync(
                 b => b.PlayerId == pid && b.RoomCurrencyId == currencyRowId);
         }
 
@@ -376,34 +320,25 @@ public class StorefrontsBuyController(
                 RoomKeyStatus.PlayerAlreadyOwns, key, pid, currency.PublicId, row));
         // The buyer names the currency, so check it is the one the key is
         // priced in: anyone can mint a currency of their own.
-        if (req.RequestedPrice != key.Price || key.PurchaseCurrencyId != currency.PublicId)
+        if (key.PurchaseCurrencyId != currency.PublicId
+            || await earnings.PriceForAsync(key.RoomId, pid, key.Price, req.RequestedPrice) is not long toPay)
             return Ok(RoomKeyCurrencyPurchaseResponse(
                 RoomKeyStatus.InvalidParameters, key, pid, currency.PublicId, row));
 
         var balance = row?.Balance ?? 0;
-        if (balance < key.Price)
+        if (balance < toPay)
             return Ok(RoomKeyCurrencyPurchaseResponse(
                 RoomKeyStatus.PurchaseFailed, key, pid, currency.PublicId, row));
 
-        if (row is null)
-        {
-            row = new RoomCurrencyBalanceEntity
-            {
-                PlayerId = pid,
-                RoomCurrencyId = currency.Id,
-                Balance = 0,
-            };
-            db.RoomCurrencyBalances.Add(row);
-        }
-        row.Balance = Math.Max(0, row.Balance - key.Price);
-        row.UpdatedAt = DateTime.UtcNow;
         db.RoomKeyPurchases.Add(new RoomKeyPurchaseEntity
         {
             RoomKeyId = key.Id,
             PlayerId = pid,
-            PaidPrice = key.Price,
+            PaidPrice = (int)toPay,
         });
-        await db.SaveChangesAsync();
+        await db.AddRoomCurrencyAsync(pid, currency.Id, -toPay);
+        await tx.CommitAsync();
+        row = await db.RoomCurrencyBalances.AsNoTracking().FirstAsync(b => b.PlayerId == pid && b.RoomCurrencyId == currency.Id);
 
         return Ok(RoomKeyCurrencyPurchaseResponse(
             RoomKeyStatus.Success, key, pid, currency.PublicId, row));
@@ -432,10 +367,13 @@ public class StorefrontsBuyController(
     {
         const int currencyType = Tokens;
         var pid = Me;
+        var inv = await db.Inventions.FirstOrDefaultAsync(i => i.Id == inventionId && !i.IsDeleted);
+        // Two clicks wait for each other here, so the second one sees that
+        // it is paid for already.
+        await using var tx = await db.BeginForPlayerAsync(pid, inv?.CreatorPlayerId ?? pid);
         var balance = await level.GetBalanceAsync(pid, currencyType);
-        var inv = await db.Inventions.FirstOrDefaultAsync(
-            i => i.Id == inventionId && !i.IsDeleted && i.IsPublished);
-        if (inv is null)
+        var owned = inv is not null && await db.OwnsInventionAsync(pid, inv);
+        if (inv is null || !(inv.IsPublished || owned))
             return Ok(InventionPurchaseResponse(
                 InventionStatusDoesNotExist, null, null, balance, currencyType));
 
@@ -445,15 +383,7 @@ public class StorefrontsBuyController(
             .FirstOrDefaultAsync();
         var price = Math.Max(0, inv.Price);
 
-        // Stale-price guard — the MakerPen tile sends the price it rendered.
-        if (requestedPrice is long asked && asked != price)
-            return Ok(InventionPurchaseResponse(
-                InventionStatusInvalidParameters, inv, version, balance, currencyType));
-
-        var key = $"invention_purchase:{inv.Id}";
-        var alreadyOwns = inv.CreatorPlayerId == pid
-            || await db.ObjectiveProgress.AnyAsync(o => o.PlayerId == pid && o.Key == key);
-        if (alreadyOwns)
+        if (owned)
         {
             // Deliberately Success rather than PlayerAlreadyOwns (=19): the
             // MakerPen re-issues this call on every spawn of a paid creation,
@@ -462,6 +392,11 @@ public class StorefrontsBuyController(
                 InventionStatusSuccess, inv, version, balance, currencyType));
         }
 
+        // Stale-price guard — the MakerPen tile sends the price it rendered.
+        if (requestedPrice is long asked && asked != price)
+            return Ok(InventionPurchaseResponse(
+                InventionStatusInvalidParameters, inv, version, balance, currencyType));
+
         if (balance < price)
             return Ok(InventionPurchaseResponse(
                 InventionStatusPurchaseFailed, inv, version, balance, currencyType));
@@ -469,18 +404,13 @@ public class StorefrontsBuyController(
         var newBalance = price == 0
             ? balance
             : await level.GrantCurrencyAsync(pid, currencyType, -price, $"buyInvention:{inv.Id}");
-        db.ObjectiveProgress.Add(new ObjectiveProgressEntity
-        {
-            PlayerId = pid,
-            Key = key,
-            IsCompleted = true,
-            ClearedAt = DateTime.UtcNow,
-        });
+        db.ObjectiveProgress.Add(InventionOwnership.Bought(pid, inv.Id));
         await db.SaveChangesAsync();
 
-        if (price > 0 && inv.CreatorPlayerId != pid)
+        if (price > 0)
             await level.GrantCurrencyAsync(inv.CreatorPlayerId, currencyType, price,
                 $"sellInvention:{inv.Id}");
+        await tx.CommitAsync();
 
         return Ok(InventionPurchaseResponse(
             InventionStatusSuccess, inv, version, newBalance, currencyType));
@@ -504,45 +434,49 @@ public class StorefrontsBuyController(
         public long? RequestedPrice { get; set; }
     }
 
-    /// <summary>POST <c>api/storefronts/v1/buyForFreeGiftButton</c> — the
-    /// in-room "free gift button" gadget handing an item to whoever pressed it.
-    ///
-    /// Whoever sends this pays <c>Count</c> times the shop price.
-    /// <c>RequestedPrice</c> is the total the dialog showed, and only says
-    /// whether that is out of date.
+    /// <summary>POST <c>api/storefronts/v1/buyForFreeGiftButton</c> — a room
+    /// creator (or a co-owner) fills the Free Gift Buttons of
+    /// <c>CreatorPlayerId</c>. The caller pays <c>Count</c> times the shop
+    /// price; <c>RequestedPrice</c> is that total as the dialog showed it.
+    /// Visitors take from the stock with <c>api/consumables/v1/transfer</c>.
     ///
     /// The value is the plain <c>BalanceResponseDTO</c>
     /// (<c>DCFKEFHJAGC.txt:6008/6055</c>) whose contract is exactly
-    /// {Balance, CurrencyType, Platform} — <c>RecNet.Runtime/PECGEJAAMHB.txt:255/274/298</c>.
-    /// There is no gift-package member, so nothing can be handed back through a
-    /// gift box here; the item has to land in the inventory server-side.</summary>
+    /// {Balance, CurrencyType, Platform} — <c>RecNet.Runtime/PECGEJAAMHB.txt:255/274/298</c>.</summary>
     [HttpPost("api/storefronts/v1/buyForFreeGiftButton")]
-    [HttpGet("api/storefronts/v1/buyForFreeGiftButton")]
     [RecNetEnvelope(Noun = "item")]
     public async Task<IActionResult> BuyForFreeGiftButton(
         [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))]
         FreeGiftButtonRequest req)
     {
-        const int currencyType = Tokens;
+        const int maxAtOnce = 1000;
         var pid = Me;
-        var balance = await level.GetBalanceAsync(pid, currencyType);
-        var item = await db.StoreItems
-            .FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
-        if (item is null || item.CurrencyType != Tokens || item.AvailableUntil <= DateTime.UtcNow) return NotFound();
+        var item = await db.StoreItems.FirstOrDefaultAsync(s => s.Id == req.PurchasableItemId && s.IsActive);
+        // Only food and potions: a hair dye or a shirt can't be taken twice.
+        if (item is null || item.AvailableUntil <= DateTime.UtcNow || item.CurrencyType != Tokens
+            || !StoreService.TryGetConsumableItemDesc(item.Slug, out _) || StoreService.TryGetHairDyePayload(item.Slug, out _)
+            || !await db.Players.AnyAsync(p => p.Id == req.CreatorPlayerId))
+            return NotFound();
+        if (req.Count is < 1 or > maxAtOnce) return BadRequest(new { Error = "invalid_count" });
 
-        if (req.Count is < 1 or > 50) return BadRequest(new { Error = "invalid_count" });
-        // CouponConsumablePlayerMappingId is carried by the DTO but there is no
-        // coupon-mapping table to redeem it against, so it is ignored.
-        var price = item.Price * req.Count;
+        // As in BuyItem: two of these at once wait for each other here, also
+        // when two players fill up the same button.
+        await using var tx = await db.BeginForPlayerAsync(pid, req.CreatorPlayerId);
+        var price = RecRoomPlus.PriceFor(item.Price, Tokens) * req.Count;
         if (req.RequestedPrice is { } shown && shown < price) return Conflict(new { Error = "price_changed" });
+        var balance = await level.GetBalanceAsync(pid, Tokens);
         if (balance < price) return Conflict(new { Error = "insufficient_funds" });
-        var newBalance = price == 0
-            ? balance
-            : await level.GrantCurrencyAsync(pid, currencyType, -price,
-                $"freeGiftButton:{item.Slug}");
 
-        await store.GiveAsync(pid, item.Slug, req.Count);
-        return Ok(BalanceResponse(newBalance, currencyType));
+        var added = await db.FreeGiftStock.Where(s => s.PlayerId == req.CreatorPlayerId && s.ItemSlug == item.Slug)
+            .ExecuteUpdateAsync(set => set.SetProperty(s => s.Quantity, s => s.Quantity + req.Count));
+        if (added == 0)
+        {
+            db.FreeGiftStock.Add(new FreeGiftStockEntity { PlayerId = req.CreatorPlayerId, ItemSlug = item.Slug, Quantity = req.Count });
+            await db.SaveChangesAsync();
+        }
+        var newBalance = await level.GrantCurrencyAsync(pid, Tokens, -price, $"freeGiftButton:{item.Slug}");
+        await tx.CommitAsync();
+        return Ok(BalanceResponse(newBalance, Tokens));
     }
 
     /// <summary>Form body of <c>buyProgressionEventXpBoost</c>, verified at
@@ -585,11 +519,12 @@ public class StorefrontsBuyController(
         var offer = ProgressionEventsController.BoostCatalogue(config, req.ProgressionEventId)
             .FirstOrDefault(b => b.Id == req.PurchasableXpBoostId);
         if (offer is null) return NotFound();
+        await using var tx = await db.BeginForPlayerAsync(pid);
         if (await ProgressionEventsController.BoostIsCoolingDownAsync(db, pid, req.ProgressionEventId, offer))
             return Conflict(new { Error = "boost_on_cooldown" });
-        if (req.RequestedPrice != offer.Cost || req.ExpectedXp != offer.XpCap)
+        var price = RecRoomPlus.PriceFor(offer.Cost, currencyType);
+        if (req.RequestedPrice < price || req.ExpectedXp != offer.XpCap)
             return Conflict(new { Error = "price_changed" });
-        var price = offer.Cost;
         var balance = await level.GetBalanceAsync(pid, currencyType);
         if (balance < price) return Conflict(new { Error = "insufficient_funds" });
 
@@ -625,6 +560,7 @@ public class StorefrontsBuyController(
             progress.ClearedAt = DateTime.UtcNow;
         }
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
 
         return Ok(XpBoostResponse(newBalance, currencyType, xp));
     }
@@ -662,6 +598,7 @@ public class StorefrontsBuyController(
     {
         const int currencyType = Tokens;
         var pid = Me;
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var balance = await level.GetBalanceAsync(pid, currencyType);
         var item = await db.StoreItems
             .FirstOrDefaultAsync(s => s.Id == req.PurchaseReminderId && s.IsActive && s.CurrencyType == Tokens);
@@ -669,6 +606,8 @@ public class StorefrontsBuyController(
         // Stale-price guard; 0 means the popup didn't quote a price.
         if (req.RequestedPrice > 0 && req.RequestedPrice != item.Price)
             return Conflict(new { Error = "price_changed" });
+        if (await store.HasOrAwaitsAsync(pid, item))
+            return Conflict(new { Error = "already_owned" });
         if (balance < item.Price)
             return Conflict(new { Error = "insufficient_funds" });
 
@@ -676,7 +615,8 @@ public class StorefrontsBuyController(
             ? balance
             : await level.GrantCurrencyAsync(pid, currencyType, -item.Price,
                 $"buyPurchaseReminder:{item.Slug}");
-        var giftId = await GrantWithGiftBoxAsync(pid, item, currencyType);
+        var gift = StoreService.BoxWith(item, pid); // as in BuyItem
+        db.GiftPackages.Add(gift);
 
         // Upsert: (PlayerId, Key) is unique and the same reminder can be
         // bought again — a blind Add threw "UNIQUE constraint failed" and
@@ -701,14 +641,15 @@ public class StorefrontsBuyController(
             progress.ClearedAt = DateTime.UtcNow;
         }
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
 
-        return Ok(PurchaseReminderResponse(newBalance, currencyType, item.Slug, giftId));
+        return Ok(PurchaseReminderResponse(newBalance, currencyType, gift));
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────
 
     private static object BalanceUpdateResponse(long balance, int currencyType,
-        string? grantedSlug = null, long? giftPackageId = null, PurchaseResult result = PurchaseResult.Ok)
+        IEnumerable<GiftPackageEntity>? boxes = null, PurchaseResult result = PurchaseResult.Ok)
     {
         // PurchaseBalanceUpdateResponseDTO<GiftPackage> wire shape, verified
         // against Cpp2IL_ISIL/.../RecNet/Avatars_NestedType_GiftPackage.txt:
@@ -732,29 +673,8 @@ public class StorefrontsBuyController(
         //   ConsumableItemDesc / EquipmentPrefabName / EquipmentModificationGuid /
         //   CurrencyType / Currency / Message.
         //
-        // The previous shape shipped {CurrencyType,Balance,BalanceType,Platform}
-        // in the Data array — those don't match GiftPackage's required keys,
-        // so Util.GetKey<long>("Id") threw KeyNotFoundException, the
-        // ApiCallback received a non-null error string, and StorePurchaseItem
-        // Screen logged the error as "Null". The user's
-        // output_log.txt:920 shows that callback path firing on every
-        // purchase attempt. New shape ships a real (synthetic) GiftPackage
-        // with all required keys + the granted item's GUID under
-        // AvatarItemDesc so the watch's gift-receive flow can preview the
-        // unlocked item.
-        //
-        // CRITICAL: the watch follows up every purchase with a POST to
-        // /api/avatar/v2/gifts/consume/ containing this Id. If the Id
-        // isn't a real GiftPackageEntity row in the DB, consume returns
-        // 404 and the watch's <RunConsumeGift> logs 'Server failed to
-        // consume gift … HTTP Error 404', which the player-destroy
-        // cascade picks up on (the user's symptom on every buy:
-        // game crashes after opening the gift box). Caller MUST pass
-        // <paramref name="giftPackageId"/> = the saved
-        // GiftPackageEntity.Id. The previous code used
-        // DateTime.UtcNow.Ticks as a fake id.
-        var giftId = giftPackageId ?? DateTime.UtcNow.Ticks;
-
+        // The game follows up with POST /api/avatar/v2/gifts/consume/ and the
+        // box's Id, so <paramref name="boxes"/> have to be saved already.
         return new
         {
             // BalanceResponseDTO required trio.
@@ -780,74 +700,16 @@ public class StorefrontsBuyController(
                 new
                 {
                     UpdateResponse = (int)result,
-                    Data           = grantedSlug is null
-                        ? Array.Empty<object>()
-                        : new object[] { GiftPackageWire(giftId, currencyType, grantedSlug) },
+                    Data           = (boxes ?? []).SelectMany(Wire),
                 },
             },
         };
     }
 
-    /// <summary>One <c>FFFIMAGLKEG/FHMABOHAEED</c> gift package.
-    ///
-    /// REQUIRED via Util.GetKey — KeyNotFoundException on miss. Verified keys at
-    /// NLEKGNENMCO_NestedType_LOCNECLOHCA.txt:792-946 and re-confirmed against
-    /// the 2023-03-21 contract table RecNet.Runtime/FKANCKLCCDI.txt:1051-1374:
-    ///   Id, Message, FromPlayerId, AvatarItemType, AvatarItemDesc,
-    ///   ConsumableItemDesc, EquipmentPrefabName, EquipmentModificationGuid,
-    ///   Platform, PlatformsToSpawnOn, BalanceType, CurrencyType, Currency, Xp,
-    ///   GiftRarity, GiftContext. Missing any → "Failed to download gifts:
-    ///   Malformed Response" (and on a purchase path, the buy times out because
-    ///   the response never deserializes).</summary>
-    private static object GiftPackageWire(long giftId, int currencyType, string? grantedSlug)
-    {
-        // Pull the GUID off the slug for wardrobe-* purchases so the
-        // watch's GiftPackage receives the AvatarItem GUID and can
-        // render the unlock animation. dorknet-* slugs leave the desc
-        // empty (those are non-wardrobe SKUs).
-        var avatarItemType = 0;
-        var avatarItemDesc = string.Empty;
-        var consumableItemDesc = string.Empty;
-        var equipmentPrefabName = string.Empty;
-        var equipmentModificationGuid = string.Empty;
-        if (grantedSlug is not null)
-        {
-            StoreService.TryGetAvatarItemPayload(grantedSlug, out avatarItemType, out avatarItemDesc);
-            StoreService.TryGetConsumableItemDesc(grantedSlug, out consumableItemDesc);
-            StoreService.TryGetEquipmentPayload(grantedSlug, out equipmentPrefabName, out equipmentModificationGuid);
-            if (StoreService.TryGetHairDyePayload(grantedSlug, out var hairDyeConsumableDesc, out var hairDyeColorGuid))
-            {
-                avatarItemType = 1;
-                avatarItemDesc = hairDyeColorGuid;
-                consumableItemDesc = hairDyeConsumableDesc;
-            }
-        }
-
-        return new
-        {
-            Id          = giftId,
-            Platform    = 0,
-            PlatformsToSpawnOn = -1,
-            BalanceType = 0,
-            Xp          = 0,
-            Level       = 1,
-            GiftRarity  = 0,
-            GiftContext = 0,
-            // Optional — surfaced to the watch's gift-preview UI.
-            FromPlayerId              = (int?)null,
-            AvatarItemType            = string.IsNullOrEmpty(avatarItemDesc) ? (int?)null : avatarItemType,
-            AvatarItemDesc            = avatarItemDesc,
-            AvatarItemDescOrHairDyeDesc = StoreService.InventoryAvatarItemDesc(avatarItemDesc),
-            ConsumableItemDesc        = consumableItemDesc,
-            EquipmentPrefabName       = equipmentPrefabName,
-            EquipmentModificationGuid = equipmentModificationGuid,
-            CurrencyType              = currencyType,
-            Currency                  = 0,
-            Message                   = string.Empty,
-            Consumed                  = false,
-            ErrorMessage              = string.Empty,
-        };
-    }
+    /// <summary>The box as <c>GET api/avatar/v2/gifts</c> lists it (client type
+    /// <c>FFFIMAGLKEG/FHMABOHAEED</c>), in the list the answers want.</summary>
+    private static object[] Wire(GiftPackageEntity? box) =>
+        box is null ? [] : [DorkNet.Server.Controllers.API.Avatar.V2.AvatarGiftsController.ToWire(box)];
 
     /// <summary>Bare <c>BalanceResponseDTO</c> — {Balance, CurrencyType,
     /// Platform} and nothing else, per the generated contract at
@@ -887,15 +749,13 @@ public class StorefrontsBuyController(
     /// emitted as an inert alias because this one DTO is the odd one out that
     /// really does use "BalanceType".</summary>
     private static object PurchaseReminderResponse(long balance, int currencyType,
-        string? grantedSlug, long? giftPackageId) => new
+        GiftPackageEntity box) => new
     {
         Balance = balance,
         CurrencyType = currencyType,
         BalanceType = 0,
         Platform = 0,
-        Data = grantedSlug is null
-            ? Array.Empty<object>()
-            : new[] { GiftPackageWire(giftPackageId ?? DateTime.UtcNow.Ticks, currencyType, grantedSlug) },
+        Data = Wire(box),
     };
 
     // InventionResponse.Status values, from the name-preserved enum
@@ -1018,71 +878,4 @@ public class StorefrontsBuyController(
         },
         RoomKeyResponse = RoomKeysController.RoomKeyResponse(status, key),
     };
-
-    /// <summary>Grants <paramref name="item"/> and inserts the matching
-    /// gift-box row, mirroring BuyItem: the watch pops a gift box after the
-    /// purchase and POSTs the package id to /api/avatar/v2/gifts/consume/, so
-    /// the id in the response has to be a real GiftPackageEntity.</summary>
-    private async Task<long> GrantWithGiftBoxAsync(long pid, StoreItemEntity item, int currencyType)
-    {
-        await store.GiveAsync(pid, item.Slug);
-
-        StoreService.TryGetAvatarItemPayload(item.Slug, out var avatarItemType, out var avatarItemDesc);
-        StoreService.TryGetConsumableItemDesc(item.Slug, out var consumableItemDesc);
-        StoreService.TryGetEquipmentPayload(item.Slug, out var equipmentPrefabName, out var equipmentModificationGuid);
-        var inventoryAvatarDesc = StoreService.InventoryAvatarItemDesc(avatarItemDesc);
-        if (StoreService.TryGetHairDyePayload(item.Slug, out var hairDyeConsumableDesc, out var hairDyeColorGuid))
-        {
-            avatarItemType = 1;
-            inventoryAvatarDesc = hairDyeColorGuid;
-            consumableItemDesc = hairDyeConsumableDesc;
-        }
-        // Same 4-part "{guid},,," desc BuyItem ships — the bare guid makes the
-        // client's AvatarItem parser miss on unlock.
-        var giftWireDesc = string.IsNullOrEmpty(avatarItemDesc) ? inventoryAvatarDesc : avatarItemDesc;
-
-        var gift = new GiftPackageEntity
-        {
-            RecipientPlayerId           = pid,
-            AvatarItemType              = string.IsNullOrEmpty(giftWireDesc) ? null : avatarItemType,
-            AvatarItemDescOrHairDyeDesc = giftWireDesc,
-            ConsumableItemDesc          = consumableItemDesc,
-            EquipmentPrefabName         = equipmentPrefabName,
-            EquipmentModificationGuid   = equipmentModificationGuid,
-            CurrencyType                = currencyType,
-            Currency                    = 0,
-            Xp                          = 0,
-            Level                       = 1,
-            GiftContext                 = 0,
-            GiftRarity                  = 0,
-            Message                     = string.Empty,
-            Platform                    = -1,
-            PackageVariant              = "Standard",
-            PackageMaterial             = string.Empty,
-            Consumed                    = false,
-            IsValid                     = true,
-            SupportsCurrentPlatform     = true,
-        };
-        db.GiftPackages.Add(gift);
-        await db.SaveChangesAsync();
-        return gift.Id;
-    }
-
-    /// <summary>Idempotently records a season-pass purchase. There is no
-    /// SeasonProgressEntity, so tier/elite state lives on ObjectiveProgress
-    /// under <c>seasonTier:{storefrontType}:{purchasableItemId}</c> and
-    /// <c>seasonElite:{storefrontType}</c> — the same table the season
-    /// objectives feed already uses.</summary>
-    private async Task RecordSeasonProgressAsync(long pid, string key)
-    {
-        if (await db.ObjectiveProgress.AnyAsync(o => o.PlayerId == pid && o.Key == key)) return;
-        db.ObjectiveProgress.Add(new ObjectiveProgressEntity
-        {
-            PlayerId = pid,
-            Key = key,
-            IsCompleted = true,
-            ClearedAt = DateTime.UtcNow,
-        });
-        await db.SaveChangesAsync();
-    }
 }

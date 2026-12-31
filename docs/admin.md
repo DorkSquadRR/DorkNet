@@ -361,6 +361,18 @@ Endpoints: `GET`/`POST api/admin/v1/settings/circuits-limits`. The client
 builds its rate limiter once when circuits start, so **players must
 rejoin their room** before a change takes effect.
 
+## Weekly challenges (`/settings`)
+
+The server picks five new challenges every Sunday, and a store item as the
+reward for any three of them. To write your own, turn off **Pick new
+challenges every week**: each has a name, what counts (games played, games won,
+players tagged, flags captured), where, and how many times. Your own stay the
+same every week, but everybody starts them over on Sunday.
+
+The game counts only in Rec Room's own rooms and knows no event for cheers or
+visits, so those can't be asked for. How it counts is in
+`docs/recroom-2023-challenges.md`.
+
 ## Per-sub-room max players (`/rooms` → room detail)
 
 Player caps are two separate settings, and conflating them is the easy

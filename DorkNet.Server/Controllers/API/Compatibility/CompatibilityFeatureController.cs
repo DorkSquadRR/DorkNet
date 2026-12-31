@@ -71,29 +71,25 @@ public class CompatibilityFeatureController(DorkNetDbContext db, DomainConfig do
         var active = targetId == pid || await db.Subscriptions.AnyAsync(s =>
             s.SubscriberPlayerId == pid && s.TargetPlayerId == targetId);
         var now = DateTime.UtcNow;
-        var subscriptionId = unchecked((pid * 397L) ^ targetId);
+        // IENPGNCIHOK. ExpirationDate alone says whether the membership still
+        // runs (EAIGBBHMIKM); there is no level for "none".
         var subscription = new Dictionary<string, object?>
         {
-            ["subscriptionId"] = subscriptionId,
-            ["recNetPlayerId"] = pid,
-            ["platformAccountSubscribedPlayerId"] = targetId,
-            ["isActive"] = active,
-            ["startedAt"] = now,
-            ["currentPeriodEnd"] = active ? now.AddYears(10) : now,
-            ["renewalDate"] = active ? now.AddYears(10) : now,
-            ["SubscriptionId"] = subscriptionId,
+            ["SubscriptionId"] = unchecked((pid * 397L) ^ targetId),
             ["RecNetPlayerId"] = pid,
-            ["PlatformAccountSubscribedPlayerId"] = targetId,
-            ["IsActive"] = active,
-            ["StartedAt"] = now,
-            ["CurrentPeriodEnd"] = active ? now.AddYears(10) : now,
-            ["RenewalDate"] = active ? now.AddYears(10) : now,
+            ["PlatformType"] = null,
+            ["PlatformId"] = string.Empty,
+            ["PlatformPurchaseId"] = string.Empty,
+            ["Level"] = RecRoomPlus.MemberLevel,
+            ["Period"] = 0,
+            ["ExpirationDate"] = active ? now.AddYears(10) : now,
+            ["IsAutoRenewing"] = active,
+            ["CreatedAt"] = now,
+            ["ModifiedAt"] = now,
         };
 
         return Ok(new Dictionary<string, object?>
         {
-            ["subscription"] = subscription,
-            ["platformAccountSubscribedPlayerId"] = targetId,
             ["Subscription"] = subscription,
             ["PlatformAccountSubscribedPlayerId"] = targetId,
         });

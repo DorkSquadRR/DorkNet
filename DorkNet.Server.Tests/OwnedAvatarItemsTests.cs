@@ -58,13 +58,15 @@ public sealed class OwnedAvatarItemsTests : IClassFixture<DorkNetServerFactory>
         var player = await GameClientSessionFactory.CreateAsync(setup, _factory.ApexDomain);
         using var client = ApiClient(player);
 
-        var before = (await GetJsonAsync(client, "/api/avatar/v4/items")).GetArrayLength();
+        var before = (await GetJsonAsync(client, "/api/avatar/v4/items")).EnumerateArray()
+            .Select(i => i.GetProperty("AvatarItemDesc").GetString()).ToHashSet();
 
-        // Buy the first avatar-backed watch-storefront item.
+        // Buy the first avatar-backed watch-storefront item they don't have.
         var storefront = await GetJsonAsync(client, "/api/storefronts/v3/giftdropstore/3");
-        var purchasableId = storefront.GetProperty("StoreItems").EnumerateArray()
-            .First(r => !string.IsNullOrEmpty(r.GetProperty("GiftDrop").GetProperty("AvatarItemDesc").GetString()))
-            .GetProperty("PurchasableItemId").GetInt32();
+        var row = storefront.GetProperty("StoreItems").EnumerateArray()
+            .First(r => r.GetProperty("GiftDrop").GetProperty("AvatarItemDesc").GetString() is { } desc && desc.EndsWith(",,,") && !before.Contains(desc)
+                && r.GetProperty("Prices")[0].GetProperty("Price").GetInt32() is > 0 and <= 1000);
+        var purchasableId = row.GetProperty("PurchasableItemId").GetInt32();
 
         using var buy = await client.PostAsync("/api/storefronts/v2/buyItem",
             new StringContent(JsonSerializer.Serialize(new
@@ -72,13 +74,18 @@ public sealed class OwnedAvatarItemsTests : IClassFixture<DorkNetServerFactory>
                 StorefrontType = 3,
                 PurchasableItemId = purchasableId,
                 CurrencyType = 2,
-                RequestedPrice = 1,
+                RequestedPrice = row.GetProperty("Prices")[0].GetProperty("Price").GetInt32(),
                 Gift = (object?)null,
             }), Encoding.UTF8, "application/json"));
         buy.EnsureSuccessStatusCode();
 
+        // It's in the gift box, and owned once that is opened.
+        var bought = row.GetProperty("GiftDrop").GetProperty("AvatarItemDesc").GetString();
+        Assert.Equal(before, (await GetJsonAsync(client, "/api/avatar/v4/items")).EnumerateArray().Select(i => i.GetProperty("AvatarItemDesc").GetString()).ToHashSet());
+        var box = (await GetJsonAsync(client, "/api/avatar/v2/gifts"))[0].GetProperty("Id").GetInt64();
+        (await client.PostAsync($"/api/avatar/v2/gifts/consume/{box}", new StringContent("{}", Encoding.UTF8, "application/json"))).EnsureSuccessStatusCode();
         var after = await GetJsonAsync(client, "/api/avatar/v4/items");
-        Assert.True(after.GetArrayLength() >= before, "owned count shrank after purchase");
+        Assert.Equal(before.Append(bought).ToHashSet(), after.EnumerateArray().Select(i => i.GetProperty("AvatarItemDesc").GetString()).ToHashSet());
         // Still no duplicate ids after the new item joins the list.
         var ids = after.EnumerateArray().Select(x => x.GetProperty("AvatarItemId").GetInt32()).ToList();
         Assert.DoesNotContain(0, ids);
@@ -92,16 +99,20 @@ public sealed class OwnedAvatarItemsTests : IClassFixture<DorkNetServerFactory>
         var player = await GameClientSessionFactory.CreateAsync(setup, _factory.ApexDomain);
         using var client = ApiClient(player);
 
+        var before = (await GetJsonAsync(client, "/api/avatar/v4/items")).EnumerateArray()
+            .Select(i => i.GetProperty("AvatarItemDesc").GetString()).ToHashSet();
+
         // Buy an avatar-backed item — the server queues a post-purchase gift box.
         var storefront = await GetJsonAsync(client, "/api/storefronts/v3/giftdropstore/3");
-        var purchasableId = storefront.GetProperty("StoreItems").EnumerateArray()
-            .First(r => !string.IsNullOrEmpty(r.GetProperty("GiftDrop").GetProperty("AvatarItemDesc").GetString()))
-            .GetProperty("PurchasableItemId").GetInt32();
+        var row = storefront.GetProperty("StoreItems").EnumerateArray()
+            .First(r => r.GetProperty("GiftDrop").GetProperty("AvatarItemDesc").GetString() is { } desc && desc.EndsWith(",,,") && !before.Contains(desc)
+                && r.GetProperty("Prices")[0].GetProperty("Price").GetInt32() is > 0 and <= 1000);
+        var purchasableId = row.GetProperty("PurchasableItemId").GetInt32();
         using var buy = await client.PostAsync("/api/storefronts/v2/buyItem",
             new StringContent(JsonSerializer.Serialize(new
             {
                 StorefrontType = 3, PurchasableItemId = purchasableId,
-                CurrencyType = 2, RequestedPrice = 1, Gift = (object?)null,
+                CurrencyType = 2, RequestedPrice = row.GetProperty("Prices")[0].GetProperty("Price").GetInt32(), Gift = (object?)null,
             }), Encoding.UTF8, "application/json"));
         buy.EnsureSuccessStatusCode();
 
@@ -115,12 +126,8 @@ public sealed class OwnedAvatarItemsTests : IClassFixture<DorkNetServerFactory>
         // OutfitManager.UnlockAvatarItemAndMarkNew after the box is consumed;
         // a bare guid missed and NRE'd ("items removed on every buy").
         Assert.True(giftDesc.Count(c => c == ',') >= 3, $"gift desc not 4-part: {giftDesc}");
-        var items = await GetJsonAsync(client, "/api/avatar/v4/items");
-        var descs = items.EnumerateArray().Select(x => x.GetProperty("AvatarItemDesc").GetString()).ToHashSet();
-        Assert.Contains(giftDesc, descs);
+        Assert.DoesNotContain(giftDesc, before);
 
-        // Consuming the box must not add a SECOND wardrobe row for the item
-        // the direct purchase already granted as a bare guid.
         using var consume = await client.PostAsync(
             $"/api/avatar/v2/gifts/consume/{gift.GetProperty("Id").GetInt64()}",
             new StringContent("{}", Encoding.UTF8, "application/json"));
@@ -131,6 +138,7 @@ public sealed class OwnedAvatarItemsTests : IClassFixture<DorkNetServerFactory>
         var occurrences = after.EnumerateArray()
             .Count(x => x.GetProperty("AvatarItemDesc").GetString()!.Split(',')[0] == baseGuid);
         Assert.Equal(1, occurrences);
+        Assert.Contains(giftDesc, after.EnumerateArray().Select(x => x.GetProperty("AvatarItemDesc").GetString()));
     }
 
     [Fact]

@@ -215,7 +215,11 @@ public static class ServiceCollectionExtensions
         services.AddScoped<StoreService>();
         services.AddSingleton<GameRewardLimit>();
         services.AddScoped<RoomEntryService>();
+        services.AddScoped<SeasonPassService>();
+        services.AddScoped<WeeklyChallengeService>();
         services.AddScoped<SystemNotificationService>();
+        services.AddScoped<RoomUpdatePusher>();
+        services.AddScoped<RoomEarningsService>();
         services.AddScoped<VoteKickService>();
         services.AddScoped<QuestRewardService>();
         services.AddScoped<SignupCodeService>();

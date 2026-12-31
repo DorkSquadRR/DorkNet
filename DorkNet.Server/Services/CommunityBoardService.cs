@@ -60,6 +60,13 @@ public class CommunityBoardService(DorkNetDbContext db)
 
     public async Task<CommunityBoardState> UpdateAsync(CommunityBoardState next)
     {
+        if (next.CurrentAnnouncement is { } news)
+        {
+            var before = (await GetAsync()).CurrentAnnouncement;
+            var same = before is not null && before.Message == news.Message
+                && before.MoreInfoUrl == news.MoreInfoUrl && before.ImageName == news.ImageName;
+            news.ChangedAt = same ? before!.ChangedAt : DateTime.UtcNow;
+        }
         var json = JsonSerializer.Serialize(next, JsonOpts);
         var existing = await db.CommunityBoardRows.FirstOrDefaultAsync(c => c.Id == RowId);
         if (existing is null)
@@ -127,6 +134,13 @@ public class AnnouncementState
 {
     public string Message { get; set; } = string.Empty;
     public string MoreInfoUrl { get; set; } = string.Empty;
+
+    /// <summary>Picture of the same announcement in the watch's news. Not on
+    /// the board.</summary>
+    public string ImageName { get; set; } = string.Empty;
+
+    /// <summary>When the text, link or picture last changed.</summary>
+    public DateTime? ChangedAt { get; set; }
 }
 
 /// <summary>InstagramImageDTO: ImageName / ImageUrl

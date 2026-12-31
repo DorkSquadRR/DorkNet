@@ -37,6 +37,7 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
     public DbSet<InventionUsageEntity> InventionUsages => Set<InventionUsageEntity>();
     public DbSet<RoomBanEntity> RoomBans => Set<RoomBanEntity>();
     public DbSet<PlayerInventoryEntity> PlayerInventory => Set<PlayerInventoryEntity>();
+    public DbSet<FreeGiftStockEntity> FreeGiftStock => Set<FreeGiftStockEntity>();
     public DbSet<PlayerWarningEntity> PlayerWarnings => Set<PlayerWarningEntity>();
     public DbSet<GiftPackageEntity> GiftPackages => Set<GiftPackageEntity>();
     public DbSet<BugReportEntity> BugReports => Set<BugReportEntity>();
@@ -426,11 +427,12 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
         {
             e.HasKey(p => p.Id);
             e.Property(p => p.ItemSlug).HasMaxLength(128);
-            // One row per (player, item) pair.
-            e.HasIndex(p => new { p.PlayerId, p.ItemSlug }).IsUnique();
+            // One row per (player, item) pair, and per bottle of a potion.
+            e.HasIndex(p => new { p.PlayerId, p.ItemSlug, p.Bottle }).IsUnique();
             e.HasIndex(p => p.PlayerId);
         });
 
+        modelBuilder.Entity<FreeGiftStockEntity>().HasIndex(s => new { s.PlayerId, s.ItemSlug }).IsUnique();
         modelBuilder.Entity<PlayerWarningEntity>().HasIndex(w => w.PlayerId);
 
         modelBuilder.Entity<GiftPackageEntity>(e =>

@@ -48,7 +48,7 @@ public class PlayerStateController(
         {
             PlayerId = (int)(p?.Id ?? accountId),
             Level = p?.Level ?? 1,
-            XP = p?.XP ?? 0,
+            XP = p is null ? 0 : LevelService.XpInLevel(p.Level, p.XP),
         });
     }
 
@@ -65,7 +65,7 @@ public class PlayerStateController(
     [HttpGet("api/players/v2/progression/bulk")]
     public async Task<ActionResult<List<Progression>>> GetProgressionBulkV2Get()
     {
-        var idList = ParseQueryIds().ToList();
+        var idList = ParseQueryIds().Distinct().ToList();
         return Ok(await BuildProgressionBulkAsync(idList));
     }
 
@@ -78,7 +78,7 @@ public class PlayerStateController(
             {
                 PlayerId = (int)p.Id,
                 Level = p.Level,
-                XP = p.XP,
+                XP = LevelService.XpInLevel(p.Level, p.XP),
             })
             .ToListAsync();
         // Synthesise zeros for any ids the watch asked about that

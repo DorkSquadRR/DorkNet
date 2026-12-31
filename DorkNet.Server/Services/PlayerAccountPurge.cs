@@ -36,6 +36,7 @@ public static class PlayerAccountPurge
         deleted += await db.Relationships.Where(x => x.RequesterId == playerId || x.TargetId == playerId).ExecuteDeleteAsync();
         deleted += await db.CurrencyBalances.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.PlayerInventory.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        deleted += await db.FreeGiftStock.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.PlayerWarnings.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.PlayerDevices.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.NotificationPrefs.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();

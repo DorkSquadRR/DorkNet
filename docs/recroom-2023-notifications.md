@@ -78,7 +78,8 @@ today.
 | `ModerationUnkick` | same as 22 | a confirmed warning, a lifted ban: what still keeps the player in their dorm (`Duration` 0 = nothing) |
 | `23` ModerationKickAttemptFailed | `{ReportCategory, YesVotes, NoVotes, PlayerIdReported}` | `VoteKickService`, to the player who opened a vote that failed |
 | `25` ServerMaintenance | `{StartsInMinutes}`; 0 cancels the countdown | admin Broadcast, when a countdown is given |
-| `30` / `31` GiftPackageReceived(Immediate) | the full gift package, as `api/avatar/v2/gifts` lists it (`AvatarGiftsController.ToWire`) | gifts, store gift purchases, free gifts, admin gifts |
+| `30` / `31` GiftPackageReceived(Immediate) | the full gift package, as `api/avatar/v2/gifts` lists it (`AvatarGiftsController.ToWire`) | **31** shows the box right away, or after the running game (`GiftArrivedAsync`: a gift from a friend, the weekly challenge, a chosen reward, admin gifts). **30** only stores it for the next start; `gifts/generate` sends it, because the game gets that box in the answer as well |
+| `RewardSelectionReceived` | one reward choice, as `api/gamerewards/v1/pending` lists it | `gamerewards/v1/request`; the game opens the "choose 1 of 3" page on it and reads `pending` only at its start |
 | `50` RelationshipsInvalid | none (the client refetches) | admin "everyone is friends" toggle; a player somebody blocked on Steam signs in |
 | `60` / `61` / `62` StorefrontBalance Add / Update / Purchase | 61 `{Balance, CurrencyType, Platform}`; 62 `{BalanceAddType, Delta, Balance, Platform, CurrencyType}` | `LevelService.GrantCurrencyAsync` (61), store purchase (62) |
 | `70` / `71` ConsumableMapping Added / Removed | `{Id, ConsumableItemDesc (string), Count, InitialCount, CreatedAt, ActiveDurationMinutes, IsActive, IsTransferable}` | transfer (70 to the recipient), consume (always 71, with the remaining Count) |

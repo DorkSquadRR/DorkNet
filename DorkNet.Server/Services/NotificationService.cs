@@ -406,6 +406,31 @@ public class NotificationService(
         return hub.Clients.Clients(connectionIds).SendAsync(HubMethod, payload);
     }
 
+    /// <summary>Tell a player's client that one of their consumable stacks
+    /// changed, because it only downloads the list while starting up.
+    ///
+    /// ConsumableMappingRemoved (71) takes the WHOLE stack out of the backpack
+    /// whatever Count it carries: the client reads only its Id
+    /// (<c>DNNDEMBIDKJ.OHJHGDLICDG</c> → <c>ConsumableManager.POFLIIHJKKA</c>).
+    /// ConsumableMappingAdded (70) always adds another entry
+    /// (<c>ConsumableManager.PBCFOBKFPHK</c>). So a stack with a new count is
+    /// taken out and put back.
+    ///
+    /// Not for a stack the player used some of: the client has already
+    /// lowered that count itself.</summary>
+    /// <param name="stack">The stack as it is now. Quantity 0 = gone.</param>
+    /// <param name="isNew">The player had none of it before.</param>
+    public async Task ConsumableStackChanged(PlayerInventoryEntity stack, bool isNew = false)
+    {
+        // Taking out a stack also switches its effect off
+        // (POFLIIHJKKA → updateActive false), so a potion that is working
+        // keeps its old count until the next start.
+        if (stack is { IsActive: true, Quantity: > 0 }) return;
+        var wire = Controllers.API.Inventory.InventoryController.ConsumableMappingWire(stack);
+        if (!isNew) await NotifyAsync(stack.PlayerId, PushNotificationId.ConsumableMappingRemoved, wire);
+        if (stack.Quantity > 0) await NotifyAsync(stack.PlayerId, PushNotificationId.ConsumableMappingAdded, wire);
+    }
+
     /// <summary>Kick <paramref name="playerId"/> back to their dorm with
     /// <paramref name="reason"/> shown in the kick dialog. The player stays
     /// signed in; use <see cref="LogoutAsync"/> for bans and deletions.
