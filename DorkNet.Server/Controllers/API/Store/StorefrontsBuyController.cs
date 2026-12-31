@@ -97,9 +97,7 @@ public class StorefrontsBuyController(
         // Paying and packing the box go together or not at all. Two purchases
         // at once wait for each other here, so the second one sees the first
         // one's box and the balance it left.
-        await using var tx = await db.Database.BeginTransactionAsync();
-        await db.CurrencyBalances.Where(c => c.PlayerId == pid && c.CurrencyType == item.CurrencyType)
-            .ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, DateTime.UtcNow));
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var balance = await level.GetBalanceAsync(pid, req.CurrencyType);
         // A shop loaded before the price went up still shows the old one:
         // never charge more than the player saw. (A coupon lowers the
@@ -188,9 +186,7 @@ public class StorefrontsBuyController(
         var tiers = await seasons.TiersAsync(req.StorefrontType);
 
         // As in BuyItem: two of these at once wait for each other here.
-        await using var tx = await db.Database.BeginTransactionAsync();
-        await db.CurrencyBalances.Where(c => c.PlayerId == pid && c.CurrencyType == req.CurrencyType)
-            .ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, DateTime.UtcNow));
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var balance = await level.GetBalanceAsync(pid, req.CurrencyType);
         if (offer(tiers, await seasons.ProgressAsync(pid, req.StorefrontType)) is not ({ } listed, var hand))
             return Ok(Refused(balance, req.CurrencyType, PurchaseResult.NotAvailable));
@@ -232,6 +228,7 @@ public class StorefrontsBuyController(
         var key = await db.RoomKeys.FirstOrDefaultAsync(k => k.Id == roomKeyId && !k.IsDeleted);
         if (key is null)
             return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.DoesNotExist, null, await level.GetBalanceAsync(pid, 2)));
+        await using var tx = await db.BeginForPlayerAsync(pid, await earnings.OwnersAsync(key.RoomId));
         if (key.CreatorPlayerId == pid)
             return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.PlayerAlreadyOwns, key, await level.GetBalanceAsync(pid, 2)));
         // A key priced in a room currency can't be had for the same number of
@@ -259,6 +256,7 @@ public class StorefrontsBuyController(
         await db.SaveChangesAsync();
 
         await earnings.PayOutAsync(key.RoomId, toPay, $"sellRoomKey:{key.Id}");
+        await tx.CommitAsync();
 
         return Ok(RoomKeyPurchaseResponse(RoomKeyStatus.Success, key, newBalance));
     }
@@ -293,6 +291,7 @@ public class StorefrontsBuyController(
         PurchaseRoomKeyWithCurrencyRequest req)
     {
         var pid = Me;
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var currency = await db.RoomCurrencies.FirstOrDefaultAsync(
             c => c.PublicId == req.RequestedPurchaseCurrencyId && !c.IsDeleted);
         var key = await db.RoomKeys.FirstOrDefaultAsync(
@@ -302,7 +301,7 @@ public class StorefrontsBuyController(
         if (currency is not null)
         {
             var currencyRowId = currency.Id;
-            row = await db.RoomCurrencyBalances.FirstOrDefaultAsync(
+            row = await db.RoomCurrencyBalances.AsNoTracking().FirstOrDefaultAsync(
                 b => b.PlayerId == pid && b.RoomCurrencyId == currencyRowId);
         }
 
@@ -331,25 +330,15 @@ public class StorefrontsBuyController(
             return Ok(RoomKeyCurrencyPurchaseResponse(
                 RoomKeyStatus.PurchaseFailed, key, pid, currency.PublicId, row));
 
-        if (row is null)
-        {
-            row = new RoomCurrencyBalanceEntity
-            {
-                PlayerId = pid,
-                RoomCurrencyId = currency.Id,
-                Balance = 0,
-            };
-            db.RoomCurrencyBalances.Add(row);
-        }
-        row.Balance = Math.Max(0, row.Balance - toPay);
-        row.UpdatedAt = DateTime.UtcNow;
         db.RoomKeyPurchases.Add(new RoomKeyPurchaseEntity
         {
             RoomKeyId = key.Id,
             PlayerId = pid,
             PaidPrice = (int)toPay,
         });
-        await db.SaveChangesAsync();
+        await db.AddRoomCurrencyAsync(pid, currency.Id, -toPay);
+        await tx.CommitAsync();
+        row = await db.RoomCurrencyBalances.AsNoTracking().FirstAsync(b => b.PlayerId == pid && b.RoomCurrencyId == currency.Id);
 
         return Ok(RoomKeyCurrencyPurchaseResponse(
             RoomKeyStatus.Success, key, pid, currency.PublicId, row));
@@ -378,13 +367,11 @@ public class StorefrontsBuyController(
     {
         const int currencyType = Tokens;
         var pid = Me;
+        var inv = await db.Inventions.FirstOrDefaultAsync(i => i.Id == inventionId && !i.IsDeleted);
         // Two clicks wait for each other here, so the second one sees that
         // it is paid for already.
-        await using var tx = await db.Database.BeginTransactionAsync();
-        await db.CurrencyBalances.Where(c => c.PlayerId == pid && c.CurrencyType == currencyType)
-            .ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, DateTime.UtcNow));
+        await using var tx = await db.BeginForPlayerAsync(pid, inv?.CreatorPlayerId ?? pid);
         var balance = await level.GetBalanceAsync(pid, currencyType);
-        var inv = await db.Inventions.FirstOrDefaultAsync(i => i.Id == inventionId && !i.IsDeleted);
         var owned = inv is not null && await db.OwnsInventionAsync(pid, inv);
         if (inv is null || !(inv.IsPublished || owned))
             return Ok(InventionPurchaseResponse(
@@ -473,9 +460,7 @@ public class StorefrontsBuyController(
         if (req.Count is < 1 or > maxAtOnce) return BadRequest(new { Error = "invalid_count" });
 
         // As in BuyItem: two of these at once wait for each other here.
-        await using var tx = await db.Database.BeginTransactionAsync();
-        await db.CurrencyBalances.Where(c => c.PlayerId == pid && c.CurrencyType == Tokens)
-            .ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, DateTime.UtcNow));
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var price = RecRoomPlus.PriceFor(item.Price, Tokens) * req.Count;
         if (req.RequestedPrice is { } shown && shown < price) return Conflict(new { Error = "price_changed" });
         var balance = await level.GetBalanceAsync(pid, Tokens);
@@ -533,6 +518,7 @@ public class StorefrontsBuyController(
         var offer = ProgressionEventsController.BoostCatalogue(config, req.ProgressionEventId)
             .FirstOrDefault(b => b.Id == req.PurchasableXpBoostId);
         if (offer is null) return NotFound();
+        await using var tx = await db.BeginForPlayerAsync(pid);
         if (await ProgressionEventsController.BoostIsCoolingDownAsync(db, pid, req.ProgressionEventId, offer))
             return Conflict(new { Error = "boost_on_cooldown" });
         var price = RecRoomPlus.PriceFor(offer.Cost, currencyType);
@@ -573,6 +559,7 @@ public class StorefrontsBuyController(
             progress.ClearedAt = DateTime.UtcNow;
         }
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
 
         return Ok(XpBoostResponse(newBalance, currencyType, xp));
     }
@@ -610,6 +597,7 @@ public class StorefrontsBuyController(
     {
         const int currencyType = Tokens;
         var pid = Me;
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var balance = await level.GetBalanceAsync(pid, currencyType);
         var item = await db.StoreItems
             .FirstOrDefaultAsync(s => s.Id == req.PurchaseReminderId && s.IsActive && s.CurrencyType == Tokens);
@@ -652,6 +640,7 @@ public class StorefrontsBuyController(
             progress.ClearedAt = DateTime.UtcNow;
         }
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
 
         return Ok(PurchaseReminderResponse(newBalance, currencyType, gift));
     }

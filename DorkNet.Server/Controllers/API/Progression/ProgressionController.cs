@@ -421,7 +421,7 @@ public class ProgressionController(
         var pid = Me;
         var grantedXp = 0;
         var grantedTokens = 0;
-        await using var tx = await db.BeginPayoutsAsync(pid);
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var day = await db.DayKeyAsync(pid);
         foreach (var record in records ?? new())
         {

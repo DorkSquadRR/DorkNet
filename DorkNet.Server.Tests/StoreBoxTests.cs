@@ -3,6 +3,7 @@ using System.Text.Json;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using static DorkNet.Server.Tests.TestHelpers;
 
 namespace DorkNet.Server.Tests;
@@ -79,6 +80,37 @@ public sealed class StoreBoxTests(DorkNetServerFactory factory) : IClassFixture<
         Assert.Equal([Bought, AlreadyOwned, AlreadyOwned, AlreadyOwned], results.Select(r => r.Result).Order());
         Assert.Single(await BoxesAsync(player));
         Assert.Equal(before - RecRoomPlus.PriceFor(item.Price, item.CurrencyType), await BalanceAsync(player.Id));
+    }
+
+    [Fact]
+    public async Task Boxes_opened_at_once_all_give_their_clothes()
+    {
+        using var player = await RichPlayerAsync();
+        var clothes = await factory.DbAsync(db => db.StoreItems.AsNoTracking()
+            .Where(i => i.IsActive && i.Slug.StartsWith(Clothes)).OrderBy(i => i.Id).Take(5).ToListAsync());
+        await factory.AddAsync(StoreService.BoxWith(clothes[0], player.Id),
+            [.. clothes.Skip(1).Select(item => (object)StoreService.BoxWith(item, player.Id))]);
+
+        var answers = await Task.WhenAll((await BoxesAsync(player)).Select(box => OpenAsync(player, box)));
+
+        Assert.Equal([200, 200, 200, 200, 200], answers);
+        foreach (var item in clothes) Assert.Equal(1, await CountAsync(player.Id, item.Slug));
+    }
+
+    [Fact]
+    public async Task Clothes_given_at_once_are_all_there()
+    {
+        using var player = await TestPlayer.SignInAsync(factory);
+        var given = Enumerable.Range(0, 8).Select(_ => $"{Guid.NewGuid()}").ToList();
+
+        await Task.WhenAll(given.Select(async desc =>
+        {
+            await using var scope = factory.Services.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<StoreService>().AddToWardrobeAsync(player.Id, desc);
+        }));
+
+        var owned = await factory.DbAsync(db => db.Avatars.Where(a => a.PlayerId == player.Id).Select(a => a.InventoryJson).SingleAsync());
+        Assert.All(given, desc => Assert.Contains(desc, owned));
     }
 
     [Fact]

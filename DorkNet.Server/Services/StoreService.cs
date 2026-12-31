@@ -912,6 +912,7 @@ public class StoreService(
         if (item.AvailableUntil is { } until && until <= DateTime.UtcNow)
             return new(false, "item_expired", null, null);
 
+        await using var tx = await db.BeginForPlayerAsync(playerId);
         var balance = await level.GetBalanceAsync(playerId, item.CurrencyType);
         if (balance < item.Price)
             return new(false, "insufficient_funds", balance, null);
@@ -923,6 +924,8 @@ public class StoreService(
         var newBalance = await level.GrantCurrencyAsync(
             playerId, item.CurrencyType, -item.Price, $"purchase:{item.Slug}");
         await GiveAsync(playerId, item.Slug);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
         return new(true, null, newBalance, item.Slug);
     }
 
@@ -1047,18 +1050,27 @@ public class StoreService(
 
     public async Task AddToWardrobeAsync(long playerId, string avatarItemDesc)
     {
-        var avatar = await db.Avatars.FirstOrDefaultAsync(a => a.PlayerId == playerId);
-        if (avatar is null)
-        {
-            avatar = new AvatarEntity { PlayerId = playerId };
-            db.Avatars.Add(avatar);
-        }
-        var owned = ParseWardrobeInventory(avatar.InventoryJson);
-        if (owned.Contains(avatarItemDesc, StringComparer.OrdinalIgnoreCase)) return;
-        owned.Add(avatarItemDesc);
-        avatar.InventoryJson = System.Text.Json.JsonSerializer.Serialize(owned);
-        avatar.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
+        while (true)
+        {
+            var before = await db.Avatars.Where(a => a.PlayerId == playerId).Select(a => a.InventoryJson).FirstOrDefaultAsync();
+            var owned = ParseWardrobeInventory(before);
+            if (owned.Contains(avatarItemDesc, StringComparer.OrdinalIgnoreCase)) return;
+            owned.Add(avatarItemDesc);
+            var after = System.Text.Json.JsonSerializer.Serialize(owned);
+            if (before is null)
+            {
+                db.Avatars.Add(new AvatarEntity { PlayerId = playerId, InventoryJson = after, UpdatedAt = DateTime.UtcNow });
+                await db.SaveChangesAsync();
+                return;
+            }
+            // The list is one text. Whoever changed it since it was read added
+            // something of their own, so read it again instead of losing that.
+            if (await db.Avatars.Where(a => a.PlayerId == playerId && a.InventoryJson == before)
+                    .ExecuteUpdateAsync(s => s.SetProperty(a => a.InventoryJson, after).SetProperty(a => a.UpdatedAt, DateTime.UtcNow)) > 0)
+                break;
+        }
+        if (db.Avatars.Local.FirstOrDefault(a => a.PlayerId == playerId) is { } known) await db.Entry(known).ReloadAsync();
     }
 
     /// <summary>Repairs the wardrobes that rewards, the admin "Give item" and

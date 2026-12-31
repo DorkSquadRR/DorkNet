@@ -36,6 +36,16 @@ public sealed class RoomEarningsService(DorkNetDbContext db, LevelService level)
         || await db.RoomRoles.AnyAsync(r => r.RoomId == roomId && r.PlayerId == playerId
             && r.Accepted && r.Role == RoomRoleRules.StoredCoOwner);
 
+    /// <summary>Who a sale is shared between: the creator, then the co-owners.</summary>
+    public async Task<long[]> OwnersAsync(long roomId)
+    {
+        var creator = await db.Rooms.Where(r => r.Id == roomId).Select(r => r.CreatorPlayerId).FirstOrDefaultAsync();
+        var coOwners = await db.RoomRoles
+            .Where(r => r.RoomId == roomId && r.Accepted && r.Role == RoomRoleRules.StoredCoOwner && r.PlayerId != creator)
+            .Select(r => r.PlayerId).Distinct().OrderBy(id => id).ToListAsync();
+        return [creator, .. coOwners];
+    }
+
     /// <summary>Pay a sale out. Equal: "divided equally between the total
     /// number of co-owners", the creator being one of them. Custom: the
     /// percentages, of players who are still owners. What is left over, such as
@@ -43,11 +53,7 @@ public sealed class RoomEarningsService(DorkNetDbContext db, LevelService level)
     public async Task PayOutAsync(long roomId, long tokens, string reason)
     {
         if (tokens <= 0) return;
-        var creator = await db.Rooms.Where(r => r.Id == roomId).Select(r => r.CreatorPlayerId).FirstOrDefaultAsync();
-        if (creator <= 0) return;
-        var coOwners = await db.RoomRoles
-            .Where(r => r.RoomId == roomId && r.Accepted && r.Role == RoomRoleRules.StoredCoOwner && r.PlayerId != creator)
-            .Select(r => r.PlayerId).Distinct().OrderBy(id => id).ToListAsync();
+        if (await OwnersAsync(roomId) is not [var creator, .. var coOwners] || creator <= 0) return;
         var (method, shares) = await LoadAsync(roomId, creator);
 
         var left = tokens;
@@ -55,7 +61,7 @@ public sealed class RoomEarningsService(DorkNetDbContext db, LevelService level)
         {
             var share = method == MethodCustom
                 ? tokens * Math.Clamp(shares.GetValueOrDefault(id), 0, 100) / 100
-                : tokens / (coOwners.Count + 1);
+                : tokens / (coOwners.Length + 1);
             share = Math.Min(share, left);
             left -= share;
             await level.GrantCurrencyAsync(id, TokenCurrencyType, share, reason);

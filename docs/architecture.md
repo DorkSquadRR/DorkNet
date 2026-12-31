@@ -308,6 +308,16 @@ discipline: one release = one migration; everything else is
 
 ---
 
+### Paying and handing out
+
+Whatever a player pays for or is given goes through `Services/PlayerTransactions.cs`:
+
+- `BeginForPlayerAsync(player, whoElseIsPaid)` starts a transaction and holds the players'
+  rows, so two requests of one player run one after the other. Read balances and what the
+  player owns after it. Everything is saved together, or nothing.
+- `AddCurrencyAsync` and `AddRoomCurrencyAsync` let the database add to a balance. Never load
+  a balance, change it and save it: two sales at the same moment would lose one.
+
 ## Where to start
 
 If you've never touched this codebase, the most approachable path:

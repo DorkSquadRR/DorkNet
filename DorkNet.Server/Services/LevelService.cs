@@ -97,21 +97,7 @@ public class LevelService(DorkNetDbContext db, NotificationService notifications
         long playerId, int currencyType, long amount, string reason, bool isPurchase = true)
     {
         if (amount == 0) return await GetBalanceAsync(playerId, currencyType);
-        var row = await db.CurrencyBalances.FirstOrDefaultAsync(
-            c => c.PlayerId == playerId && c.CurrencyType == currencyType);
-        if (row is null)
-        {
-            row = new CurrencyBalanceEntity
-            {
-                PlayerId = playerId,
-                CurrencyType = currencyType,
-                Balance = 0,
-            };
-            db.CurrencyBalances.Add(row);
-        }
-        row.Balance = Math.Max(0, row.Balance + amount);
-        row.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
+        var balance = await db.AddCurrencyAsync(playerId, currencyType, amount);
         if (amount < 0 && isPurchase) operations.Purchased(playerId, currencyType, -amount, reason);
 
         // StorefrontBalanceUpdate "61" is BalanceResponseDTO {Balance,
@@ -120,8 +106,8 @@ public class LevelService(DorkNetDbContext db, NotificationService notifications
         // response, so the buckets line up.
         await notifications.NotifyAsync(playerId,
             PushNotificationId.StorefrontBalanceUpdate,
-            new { row.Balance, CurrencyType = currencyType, Platform = 0 });
-        return row.Balance;
+            new { Balance = balance, CurrencyType = currencyType, Platform = 0 });
+        return balance;
     }
 
     public async Task<long> GetBalanceAsync(long playerId, int currencyType) =>
