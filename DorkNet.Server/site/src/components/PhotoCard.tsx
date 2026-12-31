@@ -1,5 +1,5 @@
 import { Link } from 'react-router';
-import type { SitePhoto } from '../lib/types';
+import { sizedPicture, type SitePhoto } from '../lib/types';
 import { PlayerAvatar } from './PlayerAvatar';
 import { plural, relativeTime } from '../lib/format';
 
@@ -10,7 +10,7 @@ export function PhotoCard({ photo }: { photo: SitePhoto }) {
   return (
     <article className="card group relative overflow-hidden">
       <img
-        src={photo.imageUrl}
+        src={sizedPicture(photo.imageUrl, 640)}
         alt={photo.caption || `Photo by ${photo.uploaderDisplayName}`}
         loading="lazy"
         onError={e => { e.currentTarget.style.display = 'none'; }}

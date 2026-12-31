@@ -30,6 +30,53 @@ public sealed class StoreCatalogTests(DorkNetServerFactory factory) : IClassFixt
     }
 
     [Fact]
+    public async Task Every_item_in_the_game_is_sold_or_free()
+    {
+        var player = await TestPlayer.SignInAsync(factory);
+        var (_, shop) = await player.GetAsync("commerce", "api/storefronts/v3/giftdropstore/2");
+        var offered = shop.GetProperty("StoreItems").EnumerateArray().Select(i => i.GetProperty("PurchasableItemId").GetInt64()).ToHashSet();
+        var rows = await factory.DbAsync(db => db.StoreItems.AsNoTracking().Where(i => i.IsActive).ToListAsync());
+        Assert.Empty(rows.Where(r => !offered.Contains(r.Id)).Select(r => r.DisplayName));
+
+        var sold = rows.Select(r => r.Slug).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        Assert.Empty(AvatarItemsController.Catalog.Keys.Where(g =>
+            !sold.Contains($"wardrobe-{g}") && !AvatarItemsController.IsDefaultUnlocked(g) && !AvatarItemsController.IsBaseAvatarItemGuid(g)));
+        Assert.Empty(StoreService.ColorVariantCatalog.Where(v => !sold.Contains(v.Key) && !AvatarItemsController.IsDefaultUnlocked(v.Value.descriptor)).Select(v => v.Key));
+        // Ears, legs and feet were left out once.
+        foreach (var name in new[] { "Rose Earrings", "Rec Pods (Teal)", "Hearing Aids", "Boots (Full Body)", "Shorts (Full Body)" })
+            Assert.Contains(rows, r => r.DisplayName == name);
+    }
+
+    [Fact]
+    public async Task Sample_items_from_old_servers_are_hidden_until_an_admin_shows_them()
+    {
+        var ids = await factory.DbAsync(async db =>
+        {
+            StoreItemEntity[] old =
+            [
+                new() { Slug = "dorknet-cap-classic", DisplayName = "Classic Cap", Price = 1, IsActive = true },
+                new() { Slug = "dorknet-bowler-hat", DisplayName = "Bowler Hat", Price = 1, IsActive = true },
+                new() { Slug = "my-own-item", DisplayName = "Mine", Price = 1, IsActive = true },
+            ];
+            // An admin has changed this one.
+            old[1].UpdatedAt = old[1].CreatedAt.AddDays(1);
+            db.StoreItems.AddRange(old);
+            await db.SaveChangesAsync();
+            return old.Select(i => i.Id).ToArray();
+        });
+        using var scope = factory.Services.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<StoreService>().SeedAsync();
+
+        var shown = await factory.DbAsync(db => db.StoreItems.Where(i => i.Slug.StartsWith("dorknet-") || i.Slug == "my-own-item")
+            .ToDictionaryAsync(i => i.Id, i => i.IsActive));
+        Assert.Equal([false, true, true], ids.Select(id => shown[id]));
+        Assert.Equal(3, shown.Count);
+
+        // Not for the other tests: they look at what the game's shop has.
+        await factory.DbAsync(db => db.StoreItems.Where(i => ids.Contains(i.Id)).ExecuteDeleteAsync());
+    }
+
+    [Fact]
     public async Task What_every_player_has_from_the_start_is_not_sold()
     {
         Assert.NotEmpty(AvatarItemsController.DefaultUnlockedGuids);

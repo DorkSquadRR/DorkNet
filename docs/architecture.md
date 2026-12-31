@@ -83,7 +83,9 @@ DorkNet.Server/
 ├── Versions/      Per-version plugins; Late2020VersionPlugin marks the 2020.12.18 build
 ├── admin-ui/      Vite + React SPA source — builds to wwwroot/admin/
 ├── site/          Public website Vite SPA source — builds to wwwroot/site/
-│                  (same look as admin-ui: its colours and base styles are copied in site/src/index.css — change both)
+│                  (same look as admin-ui: its colours and base styles are copied in site/src/index.css — change both;
+│                  its pictures come from img.{apex} with ?fit=<pixels>, made by Services/SmallPictures.cs.
+│                  The game's own ?width= is ignored on purpose, see ImageTransformService)
 ├── wwwroot/       Static file root, with per-host subdirs (admin/, site/, feed/)
 ├── Startup/       Host composition, DI registration, database bootstrap, middleware pipeline
 └── Program.cs     Short composition root

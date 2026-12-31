@@ -3,7 +3,7 @@ import { Link } from 'react-router';
 import { get } from '../lib/api';
 import { GAME_NAME } from '../lib/build';
 import { num, plural, relativeTime } from '../lib/format';
-import type { SitePhoto, SiteRoom, SiteStats } from '../lib/types';
+import { sizedPicture, type SitePhoto, type SiteRoom, type SiteStats } from '../lib/types';
 import { Empty } from '../components/Empty';
 import { Loading, Panel } from '../components/Panel';
 import { RoomPicture } from '../components/RoomPicture';
@@ -60,7 +60,7 @@ function LatestPhotos() {
             <li key={p.id}>
               <Link to={`/photo/${p.id}`} className="group block rounded-md">
                 <span className="block aspect-[4/3] overflow-hidden rounded-md bg-ink-850">
-                  <img src={p.imageUrl} alt={p.caption} loading="lazy" className="size-full object-cover" onError={e => { e.currentTarget.style.display = 'none'; }} />
+                  <img src={sizedPicture(p.imageUrl, 480)} alt={p.caption} loading="lazy" className="size-full object-cover" onError={e => { e.currentTarget.style.display = 'none'; }} />
                 </span>
                 <b className="mt-1.5 block truncate leading-[1.25] group-hover:underline">{p.uploaderDisplayName}</b>
                 <span className="block truncate text-[12.5px] text-ink-400">{relativeTime(p.createdAt)}{p.roomName && `, in ^${p.roomName}`}</span>

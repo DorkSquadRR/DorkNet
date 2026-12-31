@@ -85,9 +85,8 @@ export interface SiteStats {
   inventionCount: number;
 }
 
-// A picture at the width we need. The server sends its address on its own
-// image host, which resizes; `sig=p1` is the signing key id baked into the
-// patched client.
-export function sizedPicture(url: string, width: number, square = false): string {
-  return `${url}?width=${width}${square ? '&cropSquare=1' : ''}&sig=p1`;
+// A picture no wider than we need (in pixels; ask for about twice the size on
+// the page, for sharp screens). The server rounds up to one of its sizes.
+export function sizedPicture(url: string, width: number): string {
+  return `${url}?fit=${width}`;
 }

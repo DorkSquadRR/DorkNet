@@ -3,7 +3,7 @@ import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { get } from '../lib/api';
 import { sizedPicture, type SiteShared } from '../lib/types';
 import { Loading } from '../components/Panel';
-import { absoluteTime, num } from '../lib/format';
+import { absoluteTime, plural } from '../lib/format';
 import { Home } from './Home';
 
 type Kind = 'item' | 'invention' | 'event' | 'code';
@@ -105,7 +105,7 @@ function SharedCard({ kind, id }: { kind: Kind; id: string }) {
         {thing.description && <p className="whitespace-pre-wrap">{thing.description}</p>}
 
         <dl className="space-y-1">
-          {thing.price !== null && <Fact label="Price" value={thing.price === 0 ? 'Free' : `${num(thing.price)} tokens`} />}
+          {thing.price !== null && <Fact label="Price" value={thing.price === 0 ? 'Free' : plural(thing.price, 'token')} />}
           {thing.startsAt && <Fact label="Starts" value={absoluteTime(thing.startsAt)} />}
           {thing.endsAt && <Fact label="Ends" value={absoluteTime(thing.endsAt)} />}
           {thing.roomName && <Fact label="Room" value={`^${thing.roomName}`} />}

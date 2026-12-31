@@ -780,27 +780,6 @@ public class AvatarItemsController(
         public const int Outfit  = 0;
         public const int HairDye = 1;
     }
-
-    /// <summary>OutfitType slot enum mirrored from
-    /// <c>RecRoom.Avatar.Data.Shared.OutfitType</c>. Used by other
-    /// callers (PlayerService, StoreService) for slot-aware seeding.</summary>
-    public static class Slot
-    {
-        public const int Hat       = 0;
-        public const int BackHead  = 1;
-        public const int Hair      = 2;
-        public const int Eye       = 10;
-        public const int Mouth     = 20;
-        public const int Neck      = 100;
-        public const int Shirt     = 101;
-        public const int Belt      = 102;
-        public const int Pocket    = 103;
-        public const int TeamShirt = 104;
-        public const int Wrist     = 200;
-        public const int Glove     = 201;
-        public const int Watch     = 202;
-        public const int TeamWrist = 203;
-    }
 }
 
 public class UnlockedAvatarItemDto
