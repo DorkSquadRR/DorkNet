@@ -300,6 +300,12 @@ the same for a zip you upload. Choose rooms, then **Import**; the server does th
 work, so you can leave the page. Connecting an archive, the list and the
 converter are in [room-archive.md](room-archive.md).
 
+**All folders** shows only the rooms in one folder of the archive and the folders
+below it. A zip with several rooms is in that list too. When a room is in several
+folders, you get the copy in the folder you chose. **Choose all** then adds only
+those rooms. Rooms you chose before stay chosen, so press **Choose none** first
+if you want nothing else.
+
 Rooms saved by a later game go through the converter first. The rest is stored
 as it was saved, with two changes for the 2023 client;
 [room files](recroom-room-files.md) has the reasons:

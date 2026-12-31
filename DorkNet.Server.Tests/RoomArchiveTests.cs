@@ -235,6 +235,36 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
     }
 
     [Fact]
+    public async Task Rooms_are_found_by_the_folder_or_zip_they_are_in()
+    {
+        Studio("Harry/old/castle", 21, Name("Castle"), Blob());
+        Studio("Harry/harbour", 22, Name("Harbour"), Blob());
+        Studio("Harry 2/lighthouse", 23, Name("Lighthouse"), Blob());
+        // The same castle again, in a zip with several rooms, and a zip with only one.
+        Zip("Zips/Phil.zip", zip => { Studio(zip, "a", 21, Name("Castle"), Blob()); Studio(zip, "b", 24, Name("Bridge"), Blob()); });
+        Zip("Zips/Quarry.zip", zip => Studio(zip, "a", 25, Name("Quarry"), Blob()));
+        await using var server = Server();
+        using var admin = await AdminAsync(server);
+        await ScanAsync(admin);
+
+        async Task<string[]> InAsync(string folder, string more = "") =>
+            (await GetAsync(admin, $"/rooms?folder={Uri.EscapeDataString(folder)}{more}")).GetProperty("Rooms").EnumerateArray()
+            .Select(r => $"{r.GetProperty("Name").GetString()} {r.GetProperty("Path").GetString()} {r.GetProperty("Copies").GetInt32()}").ToArray();
+        var all = await GetAsync(admin, "/rooms");
+        Assert.Equal(["Harry 2", "Harry/old 1", "Harry 2 1", "Zips 3", "Zips/Phil.zip 2"],
+            all.GetProperty("Folders").EnumerateArray().Select(f => $"{f.GetProperty("Path").GetString()} {f.GetProperty("Rooms").GetInt32()}"));
+        Assert.Equal(5, all.GetProperty("Total").GetInt32());
+
+        // With what is below it, but not a folder whose name only starts the same.
+        Assert.Equal([Name("Castle") + " Harry/old/castle 2", Name("Harbour") + " Harry/harbour 1"], await InAsync("Harry"));
+        // The copy in the folder, whichever is listed without one.
+        Assert.Equal([Name("Bridge") + " Zips/Phil.zip 1", Name("Castle") + " Zips/Phil.zip 2"], await InAsync("Zips/Phil.zip"));
+        Assert.Equal([Name("Bridge") + " Zips/Phil.zip 1"], await InAsync("Zips", "&q=bridge"));
+        Assert.Empty(await InAsync("Nobody"));
+        Assert.Equal(Name("Lighthouse"), Assert.Single((await GetAsync(admin, "/rooms/all?folder=Harry%202")).EnumerateArray()).GetProperty("Name").GetString());
+    }
+
+    [Fact]
     public async Task A_damaged_save_is_left_out_and_never_replaces_a_room()
     {
         var name = Name("Damaged");
