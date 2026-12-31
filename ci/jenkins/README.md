@@ -41,8 +41,10 @@ checks that one.
 The Steam Frame version is made with
 [FramePort](https://github.com/spoopyghosty0/frameport) and OVRPort.
 They aren't in the agent image: `build_frame.py` downloads them once into the
-`dorknet_cache` volume, each pinned by hash, so an existing agent needs no
-rebuild. It does need Python 3.11, which the image has.
+`dorknet_cache` volume, each pinned by hash. It does need Python 3.11 and
+Android build-tools 35 or newer, which the image has: rebuild an agent image
+with build-tools 34, or the Steam Frame build stops with "build-tools are too
+old". Until then, run the job with `STEAM_FRAME` off.
 
 The full PC client and the Quest and Steam Frame packages contain game files. Keep the bucket
 internal and the site behind an access proxy; don't publish them anywhere

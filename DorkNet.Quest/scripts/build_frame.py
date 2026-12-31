@@ -14,8 +14,8 @@ FramePort and what it uses are downloaded once, into --tools-dir, each pinned
 by hash. The conversion itself then runs without a network connection, so the
 same APK always gets the same patches.
 
-Needs Python 3.11+ with venv, Java 21+ and Android build-tools, on Windows or
-Linux (x64).
+Needs Python 3.11+ with venv, Java 21+ and Android build-tools 35+, on Windows
+or Linux (x64).
 """
 from __future__ import annotations
 
@@ -124,10 +124,19 @@ def link_or_copy(src: Path, dst: Path) -> None:
         shutil.copy2(src, dst)
 
 
+def check_apksigner(build_tools: Path) -> None:
+    """FramePort signs with an option that came with build-tools 35. Without
+    it, the conversion fails at its last step."""
+    jar = need(build_tools / "lib" / "apksigner.jar", "apksigner.jar")
+    if "--alignment-preserved" not in build.capture("java", "-jar", jar, "sign", "--help"):
+        fail(f"these Android build-tools are too old: {build_tools}. The Steam Frame build needs version 35 or newer.")
+
+
 def convert(frameport: Path, tools: Path, build_tools: Path, apk: Path, obb: Path, work: Path) -> Path:
     java = shutil.which("java")
     if not java:
         fail("java isn't on PATH")
+    check_apksigner(build_tools)
     # A home of its own, new every time: FramePort remembers the games it has
     # seen, and what was chosen for them.
     home, source, out = work / "home", work / "in", work / "out"

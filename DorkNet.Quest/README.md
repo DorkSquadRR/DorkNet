@@ -171,8 +171,8 @@ python3 DorkNet.Quest/scripts/build_frame.py --apk dorknet-recroom-20230317.apk 
 # -> DorkNet-Frame-20230317/DorkNet-20230317-Steam-Frame.xapk, next to the APK
 ```
 
-It needs Python 3.11+ with `venv`, Java 21+ and build-tools, on x64 Windows or
-Linux. The first run downloads FramePort and OVRPort, pinned by hash in the
+It needs Python 3.11+ with `venv`, Java 21+ and build-tools 35+, on x64 Windows
+or Linux. The first run downloads FramePort and OVRPort, pinned by hash in the
 script and in `frame/`; `--tools-dir` keeps them for the next one. FramePort
 needs a few addresses in the game's code: those of this build are in
 `frame/il2cpp/`, and for another one it runs Cpp2IL (3.5 GB of memory), after
