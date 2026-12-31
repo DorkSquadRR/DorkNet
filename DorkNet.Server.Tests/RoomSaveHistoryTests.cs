@@ -95,6 +95,10 @@ public sealed class RoomSaveHistoryTests(DorkNetServerFactory factory) : IClassF
             db.Inventions.Add(invention);
             await db.SaveChangesAsync();
             inventionId = invention.Id;
+            // The scenery both saves were made on.
+            (await db.RoomScenes.FirstAsync(s => s.RoomId == roomId && s.OrderIndex == 0))
+                .StudioAssetBundleNamesCsv = "42__bundle_t0_v1.assetbundle";
+            await db.SaveChangesAsync();
         }
 
         // UnityAssetId is text. Reading it as a number rejected the whole save.
@@ -103,6 +107,7 @@ public sealed class RoomSaveHistoryTests(DorkNetServerFactory factory) : IClassF
 
         var current = (await JsonAsync(client, HttpMethod.Get, Path(roomId, 0, "saves"))).GetProperty("Results")[0];
         Assert.Equal("3f2b8c1e", current.GetProperty("UnityAssetId").GetString());
+        Assert.Equal("42__bundle_t0_v1.assetbundle", current.GetProperty("UnityAssetFilename").GetString());
         await using var check = factory.Services.CreateAsyncScope();
         var after = check.ServiceProvider.GetRequiredService<DorkNetDbContext>();
         Assert.Equal(1, (await after.Inventions.FirstAsync(i => i.Id == inventionId)).NumPlayersHaveUsedInRoom);
