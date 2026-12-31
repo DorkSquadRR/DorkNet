@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using static DorkNet.Server.Tests.TestHelpers;
 using DorkNet.Server.Data.Entities;
 
@@ -35,6 +36,24 @@ public sealed class PostgresIdsTests(DorkNetServerFactory factory) : IClassFixtu
             for (var i = 0; i < 150; i++) db.Rooms.Add(new RoomEntity { Name = $"Many{i}", CreatorPlayerId = 1 });
             return await db.SaveChangesAsync();
         });
+    }
+
+    /// <summary>Older versions left the counters behind the rows they wrote,
+    /// and a start adds rows of its own.</summary>
+    [Fact]
+    public async Task A_server_starts_on_a_database_whose_counters_are_behind()
+    {
+        using var other = await TestPlayer.SignInAsync(factory);
+        using var player = await TestPlayer.SignInAsync(factory);
+        await factory.DbAsync(async db =>
+        {
+            await db.CurrencyBalances.Where(b => b.PlayerId == player.Id).ExecuteDeleteAsync();
+            return db.Database.IsNpgsql() ? await db.Database.ExecuteSqlRawAsync(
+                "SELECT setval(pg_get_serial_sequence('\"CurrencyBalances\"', 'Id'), (SELECT MIN(\"Id\") FROM \"CurrencyBalances\"), false)") : 0;
+        });
+        using var next = factory.WithWebHostBuilder(_ => { });
+        using var client = next.CreateClient();
+        Assert.True(await factory.DbAsync(db => db.CurrencyBalances.AnyAsync(b => b.PlayerId == player.Id)));
     }
 
     /// <summary>What lies below 1000 is made a built-in room at the next start.</summary>
