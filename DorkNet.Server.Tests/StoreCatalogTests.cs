@@ -30,20 +30,21 @@ public sealed class StoreCatalogTests(DorkNetServerFactory factory) : IClassFixt
     }
 
     [Fact]
-    public async Task Every_item_in_the_game_is_sold_or_free()
+    public async Task Every_item_a_player_can_wear_is_sold_or_free()
     {
         var player = await TestPlayer.SignInAsync(factory);
         var (_, shop) = await player.GetAsync("commerce", "api/storefronts/v3/giftdropstore/2");
         var offered = shop.GetProperty("StoreItems").EnumerateArray().Select(i => i.GetProperty("PurchasableItemId").GetInt64()).ToHashSet();
         var rows = await factory.DbAsync(db => db.StoreItems.AsNoTracking().Where(i => i.IsActive).ToListAsync());
-        Assert.Empty(rows.Where(r => !offered.Contains(r.Id)).Select(r => r.DisplayName));
+        // Made for a full-body avatar: whoever wears them can't be seen.
+        Assert.Equal(["Boots (Full Body)", "Shorts (Full Body)"], rows.Where(r => !offered.Contains(r.Id)).Select(r => r.DisplayName).Order());
 
         var sold = rows.Select(r => r.Slug).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Assert.Empty(AvatarItemsController.Catalog.Keys.Where(g =>
             !sold.Contains($"wardrobe-{g}") && !AvatarItemsController.IsDefaultUnlocked(g) && !AvatarItemsController.IsBaseAvatarItemGuid(g)));
         Assert.Empty(StoreService.ColorVariantCatalog.Where(v => !sold.Contains(v.Key) && !AvatarItemsController.IsDefaultUnlocked(v.Value.descriptor)).Select(v => v.Key));
-        // Ears, legs and feet were left out once.
-        foreach (var name in new[] { "Rose Earrings", "Rec Pods (Teal)", "Hearing Aids", "Boots (Full Body)", "Shorts (Full Body)" })
+        // Ears were left out once.
+        foreach (var name in new[] { "Rose Earrings", "Rec Pods (Teal)", "Hearing Aids" })
             Assert.Contains(rows, r => r.DisplayName == name);
     }
 

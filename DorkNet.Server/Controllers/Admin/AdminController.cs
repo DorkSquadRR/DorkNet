@@ -2988,7 +2988,8 @@ public class AdminController(
     /// <summary>GET <c>api/admin/v1/avatar-items</c>: every piece of clothing
     /// and every colour of it with its shop name, for the item picker of the
     /// Gift page. <c>Desc</c> is the id the game knows it by. The clothes every
-    /// player has from the start are left out: that box would be empty.</summary>
+    /// player has from the start are left out: that box would be empty. So is
+    /// what nobody can wear.</summary>
     [HttpGet("avatar-items")]
     public async Task<ActionResult> ListAvatarItems()
     {
@@ -2998,7 +2999,7 @@ public class AdminController(
 
         var catalog = AvatarItemsController.Catalog;
         var plain = catalog
-            .Where(i => !i.Value.IsBaseAvatarItem && !AvatarItemsController.IsDefaultUnlocked(i.Key))
+            .Where(i => !i.Value.IsBaseAvatarItem && !AvatarItemsController.IsDefaultUnlocked(i.Key) && AvatarItemsController.CanBeWorn(i.Key))
             .Select(i => new GiftItemRow(i.Key, i.Key, AvatarItemsController.TryGetOutfitType(i.Key, out var slot) ? slot : 0,
                 Name(i.Key + ",,,", i.Value.FriendlyName)));
         var colours = StoreService.ColorVariantCatalog.Values

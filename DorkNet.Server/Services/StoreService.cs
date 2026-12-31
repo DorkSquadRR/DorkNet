@@ -831,10 +831,7 @@ public class StoreService(
 
     public async Task<List<StoreItemEntity>> GetRenderableGiftDropItemsAsync()
     {
-        // Only rows that the client has an item for. It draws a tile from the
-        // item's own model, whatever slot it is worn in: ears have a slot, and
-        // for full-body boots and shorts the slot lookup logs a line and
-        // answers "none" (ENLHFKFFJKN.HLDHNFEAEHF).
+        // Only what the client has an item for and a player can wear.
         if (!EnableWatchGiftDrops) return new List<StoreItemEntity>();
 
         var rows = await db.StoreItems
@@ -1351,8 +1348,9 @@ public class StoreService(
         return (slug.ToLowerInvariant(), null);
     }
 
-    /// <summary>Whether the game can show this row: it draws shop tiles from
-    /// its own items, so a row it has no item for never appears.</summary>
+    /// <summary>Whether the game can sell this row: it draws shop tiles from
+    /// its own items, so a row it has no item for never appears, and clothes
+    /// have to fit the players.</summary>
     public static bool IsRenderableGiftDrop(StoreItemEntity item)
     {
         if (TryGetHairDyePayload(item.Slug, out _)) return true;
@@ -1364,11 +1362,10 @@ public class StoreService(
         if (avatarItemType != StoreAvatarItemTypeOutfit) return false;
 
         var guid = avatarItemDesc.Split(',', 2)[0];
-        // No slot is left out: the shop puts hats, hair, accessories (ears too),
-        // shirts and wrists on their own tabs and shows the rest, such as
-        // full-body boots, under all clothes and in the search
+        // The shop puts hats, hair, accessories (ears too), shirts and wrists on
+        // their own tabs and shows the rest under all clothes and in the search
         // (StoreItemListModel.FOGBGGODODE).
-        return AvatarItemsController.TryGetOutfitType(guid, out _);
+        return AvatarItemsController.CanBeWorn(guid);
     }
 
     /// <summary>One PurchasableGiftDrop carrying one StorefrontGiftDrop.

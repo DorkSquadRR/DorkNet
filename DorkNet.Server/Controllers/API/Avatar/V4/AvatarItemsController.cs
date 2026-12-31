@@ -292,11 +292,11 @@ public class AvatarItemsController(
     {
         var catalog = _catalog.Value;
         var result = new List<UnlockedAvatarItemDto>(Math.Min(maxItems, catalog.Items.Count + 32));
-        foreach (var item in catalog.Items.Values)
+        foreach (var (guid, item) in catalog.Items)
         {
             if (result.Count >= maxItems) return result;
             // Custom-clothing templates aren't ownable clothing.
-            if (item.IsBaseAvatarItem) continue;
+            if (item.IsBaseAvatarItem || !CanBeWorn(guid)) continue;
             result.Add(item);
         }
         // Colored variants aren't in the base avatar_item_lookup catalog, so
@@ -456,6 +456,13 @@ public class AvatarItemsController(
 
     public static bool TryGetOutfitType(string guid, out int outfitType) =>
         _catalog.Value.SlotByGuid.TryGetValue(guid, out outfitType);
+
+    /// <summary>False for legs (300) and feet (301). This build ships one pair
+    /// of shorts and boots for a full-body avatar that players don't have, and
+    /// whoever puts them on is no longer drawn at all, not even in the
+    /// mirror.</summary>
+    public static bool CanBeWorn(string guid) =>
+        TryGetOutfitType(guid, out var outfitType) && outfitType is not (300 or 301);
 
     private IEnumerable<string> RequestedAvatarItemGuids()
     {
