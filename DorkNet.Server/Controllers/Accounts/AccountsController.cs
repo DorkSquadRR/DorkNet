@@ -136,9 +136,11 @@ public class AccountsController(
             : Request.Cookies[AuthService.AccessCookieName];
         if (string.IsNullOrWhiteSpace(token))
             return null;
-        var id = authService.ValidateToken(token);
-        if (id is not long playerId) return null;
-        return await playerService.GetByIdAsync(playerId);
+        if (authService.ValidateToken(token, out var issuedAt) is not long playerId) return null;
+        var player = await playerService.GetByIdAsync(playerId);
+        // From here a new sign-in can be made, which would keep an account its
+        // player asked to delete.
+        return player is null || AccountDeletionService.EndedByRequest(player, issuedAt) ? null : player;
     }
 
     // Accounts.GetAccountById → Account shape. The 2020 watch posts to
