@@ -513,7 +513,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
         }
 
         var name = string.IsNullOrWhiteSpace(displayName)
-            ? GenerateUsername()
+            ? await GenerateUsernameAsync()
             : await EnsureUniqueUsernameAsync(displayName);
 
         // First-account-on-fresh-DB gets admin so there's always a root
@@ -608,7 +608,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
             : deviceId;
 
         var name = string.IsNullOrWhiteSpace(displayName)
-            ? GenerateUsername()
+            ? await GenerateUsernameAsync()
             : await EnsureUniqueUsernameAsync(displayName);
 
         // First-account-on-fresh-DB still gets admin — same logic as
@@ -935,8 +935,20 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
         CreatedAt = e.CreatedAt,
     };
 
-    private static string GenerateUsername() =>
-        $"Player_{RandomNumberGenerator.GetInt32(1000, 99999)}";
+    private Task<string> GenerateUsernameAsync() =>
+        FreeUsernameAsync(name => db.Players.AnyAsync(p => p.Username == name));
+
+    /// <summary>A name for a player who hasn't picked one: "Player_" and a
+    /// number nobody has. The numbers get longer when the short ones run out.</summary>
+    public static async Task<string> FreeUsernameAsync(Func<string, Task<bool>> isTaken)
+    {
+        for (var below = 100_000; ; below = Math.Min(below, 100_000_000) * 10)
+            for (var i = 0; i < 5; i++)
+            {
+                var name = $"Player_{RandomNumberGenerator.GetInt32(1000, below)}";
+                if (!await isTaken(name)) return name;
+            }
+    }
 
     /// <summary>
     /// Append a numeric suffix until the username is unique. Skips the
@@ -945,7 +957,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
     private async Task<string> EnsureUniqueUsernameAsync(string requested, long? exceptId = null)
     {
         var name = requested.Trim();
-        if (name.Length == 0) name = GenerateUsername();
+        if (name.Length == 0) return await GenerateUsernameAsync();
         var taken = await db.Players.AnyAsync(p => p.Username == name && p.Id != exceptId);
         if (!taken) return name;
 
