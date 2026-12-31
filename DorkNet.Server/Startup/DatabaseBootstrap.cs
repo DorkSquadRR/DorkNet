@@ -173,6 +173,10 @@ public static class DatabaseBootstrap
         await PlayerEventService.MoveSettingsAsync(db);
         await ModerationBlocks.MoveSettingsAsync(db);
 
+        // Before anything below adds a row: a database from an older version
+        // may have counters that are behind, and then the server didn't start.
+        await SyncIdCountersAsync(db);
+
         // Coach system account at Player.Id=1. The RR-Original room seeder
         // below assigns CreatorPlayerId=1 to every canonical room
         // (RecCenter, Paintball, Dodgeball, etc.), so the FK target needs
@@ -251,7 +255,7 @@ public static class DatabaseBootstrap
         // survive restarts.
         var charadesService = scope.ServiceProvider.GetRequiredService<CharadesWordListService>();
         await charadesService.SeedAsync();
-        await SyncIdCountersAsync(db);
+        await SyncIdCountersAsync(db); // some of the rows above brought their own id
 
         // Tell the /healthz probe migrations are done. Coolify's rolling
         // deploy holds traffic at the LB until this flips and /healthz
