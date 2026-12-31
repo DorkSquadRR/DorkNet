@@ -371,6 +371,7 @@ public class Mod : MelonMod
             off.Add("data/heartbeat");
             if (NoAnalytics(AnalyticsOff.Metrics, AnalyticsOff.MetricsStart)) off.Add("its measurements");
         }
+        if (NoAnalytics(AnalyticsOff.Circuits, AnalyticsOff.CircuitsCount)) off.Add("circuits count");
         if (NoAnalytics(AnalyticsOff.Gamesight, AnalyticsOff.GamesightEvent) & NoAnalytics(AnalyticsOff.Gamesight, AnalyticsOff.GamesightPurchase)) off.Add("Gamesight");
         Log.Msg($"[analytics] off: {(off.Count > 0 ? string.Join(", ", off) : "nothing")}");
 

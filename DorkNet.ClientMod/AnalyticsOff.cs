@@ -15,6 +15,9 @@
 //   • The game's own reports to data/event and data/heartbeat, with the frame
 //     and memory measurements made only for the latter. The heartbeat that shows
 //     a player as online is a different one.
+//   • The count of the room's circuits that goes with every new or saved room. In a
+//     room whose circuits didn't load the count fails, and with it the game took
+//     a room it had just made for a failure.
 //   • Gamesight, which told advertisers about new players.
 //   • Unity's statistics, performance and crash reports. Unity starts these on
 //     its own time and can turn them on again, so they are watched for a while
@@ -35,6 +38,7 @@ internal static class AnalyticsOff
     public const string Report = "AECHFFAPJAO+CGOMGMFAIIP", ReportSend = "PBBKFBGHPNI";
     public const string Heartbeat = "AECHFFAPJAO+FFIKCDLJDHC", HeartbeatStart = "NNCGDPFDHEO";
     public const string Metrics = "RecRoom.Metrics.MetricsTracker", MetricsStart = "StartRecorders";
+    public const string Circuits = "RecRoom.CircuitsV2.CircuitsV2Manager", CircuitsCount = "AddRoomSaveProperties";
     public const string Gamesight = "PHAGCKNFLJJ", GamesightEvent = "INICNMHNEKG", GamesightPurchase = "NDDEBLLIADL";
 
     // The game's promise that is already kept.
