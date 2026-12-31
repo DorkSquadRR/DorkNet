@@ -209,6 +209,8 @@ public sealed class OwnedAvatarItemsTests : IClassFixture<DorkNetServerFactory>
                 return p.Length >= 2 && p[1].Length > 0;
             });
             Assert.True(hasVariant, "toggle-on wardrobe has no colored variants");
+            // Full-body boots make their wearer invisible.
+            Assert.DoesNotContain(descs, d => d.StartsWith("83ff0105-37a7-4c71-902c-20f473223d1e", StringComparison.OrdinalIgnoreCase));
 
             var ids = items.EnumerateArray().Select(x => x.GetProperty("AvatarItemId").GetInt32()).ToList();
             Assert.DoesNotContain(0, ids);

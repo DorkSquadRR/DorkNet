@@ -503,6 +503,8 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
                 "expectedxp" => XpBoostXp,
                 "requestedprice" when p.EndsWith("xpboost") => XpBoostCost,
                 "membershiptype" => ClubService.MembershipTypeModerator,
+                "purchasereminderid" => Item.Id,
+                "requestedprice" when p.EndsWith("buypurchasereminder") => Item.Price,
                 "requestedprice" => Offer.Price,
                 "metadata" => JsonSerializer.Serialize(new { Name = "New shirt", Description = "New", Price = 200, Accessibility = 1, BaseAvatarItemColor = "#FF8800", BaseAvatarItemId = 1 }),
                 "messagecontents" => JsonSerializer.Serialize(new { Type = 0, Data = "hello", Version = 1 }),

@@ -57,7 +57,7 @@ export function Rooms() {
 export function RoomCard({ room }: { room: SiteRoom }) {
   return (
     <div className="card h-full overflow-hidden">
-      <RoomPicture image={room.imageUrl} width={480} className="aspect-video w-full" />
+      <RoomPicture image={room.imageUrl} width={640} className="aspect-video w-full" />
       <div className="px-4 py-3">
         <div className="flex items-center gap-2">
           <b className="truncate text-[15px]">^{room.name}</b>

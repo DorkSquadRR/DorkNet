@@ -292,11 +292,11 @@ public class AvatarItemsController(
     {
         var catalog = _catalog.Value;
         var result = new List<UnlockedAvatarItemDto>(Math.Min(maxItems, catalog.Items.Count + 32));
-        foreach (var item in catalog.Items.Values)
+        foreach (var (guid, item) in catalog.Items)
         {
             if (result.Count >= maxItems) return result;
             // Custom-clothing templates aren't ownable clothing.
-            if (item.IsBaseAvatarItem) continue;
+            if (item.IsBaseAvatarItem || !CanBeWorn(guid)) continue;
             result.Add(item);
         }
         // Colored variants aren't in the base avatar_item_lookup catalog, so
@@ -456,6 +456,13 @@ public class AvatarItemsController(
 
     public static bool TryGetOutfitType(string guid, out int outfitType) =>
         _catalog.Value.SlotByGuid.TryGetValue(guid, out outfitType);
+
+    /// <summary>False for legs (300) and feet (301). This build ships one pair
+    /// of shorts and boots for a full-body avatar that players don't have, and
+    /// whoever puts them on is no longer drawn at all, not even in the
+    /// mirror.</summary>
+    public static bool CanBeWorn(string guid) =>
+        TryGetOutfitType(guid, out var outfitType) && outfitType is not (300 or 301);
 
     private IEnumerable<string> RequestedAvatarItemGuids()
     {
@@ -779,27 +786,6 @@ public class AvatarItemsController(
     {
         public const int Outfit  = 0;
         public const int HairDye = 1;
-    }
-
-    /// <summary>OutfitType slot enum mirrored from
-    /// <c>RecRoom.Avatar.Data.Shared.OutfitType</c>. Used by other
-    /// callers (PlayerService, StoreService) for slot-aware seeding.</summary>
-    public static class Slot
-    {
-        public const int Hat       = 0;
-        public const int BackHead  = 1;
-        public const int Hair      = 2;
-        public const int Eye       = 10;
-        public const int Mouth     = 20;
-        public const int Neck      = 100;
-        public const int Shirt     = 101;
-        public const int Belt      = 102;
-        public const int Pocket    = 103;
-        public const int TeamShirt = 104;
-        public const int Wrist     = 200;
-        public const int Glove     = 201;
-        public const int Watch     = 202;
-        public const int TeamWrist = 203;
     }
 }
 

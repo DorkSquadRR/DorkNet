@@ -309,7 +309,7 @@ public class PublicSiteController(
     };
 
     /// <summary>A picture's address on the image host, without a size (the
-    /// site adds <c>?width=…&amp;sig=p1</c>). Built here because the browser
+    /// site adds <c>?fit=…</c>). Built here because the browser
     /// can't tell an <c>img.{apex}</c> server from an <c>img-{apex}</c> one.</summary>
     private string? PictureUrl(string? name) =>
         string.IsNullOrWhiteSpace(name) ? null : domain.Url("img", Uri.EscapeDataString(name));
@@ -378,8 +378,6 @@ public class PublicSiteController(
         var pMap = playersById.ToDictionary(u => u.Id);
         var rMap = rooms.ToDictionary(r => r.Id);
 
-        var cdnHost = domain.Sub("cdn");
-
         return list.Select(p =>
         {
             pMap.TryGetValue(p.UploaderPlayerId, out var u);
@@ -393,7 +391,7 @@ public class PublicSiteController(
                 uploaderProfileImageName = u?.ProfileImageName,
                 uploaderProfileImageUrl = PictureUrl(u?.ProfileImageName),
                 blobName = p.BlobName,
-                imageUrl = $"https://{cdnHost}/{p.BlobName}",
+                imageUrl = PictureUrl(p.BlobName),
                 caption = p.Caption,
                 roomId = p.RoomId,
                 roomName = r?.Name ?? string.Empty,

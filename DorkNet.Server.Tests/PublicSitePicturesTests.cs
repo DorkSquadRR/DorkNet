@@ -43,6 +43,7 @@ public sealed class PublicSitePicturesTests : IClassFixture<DorkNetServerFactory
         Assert.Equal(images + "room.jpg", Assert.Single((await GetAsync($"players/{id}/rooms")).EnumerateArray()).GetProperty("imageUrl").GetString());
 
         var photo = Assert.Single((await GetAsync($"players/{id}/photos")).EnumerateArray());
+        Assert.Equal(images + $"{name}.jpg", photo.GetProperty("imageUrl").GetString());
         Assert.Equal(images + "face%201.jpg", photo.GetProperty("uploaderProfileImageUrl").GetString());
         Assert.Equal(images + "face%201.jpg", Assert.Single(photo.GetProperty("taggedPlayers").EnumerateArray()).GetProperty("profileImageUrl").GetString());
 

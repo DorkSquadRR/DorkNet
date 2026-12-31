@@ -111,46 +111,20 @@ public class StoreService(
         // debugging a bad catalog row.
         config.GetValue("Store:MaxWatchGiftDrops", 0);
 
-    /// <summary>Sample rows from before the catalogue came from the game. The
-    /// client has no item behind them, so it never lists them.</summary>
-    private static readonly (string Slug, string Name, string Desc, string Category, long Price, string Image, string Storefront)[] StarterItems =
-    {
-        // Hats / heads
-        ("dorknet-cap-classic",   "Classic Cap",         "A simple cap. Comfortable, unremarkable.",                  "head",       150,  "store_classic_cap.png", "main"),
-        ("dorknet-bowler-hat",    "Bowler Hat",          "Tipped at a jaunty angle. Goes with everything.",           "head",       400,  "store_bowler_hat.png",  "main"),
-        ("dorknet-witch-hat",     "Witch Hat",           "Pointy. Definitely magical.",                               "head",       650,  "store_witch_hat.png",   "main"),
-        // Torso
-        ("dorknet-tee-server",    "Server Crew Tee",     "Sworn to defend the JWT secret.",                           "torso",      300,  "store_tee_server.png",  "main"),
-        ("dorknet-hoodie-cyber",  "Cyber Hoodie",        "Glowing accents. Optimised for late-night coding.",         "torso",      900,  "store_hoodie_cyber.png","main"),
-        ("dorknet-jacket-bomber", "Bomber Jacket",       "Sleek, bomber-style — for laser tag and lurking.",          "torso",      850,  "store_jacket_bomber.png","main"),
-        // Legs
-        ("dorknet-jeans-classic", "Blue Jeans",          "Standard issue. Goes with anything.",                        "legs",       200,  "store_jeans.png",       "main"),
-        ("dorknet-cargo-pants",   "Cargo Pants",         "Lots of pockets — for inventions, snacks, secrets.",         "legs",       450,  "store_cargo_pants.png", "main"),
-        // Feet
-        ("dorknet-sneakers",      "Sneakers",            "Soft soles. Quiet on the dorm floor.",                       "feet",       250,  "store_sneakers.png",    "main"),
-        ("dorknet-boots-combat",  "Combat Boots",        "Polished. Heavy. Great for stomping.",                       "feet",       550,  "store_boots_combat.png","main"),
-        // Accessories
-        ("dorknet-shades",        "Sunglasses",          "Maximum chill. Slightly inappropriate indoors.",             "accessory",  300,  "store_shades.png",      "main"),
-        ("dorknet-watch-rgb",     "RGB Smartwatch",      "Glowing wrist accessory. Cycles through every colour.",      "accessory",  700,  "store_watch_rgb.png",   "main"),
-        ("dorknet-cape-velvet",   "Velvet Cape",         "Floor-length. Suitable for entering a room dramatically.",   "accessory",  1200, "store_cape_velvet.png", "main"),
-        // Hair
-        ("dorknet-hair-mohawk",   "Mohawk",              "Sharp. Loud. Possibly aerodynamic.",                         "hair",       800,  "store_hair_mohawk.png", "main"),
-        ("dorknet-hair-flowing",  "Flowing Locks",       "Long. Glossy. Definitely waving in some imaginary breeze.",   "hair",       650,  "store_hair_flowing.png","main"),
-        // Face
-        ("dorknet-face-grin",     "Permanent Grin",      "A confident, slightly unsettling smile.",                    "face",       350,  "store_face_grin.png",   "main"),
-        ("dorknet-face-monocle",  "Monocle & Mustache",  "Distinguished. Possibly inherited.",                         "face",       550,  "store_face_monocle.png","main"),
-        // Consumables
-        ("dorknet-firework",      "Firework",            "One-shot launch. Spectacular. Not edible.",                  "consumable", 50,   "store_firework.png",    "main"),
-        ("dorknet-pizza-slice",   "Pizza Slice",         "Looks great on the watch. Also restores 5 imaginary HP.",    "consumable", 25,   "store_pizza.png",       "main"),
-        // Room templates
-        ("dorknet-template-cozy", "Cozy Cabin Template", "A wood-cabin starter for new rooms — fireplace included.",   "roomtemplate", 1500, "store_template_cozy.png", "main"),
-        // Limited-time items in the gift drop storefront
-        ("dorknet-gift-mystery1", "Mystery Box (Tier 1)","Contains a randomised cosmetic. Open with caution.",         "consumable", 100,  "store_mystery_t1.png",  "giftdrop:1"),
-        ("dorknet-gift-mystery2", "Mystery Box (Tier 2)","A heftier mystery box. More chance of rare drops.",          "consumable", 500,  "store_mystery_t2.png",  "giftdrop:1"),
-        ("dorknet-gift-aura",     "Golden Aura",         "Limited-time aura cosmetic — radiates while you're nearby.","accessory",  2500, "store_gift_aura.png",   "giftdrop:2"),
-    };
+    /// <summary>Made-up rows that servers were seeded with before the catalogue
+    /// came from the game. The game has no item behind them, so it never listed
+    /// them; <see cref="SeedAsync"/> hides the ones still there.</summary>
+    private static readonly string[] SampleItems =
+    [
+        "dorknet-cap-classic", "dorknet-bowler-hat", "dorknet-witch-hat", "dorknet-tee-server",
+        "dorknet-hoodie-cyber", "dorknet-jacket-bomber", "dorknet-jeans-classic", "dorknet-cargo-pants",
+        "dorknet-sneakers", "dorknet-boots-combat", "dorknet-shades", "dorknet-watch-rgb",
+        "dorknet-cape-velvet", "dorknet-hair-mohawk", "dorknet-hair-flowing", "dorknet-face-grin",
+        "dorknet-face-monocle", "dorknet-firework", "dorknet-pizza-slice", "dorknet-template-cozy",
+        "dorknet-gift-mystery1", "dorknet-gift-mystery2", "dorknet-gift-aura",
+    ];
 
-    /// <summary>Idempotent seed of a starter catalog so the store is
+    /// <summary>Idempotent seed of the game's own catalog so the store is
     /// non-empty on first boot. Only inserts items whose Slug isn't
     /// already in the DB; safe to call repeatedly.</summary>
     public async Task SeedAsync()
@@ -228,26 +202,10 @@ public class StoreService(
             }
         }
 
-        var added = false;
-        foreach (var entry in StarterItems)
-        {
-            if (existingSet.Contains(entry.Slug)) continue;
-            db.StoreItems.Add(new StoreItemEntity
-            {
-                Slug = entry.Slug,
-                DisplayName = entry.Name,
-                Description = entry.Desc,
-                Category = entry.Category,
-                Price = StoreItemPrice,
-                CurrencyType = 2,
-                ImageName = entry.Image,
-                Storefront = entry.Storefront,
-                IsActive = true,
-                IsLimitedTime = entry.Storefront.StartsWith("giftdrop:"),
-            });
-            added = true;
-        }
-        if (added) await db.SaveChangesAsync();
+        // One that an admin has changed since stays as they left it.
+        foreach (var sample in await db.StoreItems.Where(i => i.IsActive && SampleItems.Contains(i.Slug)).ToListAsync())
+            if (!EditedByAdmin(sample)) sample.IsActive = false;
+        await db.SaveChangesAsync();
 
         await SeedGameCatalogAdditionsAsync(existingSet);
         await SeedEquipmentSkinsAsync(existingSet);
@@ -303,8 +261,7 @@ public class StoreService(
         foreach (var item in await db.StoreItems.ToListAsync())
         {
             if (!TryGetCatalogInfo(item.Slug, out var info)) continue;
-            // Both dates are set together when a row is made.
-            var edited = item.UpdatedAt - item.CreatedAt > TimeSpan.FromSeconds(1);
+            var edited = EditedByAdmin(item);
             if (edited && (item.DisplayName == info.Name || item.DisplayName != AssetName(item.Slug))) continue;
             item.DisplayName = info.Name;
             item.Description = string.Empty;
@@ -316,6 +273,9 @@ public class StoreService(
             gift.ConsumableItemDesc = ConsumableIdFor(gift.ConsumableItemDesc);
         await db.SaveChangesAsync();
     }
+
+    /// <summary>Both dates are set together when a row is made.</summary>
+    private static bool EditedByAdmin(StoreItemEntity item) => item.UpdatedAt - item.CreatedAt > TimeSpan.FromSeconds(1);
 
     /// <summary>The name a row was seeded with, made from the asset name.</summary>
     private static string AssetName(string slug)
@@ -783,7 +743,7 @@ public class StoreService(
                 Slug         = slug,
                 DisplayName  = string.IsNullOrEmpty(dto.FriendlyName) ? guid : dto.FriendlyName,
                 // Category just routes the tile to a tab in the Shop
-                // UI; we map AvatarItemsController.Slot codes to
+                // UI; we map the slot in the item's name to
                 // human-readable category labels.
                 Category     = CategoryFromFriendlyName(dto.FriendlyName),
                 Price        = StoreItemPrice,
@@ -871,11 +831,7 @@ public class StoreService(
 
     public async Task<List<StoreItemEntity>> GetRenderableGiftDropItemsAsync()
     {
-        // The March 2020 client imports Watch storefront gift drops into
-        // RRUI.Cache.AvatarItemCache and binds them through
-        // DynamicAvatarItemImposter. Only publish slots that the decompiled
-        // watch/store filters handle; unsupported OutfitTypes can enter the
-        // avatar cache and crash during tile preview binding.
+        // Only what the client has an item for and a player can wear.
         if (!EnableWatchGiftDrops) return new List<StoreItemEntity>();
 
         var rows = await db.StoreItems
@@ -1106,7 +1062,8 @@ public class StoreService(
                     owned.Add(InventoryAvatarItemDesc(desc));
                 else if (storeItems.TryGetValue(entry.ItemId, out var item) ? IsStackable(item) : entry.ItemId.StartsWith("consumable-"))
                     await AddToInventoryAsync(avatar.PlayerId, entry.ItemId, entry.Quantity);
-                else if (item is null && !IsBuiltIn(entry.ItemId) && !entry.ItemId.StartsWith(EquipmentSkinPrefix))
+                else if (item is null && !IsBuiltIn(entry.ItemId) && !entry.ItemId.StartsWith(EquipmentSkinPrefix)
+                    && !SampleItems.Contains(entry.ItemId))
                     owned.Add(InventoryAvatarItemDesc(entry.ItemId));
                 else if (!await OwnsAsync(avatar.PlayerId, entry.ItemId))
                     await AddToInventoryAsync(avatar.PlayerId, entry.ItemId, 1);
@@ -1377,8 +1334,7 @@ public class StoreService(
     /// <summary>Whether the seed puts this row back when it is missing, so an
     /// admin can hide it but not delete it for good.</summary>
     public static bool IsBuiltIn(string slug) =>
-        StarterItems.Any(i => string.Equals(i.Slug, slug, StringComparison.OrdinalIgnoreCase))
-        || TryGetConsumableItemDesc(slug, out _)
+        TryGetConsumableItemDesc(slug, out _)
         || TryGetHairDyePayload(slug, out _)
         || TryGetEquipmentPayload(slug, out _, out _)
         || TryGetAvatarItemPayload(slug, out _, out _);
@@ -1392,8 +1348,9 @@ public class StoreService(
         return (slug.ToLowerInvariant(), null);
     }
 
-    /// <summary>Whether the game can show this row: it draws shop tiles from
-    /// its own items, so a row it has no item for never appears.</summary>
+    /// <summary>Whether the game can sell this row: it draws shop tiles from
+    /// its own items, so a row it has no item for never appears, and clothes
+    /// have to fit the players.</summary>
     public static bool IsRenderableGiftDrop(StoreItemEntity item)
     {
         if (TryGetHairDyePayload(item.Slug, out _)) return true;
@@ -1405,25 +1362,11 @@ public class StoreService(
         if (avatarItemType != StoreAvatarItemTypeOutfit) return false;
 
         var guid = avatarItemDesc.Split(',', 2)[0];
-        return AvatarItemsController.TryGetOutfitType(guid, out var outfitType)
-            && IsWatchStorefrontOutfitType(outfitType);
+        // The shop puts hats, hair, accessories (ears too), shirts and wrists on
+        // their own tabs and shows the rest under all clothes and in the search
+        // (StoreItemListModel.FOGBGGODODE).
+        return AvatarItemsController.CanBeWorn(guid);
     }
-
-    private static bool IsWatchStorefrontOutfitType(int outfitType) => outfitType is
-        AvatarItemsController.Slot.Hat or
-        AvatarItemsController.Slot.BackHead or
-        AvatarItemsController.Slot.Hair or
-        AvatarItemsController.Slot.Eye or
-        AvatarItemsController.Slot.Mouth or
-        AvatarItemsController.Slot.Neck or
-        AvatarItemsController.Slot.Shirt or
-        AvatarItemsController.Slot.Belt or
-        AvatarItemsController.Slot.Pocket or
-        AvatarItemsController.Slot.Wrist or
-        AvatarItemsController.Slot.Glove or
-        AvatarItemsController.Slot.Watch or
-        AvatarItemsController.Slot.TeamShirt or
-        AvatarItemsController.Slot.TeamWrist;
 
     /// <summary>One PurchasableGiftDrop carrying one StorefrontGiftDrop.
     /// PurchasableGiftDrop inherits PurchasableItem so we ship the

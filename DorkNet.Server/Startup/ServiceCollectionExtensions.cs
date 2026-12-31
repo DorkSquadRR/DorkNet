@@ -315,6 +315,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton<OperationsWorker>();
         services.AddHostedService(sp => sp.GetRequiredService<OperationsWorker>());
         services.AddSingleton<ImageSignatureService>();
+        services.AddSingleton<SmallPictures>();
     }
 
     // ── Client-version compatibility ─────────────────────────────────────────

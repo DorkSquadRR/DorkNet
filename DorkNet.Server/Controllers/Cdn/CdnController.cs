@@ -19,7 +19,8 @@ namespace DorkNet.Server.Controllers.Cdn;
 ///   • <c>img.{apex}</c> → image-transform pipeline. Reads from S3
 ///     (BlobRouter routes by filename suffix), supports on-the-fly
 ///     <c>?cropSquare=1</c> / <c>?width=N</c> via
-///     <see cref="ImageTransformService"/>, falls back to disk
+///     <see cref="ImageTransformService"/> and the website's
+///     <c>?fit=N</c> via <see cref="SmallPictures"/>, falls back to disk
 ///     (<c>data/images/</c>) and finally a 1×1 transparent PNG so the
 ///     2020 watch's image cache absorbs misses without 404 retry storms.
 ///   • everything else (cdn.* / storage.* / data.* / unknown sub) →
@@ -44,6 +45,7 @@ public class CdnController(
     RoomDataBlobService roomDataBlob,
     IObjectStorage storage,
     ImageSignatureService signatures,
+    SmallPictures smallPictures,
     DorkNetDbContext db,
     ServerSettingsService serverSettings,
     ILogger<CdnController> logger) : ControllerBase
@@ -287,7 +289,9 @@ public class CdnController(
         var (s3Bucket, s3Key) = BlobRouter.Route(safe);
         try
         {
-            using var s3Timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            // The game waits for its pictures, so it soon gets a stand-in; a
+            // website picture can come in later than the rest of its page.
+            using var s3Timeout = new CancellationTokenSource(TimeSpan.FromSeconds(Fit is null ? 2 : 15));
             s3Bytes = await storage.GetAsync(s3Bucket, s3Key, s3Timeout.Token);
         }
         catch (Exception ex)
@@ -338,7 +342,7 @@ public class CdnController(
             logger.LogInformation("[img] s3 hit host={Host} path={Path} bytes={Bytes}",
                 Request.Host.Host, safe, s3Bytes.Length);
             Response.Headers.CacheControl = CacheFor(safe, 300, isImg: true);
-            return RespondWithTransforms(s3Bytes, contentType);
+            return await RespondWithTransformsAsync(s3Bytes, contentType);
         }
 
         var full = ResolveLocalImagePath(safe);
@@ -353,7 +357,7 @@ public class CdnController(
             // its own per-session local cache regardless.
             var diskBytes = await System.IO.File.ReadAllBytesAsync(full);
             Response.Headers.CacheControl = CacheFor(safe, 300, isImg: true);
-            return RespondWithTransforms(diskBytes, contentType);
+            return await RespondWithTransformsAsync(diskBytes, contentType);
         }
 
         // S3 is the only canonical store — DB carries text-only
@@ -555,7 +559,7 @@ public class CdnController(
                 logger.LogInformation("[cdn] disk image hit host={Host} file={File} -> {Path} bytes={Bytes}",
                     Request.Host.Host, fileName, imagePath, imageBytes.Length);
                 Response.Headers.CacheControl = "public, max-age=300";
-                return RespondWithTransforms(imageBytes, MimeFromName(fileName));
+                return await RespondWithTransformsAsync(imageBytes, MimeFromName(fileName));
             }
 
             logger.LogWarning("[cdn] image MISS host={Host} file={File} query='{Query}' -> transparent png",
@@ -662,8 +666,10 @@ public class CdnController(
     /// that Skia doesn't support, etc.) we fall back to serving the raw
     /// bytes rather than 5xxing the whole image request.
     /// </summary>
-    private IActionResult RespondWithTransforms(byte[] sourceBytes, string sourceContentType)
+    private async Task<IActionResult> RespondWithTransformsAsync(byte[] sourceBytes, string sourceContentType)
     {
+        if (await SmallAsync(sourceBytes) is { } small) return small;
+
         var cropSquare = ParseFlag(Request.Query["cropSquare"]);
         var width = ParseInt(Request.Query["width"]);
         var transformed = (cropSquare || width is not null)
@@ -678,6 +684,19 @@ public class CdnController(
 
         signatures.AddContentSignature(Response, sourceBytes);
         return File(sourceBytes, sourceContentType);
+    }
+
+    /// <summary>The website's <c>?fit=N</c>, null for the game's requests.</summary>
+    private int? Fit => ParseInt(Request.Query["fit"]);
+
+    /// <summary>The picture for <see cref="Fit"/>: the picture no wider than that,
+    /// or null when it wasn't asked for or the original has to do.</summary>
+    private async Task<IActionResult?> SmallAsync(byte[] sourceBytes)
+    {
+        if (Fit is not int fit
+            || await smallPictures.GetAsync(sourceBytes, fit, HttpContext.RequestAborted) is not { } bytes) return null;
+        signatures.AddContentSignature(Response, bytes);
+        return File(bytes, "image/webp");
     }
 
     private static bool ParseFlag(Microsoft.Extensions.Primitives.StringValues v)

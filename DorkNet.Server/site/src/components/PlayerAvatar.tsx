@@ -29,7 +29,7 @@ export function PlayerAvatar({ id, image, displayName, size = 34, className = ''
   }
   return (
     <img
-      src={sizedPicture(image, Math.max(size * 2, 64), true)}
+      src={sizedPicture(image, size * 4)}
       style={dim}
       onError={() => setFailed(image)}
       alt=""
