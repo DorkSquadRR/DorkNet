@@ -44,7 +44,15 @@ public sealed class RecRoyale2023Tests(DorkNetServerFactory factory) : IClassFix
         });
         Assert.Equal(200, status);
         Assert.Equal(200 + 100 * 25 + 60 * 60 / 10, Prop(answer, "TotalXPAwarded").GetInt64());
+        Assert.Equal(0, await AwardedAsync(player, rank: 500_000_000));
+
+        // Nor for more matches than anybody can play in an hour.
+        for (var i = 2; i < GameRewardLimit.PerHour; i++) Assert.Equal(695, await AwardedAsync(player, rank: 1));
+        Assert.Equal(0, await AwardedAsync(player, rank: 1));
     }
+
+    private static async Task<long> AwardedAsync(TestPlayer player, int rank) =>
+        Prop((await player.JsonAsync(HttpMethod.Post, "api", "api/royale/v2/matchcomplete", new { Rank = rank })).Body, "TotalXPAwarded").GetInt64();
 
     [Fact]
     public async Task Ten_acorns_unlock_the_next_tier_and_put_its_item_in_a_box()

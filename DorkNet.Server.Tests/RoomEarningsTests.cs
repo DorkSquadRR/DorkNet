@@ -134,6 +134,33 @@ public sealed class RoomEarningsTests(DorkNetServerFactory factory) : IClassFixt
     }
 
     [Fact]
+    public async Task Sales_at_the_same_moment_all_count_and_nobody_spends_what_they_don_t_have()
+    {
+        var shop = await OpenAsync(price: 10);
+        using var setup = Client(null, "api");
+        var other = await GameClientSessionFactory.CreateAsync(setup, factory.ApexDomain);
+        var people = new[] { shop.Owner, shop.CoOwner, shop.Buyer, other };
+        // Enough for three of the five.
+        await using (var scope = factory.Services.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<DorkNetDbContext>().CurrencyBalances
+                .Where(c => c.PlayerId == shop.Buyer.PlayerId && c.CurrencyType == 2)
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.Balance, 35));
+        var before = new List<long>();
+        foreach (var who in people) before.Add(await TokensAsync(who));
+
+        var bought = await Task.WhenAll(
+            Enumerable.Range(0, 5).Select(i => i % 2 == 0
+                ? BuyCurrencyAsync(shop, shop.Buyer, 10)
+                : BuyConsumableAsync(shop, shop.Buyer, 10).ContinueWith(status => status.Result == 0))
+            .Concat(Enumerable.Range(0, 3).Select(_ => BuyCurrencyAsync(shop, other, 10))));
+
+        Assert.Equal((3, 3), (bought[..5].Count(ok => ok), bought[5..].Count(ok => ok)));
+        var after = new List<long>();
+        foreach (var who in people) after.Add(await TokensAsync(who));
+        Assert.Equal([30, 30, -30, -30], after.Zip(before, (now, then) => now - then));
+    }
+
+    [Fact]
     public async Task A_sale_that_isn_t_paid_in_tokens_earns_none()
     {
         var shop = await OpenAsync(price: 40);

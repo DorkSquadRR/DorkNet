@@ -29,7 +29,7 @@ namespace DorkNet.Server.Controllers.API.Royale;
 /// roll the per-player <see cref="RoyalePlayerProgressEntity"/>.
 /// </summary>
 [ApiController]
-public class RoyaleController(DorkNetDbContext db, LevelService level) : ControllerBase
+public class RoyaleController(DorkNetDbContext db, LevelService level, GameRewardLimit limit) : ControllerBase
 {
     /// <summary>The names of the seven rank badges the game has
     /// (<c>RecRoyaleUI</c>); RankIdx picks the badge, so there can't be an
@@ -78,7 +78,7 @@ public class RoyaleController(DorkNetDbContext db, LevelService level) : Control
         public int SecondsInAir { get; set; }
     }
 
-    private const int MostEliminations = 100;
+    private const int MostPlayers = 100;
     private const int LongestMatch = 60 * 60;
 
     [HttpPost("api/royale/v2/matchcomplete")]
@@ -88,10 +88,14 @@ public class RoyaleController(DorkNetDbContext db, LevelService level) : Control
         var pid = this.RequireCurrentPlayerId();
         if (body is null) return BadRequest("missing body");
         // XP turns into acorns, and those into items: no more than a match can give.
-        body.Rank = Math.Max(body.Rank, 0);
-        body.NumEliminations = Math.Clamp(body.NumEliminations, 0, MostEliminations);
+        body.Rank = Math.Clamp(body.Rank, 0, MostPlayers);
+        body.NumEliminations = Math.Clamp(body.NumEliminations, 0, MostPlayers);
         body.SecondsAlive = Math.Clamp(body.SecondsAlive, 0, LongestMatch);
 
+        // Nor for more matches than anybody can play.
+        var counts = !body.CustomGame && limit.Allows(pid, "royale");
+
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var match = new RoyaleMatchEntity
         {
             CompletedAt = DateTime.UtcNow,
@@ -123,7 +127,7 @@ public class RoyaleController(DorkNetDbContext db, LevelService level) : Control
         //  • Placement: bonus inversely proportional to rank
         //  • Custom games don't award XP
         var awards = new List<(string label, int xp)>();
-        if (!body.CustomGame)
+        if (counts)
         {
             var survivalXp = body.SecondsAlive / 10;
             var killXp = body.NumEliminations * 25;
@@ -160,6 +164,7 @@ public class RoyaleController(DorkNetDbContext db, LevelService level) : Control
             .Append(Progress(row.TotalXP, row.Level)).ToList();
         await level.GrantCurrencyAsync(pid, SeasonPassService.Acorns,
             Enumerable.Range(oldLevel, row.Level - oldLevel).Sum(AcornsFor), $"royale_level:{row.Level}");
+        await tx.CommitAsync();
 
         return Ok(new
         {

@@ -495,9 +495,8 @@ public class CustomAvatarItemsController(
         var pid = this.RequireCurrentPlayerId();
         // Two clicks wait for each other here, so the second one sees that
         // it is paid for already.
-        await using var tx = await db.Database.BeginTransactionAsync();
-        await db.CurrencyBalances.Where(c => c.PlayerId == pid && c.CurrencyType == TokenCurrency)
-            .ExecuteUpdateAsync(s => s.SetProperty(c => c.UpdatedAt, DateTime.UtcNow));
+        var creator = await db.CustomAvatarItems.Where(i => i.PublicId == id).Select(i => i.CreatorPlayerId).FirstOrDefaultAsync();
+        await using var tx = await db.BeginForPlayerAsync(pid, creator);
         var item = await db.CustomAvatarItems.FirstOrDefaultAsync(i => i.PublicId == id
             && (i.IsPublic || i.ItemType == (int)WireAccessibility.Unlisted));
         if (item is null) return NotFound();

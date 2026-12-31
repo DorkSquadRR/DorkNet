@@ -1,6 +1,5 @@
 using DorkNet.Server.Data;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 
 namespace DorkNet.Server.Services;
 
@@ -18,15 +17,6 @@ public static class DailyPayouts
         var started = await db.ObjectiveProgress.Where(o => o.PlayerId == playerId && o.Key == DailyChallenges)
             .Select(o => o.ClearedAt).FirstOrDefaultAsync();
         return started is { } at && DateTime.UtcNow - at < TimeSpan.FromDays(1) ? $"{at:yyyyMMddHHmmssfff}" : $"{DateTime.UtcNow:yyyyMMdd}";
-    }
-
-    /// <summary>One report of a player's after the other: a second one waits
-    /// here until the first has paid, and then counts it.</summary>
-    public static async Task<IDbContextTransaction> BeginPayoutsAsync(this DorkNetDbContext db, long playerId)
-    {
-        var tx = await db.Database.BeginTransactionAsync();
-        await db.Players.Where(p => p.Id == playerId).ExecuteUpdateAsync(s => s.SetProperty(p => p.XP, p => p.XP));
-        return tx;
     }
 
     /// <summary>Clearing is up to the client, so it can't be what limits the

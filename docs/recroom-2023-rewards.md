@@ -37,6 +37,10 @@ stores and the season answer with some. The item is the player's when
 DorkNet starts level *n* at `100 * (n - 1)^2` XP, gives a rank every five levels, and 6
 to 10 acorns per level.
 
+The game reports its own matches and the server can't check them. So a report is cut to
+what a match can give (rank and eliminations up to 100, one hour), and only 20 an hour
+count. Later ones are kept without XP and acorns.
+
 ## Rec Royale: the season
 
 The page reads `api/storefronts/v1/season/200` and `api/storefronts/v4/balance/200`

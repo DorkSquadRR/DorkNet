@@ -194,7 +194,7 @@ public class AvatarGiftsController(
         if (gift is null) return NotFound();
         if (gift.RecipientPlayerId != pid) return Forbid();
 
-        await using var tx = await db.Database.BeginTransactionAsync();
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var now = DateTime.UtcNow;
         var opened = await db.GiftPackages.Where(g => g.Id == id && !g.Consumed)
             .ExecuteUpdateAsync(s => s.SetProperty(g => g.Consumed, true).SetProperty(g => g.ConsumedAt, now));

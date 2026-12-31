@@ -183,6 +183,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level, R
         var manageCache = new Dictionary<long, bool>();
         var awardedAt = DateTime.UtcNow;
 
+        await using var tx = await db.BeginForPlayersAsync(awards.Select(a => a.RecipientId));
         foreach (var award in awards)
         {
             if (!currencyCache.TryGetValue(award.CurrencyId, out var currency))
@@ -211,7 +212,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level, R
                 continue;
             }
 
-            var balance = await AddBalanceAsync(award.RecipientId, currency.Id, award.Amount);
+            var balance = await db.AddRoomCurrencyAsync(award.RecipientId, currency.Id, award.Amount);
             results.Add(new
             {
                 AccountId = (int)award.RecipientId,
@@ -229,7 +230,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level, R
             });
         }
 
-        await db.SaveChangesAsync();
+        await tx.CommitAsync();
         return Ok(results);
     }
 
@@ -372,6 +373,7 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level, R
             || (requestedAmount is long ra && ra != offer.Amount))
             return Conflict(new { Error = "offer_changed" });
 
+        await using var tx = await db.BeginForPlayerAsync(pid, await earnings.OwnersAsync(currency.RoomId));
         var balance = await level.GetBalanceAsync(pid, offer.CurrencyType);
 
         // The value has room for exactly CurrencyBalanceResponse and
@@ -384,8 +386,8 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level, R
         // The room earns tokens, so a sale for anything else earns it nothing.
         if (offer.CurrencyType == Tokens)
             await earnings.PayOutAsync(currency.RoomId, toPay, $"sellRoomCurrency:{offer.PublicId}");
-        var customBalance = await AddBalanceAsync(pid, currency.Id, offer.Amount);
-        await db.SaveChangesAsync();
+        var customBalance = await db.AddRoomCurrencyAsync(pid, currency.Id, offer.Amount);
+        await tx.CommitAsync();
         return Ok(new
         {
             // Nested shapes: DPNLANKOHON.txt:331-398 {AccountId, CurrencyId,
@@ -434,27 +436,6 @@ public class RoomCurrenciesController(DorkNetDbContext db, LevelService level, R
             .Where(b => b.PlayerId == playerId && b.RoomCurrencyId == currencyId)
             .Select(b => b.Balance)
             .FirstOrDefaultAsync();
-
-    private async Task<long> AddBalanceAsync(long playerId, long currencyId, long amount)
-    {
-        // Check the change tracker first: a bulk award can name the same
-        // (player, currency) pair twice, and an unsaved row is invisible to a
-        // fresh query — without this the second hit would insert a duplicate
-        // balance row and lose the first award.
-        var row = db.RoomCurrencyBalances.Local
-                      .FirstOrDefault(b => b.PlayerId == playerId && b.RoomCurrencyId == currencyId)
-                  ?? await db.RoomCurrencyBalances
-                      .FirstOrDefaultAsync(b => b.PlayerId == playerId && b.RoomCurrencyId == currencyId);
-        if (row is null)
-        {
-            row = new RoomCurrencyBalanceEntity { PlayerId = playerId, RoomCurrencyId = currencyId };
-            db.RoomCurrencyBalances.Add(row);
-        }
-
-        row.Balance = Math.Max(0, row.Balance + amount);
-        row.UpdatedAt = DateTime.UtcNow;
-        return row.Balance;
-    }
 
     private async Task<bool> CanManageRoomAsync(RoomEntity room, long playerId)
     {

@@ -260,6 +260,7 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level, 
         var body = await ReadBodyAsync();
         var (price, _, hasPrice) = ReadPriceAndCurrency(body, "ExpectedPriceAndCurrency");
         var newCode = ReadConcurrency(body).NewCode;
+        await using var tx = await db.BeginForPlayerAsync(me, await earnings.OwnersAsync(item.RoomId));
         var balance = await level.GetBalanceAsync(me, TokenCurrencyType);
 
         // A token purchase is only valid for a token-priced item at the
@@ -277,6 +278,7 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level, 
 
         var own = await AddToInventoryAsync(me, item, newCode);
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
         return Ok(TokenResponse(TokenOp.OK, Status.Success, newBalance, ToInventoryWire(own, item)));
     }
 
@@ -313,9 +315,9 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level, 
         var (price, requestedCurrency, hasPrice) = ReadPriceAndCurrency(body, "ExpectedPriceAndCurrency");
         var newCode = ReadConcurrency(body).NewCode;
 
-        var balanceRow = await db.RoomCurrencyBalances
-            .FirstOrDefaultAsync(b => b.PlayerId == me && b.RoomCurrencyId == currency.Id);
-        var balance = balanceRow?.Balance ?? 0;
+        await using var tx = await db.BeginForPlayerAsync(me);
+        var balance = await db.RoomCurrencyBalances
+            .Where(b => b.PlayerId == me && b.RoomCurrencyId == currency.Id).Select(b => b.Balance).FirstOrDefaultAsync();
 
         if (await earnings.PriceForAsync(item.RoomId, me, item.Price, hasPrice ? price : null) is not long toPay)
             return Ok(CurrencyResponse(
@@ -327,15 +329,12 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level, 
             return Ok(CurrencyResponse(
                 CurrencyOp.NotEnoughCredit, Status.PurchaseFailed, me, currencyPublicId, balance));
 
-        if (toPay > 0)
-        {
-            balanceRow!.Balance -= toPay;
-            balanceRow.UpdatedAt = DateTime.UtcNow;
-        }
+        if (toPay > 0) balance = await db.AddRoomCurrencyAsync(me, currency.Id, -toPay);
         var own = await AddToInventoryAsync(me, item, newCode);
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
         return Ok(CurrencyResponse(CurrencyOp.Success, Status.Success, me, currencyPublicId,
-            balanceRow?.Balance ?? 0, ToInventoryWire(own, item)));
+            balance, ToInventoryWire(own, item)));
     }
 
     /// <summary>PUT <c>api/roomconsumables/v1/roomConsumable/{id}/consume</c>
@@ -355,6 +354,7 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level, 
         var item = await FindAsync(publicId);
         if (item is null) return Ok(new { Status = Status.RoomConsumableNotFound, InventoryItem = (object?)null });
 
+        await using var tx = await db.BeginForPlayerAsync(me);
         var own = await db.RoomConsumableOwnership
             .FirstOrDefaultAsync(o => o.PlayerId == me && o.RoomConsumableId == item.Id);
         if (own is null || own.Count <= 0)
@@ -372,6 +372,7 @@ public class RoomConsumablesController(DorkNetDbContext db, LevelService level, 
         own.ConcurrencyCode = newCode ?? Guid.NewGuid();
         own.ModifiedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
         return Ok(new { Status = Status.Success, InventoryItem = ToInventoryWire(own, item) });
     }
 

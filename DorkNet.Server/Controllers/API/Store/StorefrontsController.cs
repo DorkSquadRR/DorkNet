@@ -322,7 +322,7 @@ public class StorefrontsController(
         var pid = this.RequireCurrentPlayerId();
         var records = await ReadStorefrontObjectiveRecordsAsync();
         var (xp, tokens) = (0, 0);
-        await using var tx = await db.BeginPayoutsAsync(pid);
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var day = await db.DayKeyAsync(pid);
         foreach (var record in records ?? new())
         {
