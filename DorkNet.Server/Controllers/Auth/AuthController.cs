@@ -32,8 +32,16 @@ public class AuthController(
         await PlayerDevice.RememberClassAsync(db, playerId, deviceClass);
         // Whoever blocked this player may be playing already.
         var blocks = await RelationshipQueries.ApplyPlatformBlocksAsync(db, playerId);
-        foreach (var blocker in blocks.Select(b => b.Blocker).Where(id => id != playerId).Distinct())
-            await notifications.NotifyAsync(blocker, DorkNet.Models.Notification.PushNotificationId.RelationshipsInvalid);
+        try
+        {
+            foreach (var blocker in blocks.Select(b => b.Blocker).Where(id => id != playerId).Distinct())
+                await notifications.NotifyAsync(blocker, DorkNet.Models.Notification.PushNotificationId.RelationshipsInvalid);
+        }
+        catch (Exception ex)
+        {
+            // They see it at their next start. The sign-in goes on.
+            logger.LogWarning(ex, "[auth] could not tell who blocked {PlayerId}", playerId);
+        }
     }
 
     /// <summary>Award the per-day first-login XP if the calling
