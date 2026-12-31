@@ -1,6 +1,8 @@
 using Microsoft.EntityFrameworkCore;
 using static DorkNet.Server.Tests.TestHelpers;
 using DorkNet.Server.Data.Entities;
+using DorkNet.Server.Services;
+using DorkNet.Server.Startup;
 
 namespace DorkNet.Server.Tests;
 
@@ -54,6 +56,27 @@ public sealed class PostgresIdsTests(DorkNetServerFactory factory) : IClassFixtu
         using var next = factory.WithWebHostBuilder(_ => { });
         using var client = next.CreateClient();
         Assert.True(await factory.DbAsync(db => db.CurrencyBalances.AnyAsync(b => b.PlayerId == player.Id)));
+    }
+
+    /// <summary>During an update one server imports a room while the next one
+    /// starts and moves the counters.</summary>
+    [Fact]
+    public async Task Moving_the_counters_waits_for_numbers_just_handed_out()
+    {
+        await factory.DbAsync(async db =>
+        {
+            if (!db.Database.IsNpgsql()) return 0;
+            await using var importing = await db.Database.BeginTransactionAsync();
+            await db.Database.ExecuteSqlRawAsync("""SELECT setval(pg_get_serial_sequence('"Rooms"', 'Id'), 1, false)""");
+            var taken = await RoomService.TakeRoomIdAsync(db);
+            var moving = factory.DbAsync(async other => { await DatabaseBootstrap.SyncIdCountersAsync(other); return 0; });
+            Assert.NotSame(moving, await Task.WhenAny(moving, Task.Delay(1500)));
+            await importing.CommitAsync();
+            await moving;
+            var next = await RoomService.TakeRoomIdAsync(db);
+            Assert.True(next > Math.Max(taken, await db.Rooms.MaxAsync(r => r.Id)), $"got {next}");
+            return 0;
+        });
     }
 
     /// <summary>What lies below 1000 is made a built-in room at the next start.</summary>

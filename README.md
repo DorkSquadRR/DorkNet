@@ -459,6 +459,8 @@ Always on in the PC mod:
   Unity's statistics and crash reports are stopped where they start. No DorkNet
   server reads them, and writing their queue to disk held the game still for up
   to half a second.
+- Making a room while you stand in one whose circuits didn't load no longer ends
+  in "Unknown error" although the room was made.
 - Codes and links that take you somewhere, friend codes among them, also work
   once the game is running.
 - The ban screen and the board in the dorm name the ban appeal button instead of
