@@ -106,7 +106,7 @@ internal static partial class VideoWatchPage
 
     /// <summary>Opens the page there; false when the game runs with the new
     /// watch, or can't show it.</summary>
-    private static bool OpenOnOldWatch()
+    internal static bool OpenOnOldWatch()
     {
         if (_oldOff || _old is not { } ui || ui.OldWatch() is not { } watch) return false;
         try

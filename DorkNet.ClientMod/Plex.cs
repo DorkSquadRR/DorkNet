@@ -299,6 +299,10 @@ internal static class Plex
         });
     }
 
+    /// <summary>The address of another of the server's hosts, such as "img",
+    /// once the game's server is known.</summary>
+    public static string? HostOf(string name) => _origin?.Replace("://api", "://" + name);
+
     /// <summary>The lookups, once the game's server is known.</summary>
     public static Bindings? Ready() => _off || _origin is null ? null : Bind();
 

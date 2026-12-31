@@ -42,18 +42,20 @@ internal class WatchUi : Plex.Bindings
     private readonly MethodInfo _translateFrom; // the game's own addition to TextMeshPro
     private readonly MethodInfo _getName, _dontDestroy, _setHideFlags, _destroyNow, _instantiate, _load;
     private readonly MethodInfo _componentsIn, _addComponent, _activeSelf, _il2CppType, _typeName;
-    private readonly MethodInfo _parent, _setParent, _child, _childCount, _setIndex, _index;
+    private readonly MethodInfo _parent, _setParent, _child, _childCount, _index;
+    protected readonly MethodInfo _setIndex;
     private readonly MethodInfo _anchorMin, _anchorMax, _pivot, _anchored, _getAnchored, _sizeDelta, _rect, _rectWidth, _rectHeight;
     private readonly MethodInfo _newFontAsset, _spareFonts, _rightToLeft;
     private readonly MethodInfo _fontFace, _setFontFace, _facePoints, _ascent, _setAscent, _descent, _setDescent, _lineHeight, _setLineHeight;
     private readonly ConstructorInfo _newFont;
-    private readonly MethodInfo _setText, _getText, _wrap, _overflow, _margin, _upright, _labelSize, _toggleSize;
+    protected readonly MethodInfo _wrap;
+    private readonly MethodInfo _setText, _getText, _overflow, _margin, _upright, _labelSize, _toggleSize;
     private readonly MethodInfo _slideTo, _slidTo, _held;
     protected readonly MethodInfo _wholeSteps, _slideFrom, _slideUpTo;
     private readonly MethodInfo[] _sliderLinks;
     private readonly MethodInfo _setClick, _setToggle;
     protected readonly MethodInfo _addClick, _interactable, _toAction;
-    private readonly MethodInfo _fieldText, _setFieldText, _fieldLimit, _fieldHint;
+    protected readonly MethodInfo _fieldText, _setFieldText, _fieldLimit, _fieldHint;
     private readonly MethodInfo _minWidth, _minHeight, _preferredWidth, _preferredHeight, _flexibleWidth, _flexibleHeight;
     private readonly MethodInfo _padding, _alignment, _spacing, _controlWidth, _controlHeight, _expandWidth, _expandHeight;
     private readonly MethodInfo _fitWidth, _fitHeight;
@@ -66,7 +68,8 @@ internal class WatchUi : Plex.Bindings
     protected readonly Type _textType;
     protected Type _pictureType;
     protected readonly Type _imageType, _rectType;
-    private readonly Type _screenTextType, _labelType, _buttonType, _toggleType, _fieldType, _behaviourType, _sliderType, _gameSliderType;
+    protected readonly Type _fieldType;
+    private readonly Type _screenTextType, _labelType, _buttonType, _toggleType, _behaviourType, _sliderType, _gameSliderType;
     private readonly Type _elementType, _rowType, _columnType, _groupType, _fitterType, _scrollType, _gameObjectType;
 
     // The watch's pages. A page's address (Uri) is a chain of Routes plus
@@ -277,6 +280,9 @@ internal class WatchUi : Plex.Bindings
     public object? OldWatch() =>
         _watch.Invoke(null, null) is { } watch && !IsNull(watch) && _watchOpen.Invoke(watch, null) is true
         && ActiveInScene.Invoke(ComponentGameObject.Invoke(watch, null), null) is true && _watchIsNew.Invoke(watch, null) is false ? watch : null;
+
+    /// <summary>The player's watch, open or not.</summary>
+    public object? AnyWatch() => _watch.Invoke(null, null) is { } watch && !IsNull(watch) ? watch : null;
 
     // ── Pages ─────────────────────────────────────────────────────────────
 
@@ -691,6 +697,9 @@ internal class WatchUi : Plex.Bindings
         if (_fieldHint.Invoke(field, null) is { } placeholder) _setText.Invoke(As(placeholder, _textType), new object[] { hint });
     }
 
+    /// <summary>How many letters fit in; the usual is enough for an address.</summary>
+    public void FieldLimit(object field, int letters) => _fieldLimit.Invoke(field, new object[] { letters });
+
     public string FieldText(object field) => _fieldText.Invoke(field, null) as string ?? "";
     public void SetFieldText(object field, string text) => _setFieldText.Invoke(field, new object[] { text });
 
@@ -737,11 +746,15 @@ internal class WatchUi : Plex.Bindings
         return texture;
     }
 
+    /// <summary>Whether the last picture was one. If not, the engine makes a
+    /// red question mark of it.</summary>
+    public bool CanRead { get; private set; } = true;
+
     protected object Decode(byte[] image)
     {
         const int rgb24 = 3;
         var texture = NewTexture.Invoke(new[] { 2, 2, Enum.ToObject(TextureFormat, rgb24), false });
-        LoadImage.Invoke(null, new[] { texture, Game.Bytes(image) });
+        CanRead = LoadImage.Invoke(null, new[] { texture, Game.Bytes(image) }) is not false;
         return texture;
     }
 

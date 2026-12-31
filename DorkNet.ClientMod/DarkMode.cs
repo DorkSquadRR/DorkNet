@@ -283,6 +283,12 @@ tiler    DialogPage                 eef6fa66 a9d3e400
 
     private static Theme? _theme;
     private static bool _off, _ready;
+
+    /// <summary>The themes can be picked.</summary>
+    internal static bool CanPick => _ready && !_off && _theme is not null;
+
+    /// <summary>The player's theme; only while <see cref="CanPick"/>.</summary>
+    internal static int Picked { get => _theme!.Current; set => _theme!.Current = value; }
     private static float _next;
     private static readonly List<Choice> Choices = new();
     private static readonly List<object> Titles = new();

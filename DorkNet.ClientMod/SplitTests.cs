@@ -183,6 +183,9 @@ internal static class SplitTests
 
     public static WatchStyle.Style Watch => WatchStyle.Of(_own);
 
+    /// <summary>Whether the game runs with the old watch.</summary>
+    public static bool OldWatch => WatchStyle.IsOld(_own);
+
     public static void Reset()
     {
         _own = new JsonObject();

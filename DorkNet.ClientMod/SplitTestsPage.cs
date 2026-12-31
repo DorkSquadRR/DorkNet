@@ -45,28 +45,27 @@ internal static class SplitTestsPage
 
     // ── The tests ─────────────────────────────────────────────────────────
 
-    private sealed record Setting(string Name, string Type, string? Default, string[]? Options, int? Min, int? Max)
+    internal sealed record Setting(string Name, string Type, string? Default, string[]? Options, int? Min, int? Max)
     {
         public bool Offered => Type is "bool" or "int" or "float" || Options is not null && Type == "string";
     }
 
-    private sealed record Test(string Name, string Area, string Title, bool IsGate, string? Note, bool AdminOnly, Setting[] Parameters);
+    internal sealed record Test(string Name, string Area, string Title, bool IsGate, string? Note, bool AdminOnly, Setting[] Parameters);
 
     private static readonly List<Test> Tests = new();
 
-    private static void ReadTests()
+    /// <summary>The tests players may change, with the settings that can be.</summary>
+    internal static List<Test> ReadTests()
     {
         using var file = typeof(SplitTestsPage).Assembly.GetManifestResourceStream("split-tests.json")
             ?? throw new FileNotFoundException("split-tests.json is not in the mod");
         using var reader = new StreamReader(file);
         var all = JsonSerializer.Deserialize<Test[]>(reader.ReadToEnd(), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
-        foreach (var test in all.Where(t => !t.AdminOnly))
-            if (test.Parameters.Where(p => p.Offered).ToArray() is { Length: > 0 } offered)
-                Tests.Add(test with { Parameters = offered });
+        return all.Where(t => !t.AdminOnly).Select(t => t with { Parameters = t.Parameters.Where(p => p.Offered).ToArray() }).Where(t => t.Parameters.Length > 0).ToList();
     }
 
     /// <summary>"new_home_icons_enabled" and "ShowCategoriesTab" for people.</summary>
-    private static string Words(string name)
+    internal static string Words(string name)
     {
         if (name.Length == 0) return "Enabled";
         var words = new StringBuilder();
@@ -79,12 +78,12 @@ internal static class SplitTestsPage
         return words.ToString();
     }
 
-    private static string Shown(string? value) => value switch
+    internal static string Shown(string? value) => value switch
     {
         null => "set by the game", "" => "none", "true" => "On", "false" => "Off", _ => value,
     };
 
-    private static string? Text(JsonNode? value) => value switch
+    internal static string? Text(JsonNode? value) => value switch
     {
         null => null,
         JsonValue v when v.TryGetValue(out string? text) => text,
@@ -153,7 +152,7 @@ internal static class SplitTestsPage
             Mod.Log.Warning($"[tests] no page in the watch: this game version lacks {string.Join(", ", ui.Missing)}");
             return null;
         }
-        ReadTests();
+        Tests.AddRange(ReadTests());
         _route = ui.NewRoute(RouteId);
         return _ui = ui;
     }
@@ -408,8 +407,7 @@ internal static class SplitTestsPage
         private void PickWatch()
         {
             Title(WatchTitle);
-            Note(_rows!, "Restart the game after changing this. With the old watch, Home, People, Events, Notifications and Backpack are the old pages. "
-                + "Play, Store, Chat, Settings, profiles and room pages stay new: the game no longer has old ones.");
+            Note(_rows!, "Restart the game after changing this. The old watch has the menus of 2022; the few pages it has none for open as new ones.");
             var row = Row("Watch");
             foreach (var (text, style) in new[] { ("Default", WatchStyle.Style.Default), ("Old watch", WatchStyle.Style.Old), ("New watch", WatchStyle.Style.New) })
             {

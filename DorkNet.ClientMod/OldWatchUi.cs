@@ -8,7 +8,7 @@ using System.Reflection;
 namespace DorkNet.ClientMod;
 
 /// <summary>Building blocks of the old watch.</summary>
-internal sealed class OldWatchUi : WatchUi
+internal sealed partial class OldWatchUi : WatchUi
 {
     /// <summary>TextMeshPro's numbers for where a text goes.</summary>
     public enum Align { Left = 513, Middle = 514, Right = 516, TopLeft = 257, Top = 258 }
@@ -19,6 +19,8 @@ internal sealed class OldWatchUi : WatchUi
     private readonly MethodInfo _oldWholeSteps, _slid, _slideMoved, _slideLeft;
     private readonly MethodInfo _fontSize, _autoSize, _smallest, _largest, _align;
     private readonly MethodInfo _cut, _setScale, _setPosition;
+    private readonly MethodInfo _fieldLines, _fieldWords, _wanted;
+    private readonly FieldInfo _tall;
     private readonly ConstructorInfo _newKeyClick, _newSlid, _newSlide, _newVector3;
     private readonly Type _pageType, _homeType, _headerType, _keyType, _keyBase, _slider3dType, _handleType;
 
@@ -70,6 +72,10 @@ internal sealed class OldWatchUi : WatchUi
         _setScale = M(T("UnityEngine.Transform"), "set_localScale", "Vector3");
         _newVector3 = C(T("UnityEngine.Vector3"), "Single", "Single", "Single");
         _setPosition = M(_rectType, "set_anchoredPosition3D", "Vector3");
+        _fieldLines = M(_fieldType, "set_lineType", "LineType");
+        _fieldWords = M(_fieldType, "get_textComponent");
+        _wanted = M(_textType, "GetPreferredValues", "String", "Single", "Single");
+        _tall = F(_wanted.ReturnType, "y");
     }
 
     // ── The watch ─────────────────────────────────────────────────────────
@@ -118,6 +124,9 @@ internal sealed class OldWatchUi : WatchUi
         return page;
     }
 
+    /// <summary>As if Back had been pressed, without asking the page.</summary>
+    public void GoBack(object page) => _back.Invoke(PartBelow(page, _headerType), null);
+
     public void Title(object page, string title)
     {
         var label = Find(page, "TitleText");
@@ -163,6 +172,29 @@ internal sealed class OldWatchUi : WatchUi
         _align.Invoke(label, new[] { Value(_align, (int)align) });
     }
 
+    /// <summary>How high a text gets at this width, with its lines broken.
+    /// <paramref name="ruler"/> is a label that is on, but shows nothing.</summary>
+    public float TallText(object ruler, string text, float width, float size)
+    {
+        Style(ruler, size, Align.TopLeft);
+        TextFit(ruler, wrap: true);
+        return (float)_tall.GetValue(_wanted.Invoke(PartBelow(ruler, _textType), new object[] { text, width, 100000f }))!;
+    }
+
+    /// <summary>Lets a field take several lines, which begin at its top.</summary>
+    public void FieldLines(object field)
+    {
+        const int newLines = 2; // Enter begins a new one
+        _fieldLines.Invoke(field, new[] { Value(_fieldLines, newLines) });
+        foreach (var words in new[] { _fieldWords.Invoke(field, null), _fieldHint.Invoke(field, null) })
+        {
+            if (words is null || IsNull(words)) continue;
+            var label = As(words, _textType);
+            _align.Invoke(label, new[] { Value(_align, (int)Align.TopLeft) });
+            _wrap.Invoke(label, new object[] { true });
+        }
+    }
+
     /// <summary>The events page cuts a strip off the top and bottom.</summary>
     public void WholePicture(object node) =>
         _cut.Invoke(PartBelow(node, _pictureType), new[] { _newRect.Invoke(new object[] { 0f, 0f, 1f, 1f }) });
@@ -173,6 +205,43 @@ internal sealed class OldWatchUi : WatchUi
     /// button's own text. The face is solid: level with it, a picture flickers
     /// or is hidden. Placing the node later keeps this.</summary>
     public void InFront(object node) => _setPosition.Invoke(As(node, _rectType), new[] { _newVector3.Invoke(new object[] { 0f, 0f, -1f }) });
+
+    /// <summary>A frame without a picture as a plain plate of one color.</summary>
+    public void Tint(object node, int color, float solid)
+    {
+        var frame = PartBelow(node, _pictureType);
+        _setTexture.Invoke(frame, new object?[] { null });
+        _setGraphicColor.Invoke(frame, new[] { NewColor.Invoke(new object[] { (color >> 16 & 255) / 255f, (color >> 8 & 255) / 255f, (color & 255) / 255f, solid }) });
+    }
+
+    public void TextColor(object node, int color) => _setGraphicColor.Invoke(PartBelow(node, _textType), new[] { ColorOf(color) });
+
+    /// <summary>Behind everything else on the same level.</summary>
+    public void ToBack(object node) => _setIndex.Invoke(node, new object[] { 0 });
+
+    // ── For what isn't a page ─────────────────────────────────────────────
+
+    /// <summary>All parts of a kind on a node and below it.</summary>
+    public IEnumerable<object> PartsIn(object node, Type type) => PartsBelow(node, type);
+
+    public object TransformOf(object gameObject) => GameObjectTransform.Invoke(gameObject, null)!;
+
+    /// <summary>The first node of that name, however far down.</summary>
+    public object? Child(object node, string name)
+    {
+        foreach (var child in Children(node).ToList())
+            if ((Name(child) == name ? child : Child(child, name)) is { } found) return found;
+        return null;
+    }
+
+    /// <summary>A picture with smaller copies of itself, for a surface in a room.</summary>
+    public object Load(byte[] image)
+    {
+        const int rgb24 = 3;
+        var texture = NewTexture.Invoke(new[] { 2, 2, Enum.ToObject(TextureFormat, rgb24), true });
+        LoadImage.Invoke(null, new[] { texture, Game.Bytes(image) });
+        return texture;
+    }
 
     public override object Picture(object node, byte[] image)
     {
