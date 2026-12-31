@@ -354,7 +354,7 @@ internal static class SplitTestsPage
             _rows = _ui.NewNode(_content, "Rows");
             _ui.Place(_rows, new(0, 1), new(1, 1), new(0.5f, 1), new(0), new(0));
             _ui.Column(_rows, 10);
-            _ui.Pad(_rows, (int)Side, (int)Side, 40, 160); // the search field covers the bottom
+            _ui.Pad(_rows, (int)Side, (int)Side, 120, 40); // the search field covers the top
             _ui.Fit(_rows, width: false);
             _ui.MoveTo(_content, new(0));
 
