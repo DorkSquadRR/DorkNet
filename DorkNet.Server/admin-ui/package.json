@@ -13,7 +13,6 @@
     "typecheck": "tsc -b --noEmit"
   },
   "dependencies": {
-    "@zip.js/zip.js": "^2.7.52",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
     "react-router": "^8.5.5"

@@ -136,7 +136,7 @@ export function LegacyImportRoom() {
     <div>
       <PageHeader
         title="Import loose files"
-        blurb="Makes one room out of separate .room files. For a .zip export, use Import a room."
+        blurb="Makes one room out of separate .room files. For a .zip export, use Import rooms."
       />
 
       <form onSubmit={submit} className="card space-y-4 p-4 sm:px-[18px]">
