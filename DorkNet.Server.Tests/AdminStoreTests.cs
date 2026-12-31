@@ -18,15 +18,21 @@ public sealed class AdminStoreTests(DorkNetServerFactory factory) : IClassFixtur
     [Fact]
     public async Task Colours_of_one_item_share_a_group_and_the_game_knows_what_it_can_show()
     {
+        await factory.DbAsync(async db =>
+        {
+            db.StoreItems.Add(new() { Slug = "not-in-the-game", DisplayName = "Not in the game", Price = 1 });
+            return await db.SaveChangesAsync();
+        });
         var items = await ItemsAsync(await AdminAsync());
         var colours = items.Where(i => i.GetProperty("Color").ValueKind == JsonValueKind.String)
             .GroupBy(i => i.GetProperty("Group").GetString()).MaxBy(g => g.Count())!;
         Assert.True(colours.Count() > 5);
         Assert.Equal(colours.Count(), colours.Select(i => i.GetProperty("Color").GetString()).Distinct().Count());
 
-        var sample = items.Single(i => i.GetProperty("DisplayName").GetString() == "Classic Cap");
-        Assert.False(sample.GetProperty("InGame").GetBoolean());
-        Assert.True(sample.GetProperty("BuiltIn").GetBoolean());
+        var own = items.Single(i => i.GetProperty("DisplayName").GetString() == "Not in the game");
+        Assert.False(own.GetProperty("InGame").GetBoolean());
+        Assert.False(own.GetProperty("BuiltIn").GetBoolean());
+        Assert.True(colours.First().GetProperty("BuiltIn").GetBoolean());
         Assert.True(items.Count(i => i.GetProperty("InGame").GetBoolean()) > 1000);
     }
 
