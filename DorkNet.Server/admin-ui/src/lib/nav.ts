@@ -25,7 +25,7 @@ export const NAV: Array<{ title: string | null; items: NavItem[] }> = [
   { title: 'Rooms', items: [
     { label: 'Live rooms', to: '/live', count: s => s.liveRooms, words: 'instances' },
     { label: 'All rooms', to: '/rooms', words: 'leaderboards dorms originals' },
-    { label: 'Import a room', to: '/import-room', under: ['/import-room-legacy'], words: 'upload zip' },
+    { label: 'Import rooms', to: '/import-room', under: ['/import-room-legacy'], words: 'upload zip archive sftp ftp converter' },
   ] },
   { title: 'In the game', items: [
     { label: 'Announcements', to: '/announcements', words: 'broadcast message maintenance' },

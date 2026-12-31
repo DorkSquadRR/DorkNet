@@ -147,7 +147,7 @@ export const del  = <T = unknown>(path: string, body?: unknown) => api<T>(path, 
 // send (request bytes), then once with {total, loaded: total} just
 // before the server starts processing. fetch() doesn't expose request
 // progress at all, so we fall back to XHR for this one helper.
-export interface UploadProgress { loaded: number; total: number; percent: number; phase?: string }
+export interface UploadProgress { loaded: number; total: number; percent: number }
 
 // Chunk size for chunked uploads. Cloudflare's free/pro plans cap
 // request bodies at 100 MB end-to-end (Tunnel inherits the same
@@ -215,141 +215,78 @@ export async function uploadWithProgress<T = unknown>(
   });
 }
 
-// Chunked upload for the zip importer. Splits a File into
-// ZIP_CHUNK_BYTES-sized pieces with Blob.slice(), POSTs each piece's
-// raw bytes to /zip-upload-chunk?offset=N (no multipart wrapper —
-// keeps the bytes-on-wire identical to the in-memory slice), then
-// calls /zip-upload-finalize once everything's uploaded. Progress
-// callback fires per chunk-completion as well as during each chunk's
-// upload phase, so the UI bar advances smoothly through a multi-GB
-// archive instead of stepping in 50 MB jumps.
-export interface ZipImportOptions {
-  /// Top-level archive folders (e.g. "Rooms/Room_3163127_YarrHarrHeist_…"
-  /// or "Inventions/Invention_…") to actually import. Leave undefined
-  /// or empty to import everything in the archive — the SPA's preview
-  /// builds these lists from the room/invention checkboxes.
-  selectedRoomFolders?: string[];
-  selectedInventionFolders?: string[];
-  /// Round-trip the imported .room blobs through the 2020 protobuf
-  /// schema before persisting. Defaults off because the re-encode
-  /// currently crashes the watch on load; the SPA exposes the toggle
-  /// in the importer's options panel for cases where the admin wants
-  /// to opt back in.
-  normalizeBlobs?: boolean;
+// A file that needs the admin's login, which a plain link can't send.
+export async function fetchBlob(path: string): Promise<Blob> {
+  const token = getToken();
+  try {
+    // The timeout counts until the last byte.
+    const res = await fetch(API_BASE + path, { headers: token ? { Authorization: `Bearer ${token}` } : {}, signal: AbortSignal.timeout(120_000) });
+    return res.ok ? await res.blob() : await readResponse<Blob>(res);
+  } catch (e) {
+    if ((e as Error).name === 'TimeoutError') throw new ApiError(0, 'The server took too long to answer.');
+    throw e;
+  }
 }
 
-export async function uploadZipInChunks<T = unknown>(
-  file: File,
-  creatorPlayerId: number,
-  onProgress: (p: UploadProgress) => void,
-  timeoutMs = 30 * 60_000,
-  options: ZipImportOptions = {},
-): Promise<T> {
-  // 1. Init — server allocates a temp file and hands back an uploadId.
-  const init = await api<{ uploadId: string }>('/rooms/zip-upload-init', {
+export async function downloadFile(path: string, name: string): Promise<void> {
+  const url = URL.createObjectURL(await fetchBlob(path));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  link.click();
+  // Chrome reads the address after click() returns.
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+// Sends a zip in pieces of ZIP_CHUNK_BYTES and returns its upload id. The
+// server keeps the zip until dropUpload, or for some hours.
+export async function uploadZip(file: File, onProgress: (p: UploadProgress) => void, signal: AbortSignal): Promise<string> {
+  const { uploadId } = await api<{ uploadId: string }>('/rooms/zip-upload-init', {
     method: 'POST',
     body: { FileName: file.name, TotalBytes: file.size },
   });
-  const uploadId = init.uploadId;
-
   try {
-    let uploadedSoFar = 0;
     for (let offset = 0; offset < file.size; offset += ZIP_CHUNK_BYTES) {
-      const end = Math.min(offset + ZIP_CHUNK_BYTES, file.size);
-      const chunk = file.slice(offset, end);
-      const chunkStart = offset;
-      const chunkSize = end - offset;
-
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        const token = getToken();
-        xhr.open('POST', `/api/admin/v1/rooms/zip-upload-chunk/${uploadId}?offset=${chunkStart}`, true);
-        if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
-        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-        xhr.timeout = timeoutMs;
-        xhr.responseType = 'text';
-
-        xhr.upload.onprogress = (e) => {
-          const loaded = uploadedSoFar + (e.lengthComputable ? e.loaded : 0);
-          const percent = file.size > 0 ? Math.round((loaded / file.size) * 100) : 0;
-          onProgress({ loaded, total: file.size, percent });
-        };
-        xhr.onload = () => {
-          if (xhr.status === 401) {
-            clearSession(); notifyAuthChange();
-            reject(new ApiError(401, 'Unauthorized — sign in again'));
-            return;
-          }
-          if (xhr.status < 200 || xhr.status >= 300) {
-            let msg = `${xhr.status} ${xhr.statusText}`;
-            try {
-              const body = JSON.parse(xhr.responseText) as { error?: string; message?: string };
-              if (body?.error) msg = body.error;
-              else if (body?.message) msg = body.message;
-            } catch { /* keep status */ }
-            reject(new ApiError(xhr.status, msg));
-            return;
-          }
-          uploadedSoFar += chunkSize;
-          onProgress({ loaded: uploadedSoFar, total: file.size, percent: Math.round((uploadedSoFar / file.size) * 100) });
-          resolve();
-        };
-        xhr.onerror = () => reject(new ApiError(0, `chunk @${chunkStart} network error`));
-        xhr.ontimeout = () => reject(new ApiError(0, `chunk @${chunkStart} timed out`));
-        xhr.send(chunk);
+      signal.throwIfAborted();
+      const piece = file.slice(offset, offset + ZIP_CHUNK_BYTES);
+      await sendPiece(uploadId, offset, piece, signal, sent => {
+        const loaded = Math.min(file.size, offset + sent);
+        onProgress({ loaded, total: file.size, percent: Math.round((loaded / file.size) * 100) });
       });
     }
-
-    // 2. Finalize — server kicks off the import in a background task
-    //    and returns 202 immediately with a jobId. Multi-GB archives
-    //    take several minutes to process and used to 524 through
-    //    Cloudflare on the synchronous finalize path; the new flow
-    //    lets us poll for progress without holding the HTTP connection
-    //    open the entire time.
-    const finalize = await api<{ jobId: string; state: string }>(
-      `/rooms/zip-upload-finalize/${uploadId}`,
-      {
-        method: 'POST',
-        body: {
-          CreatorPlayerId: creatorPlayerId,
-          SelectedRoomFolders: options.selectedRoomFolders ?? null,
-          SelectedInventionFolders: options.selectedInventionFolders ?? null,
-          NormalizeBlobs: options.normalizeBlobs ?? false,
-        },
-        timeoutMs: 60_000,
-      });
-
-    // 3. Poll status — every 3 seconds is a comfortable cadence:
-    //    fast enough to feel responsive in the UI, slow enough that
-    //    a 30-minute import doesn't generate hundreds of requests.
-    //    onProgress doubles as the "phase text" channel during this
-    //    stage by setting percent=100 and replaying the server's
-    //    phase string through the `phase` property.
-    const jobId = finalize.jobId;
-    const pollIntervalMs = 3_000;
-    const pollDeadline = Date.now() + timeoutMs;
-    while (true) {
-      if (Date.now() > pollDeadline)
-        throw new ApiError(0, `import job ${jobId} did not complete within ${Math.round(timeoutMs / 1000)}s`);
-      await new Promise((r) => setTimeout(r, pollIntervalMs));
-      const status = await api<{
-        state: string;
-        phase: string | null;
-        result: T | null;
-        error: string | null;
-        elapsedSeconds: number;
-      }>(`/rooms/zip-import-status/${jobId}`, { method: 'GET', timeoutMs: 30_000 });
-      // Surface server-side phase to the UI via onProgress.
-      onProgress({ loaded: file.size, total: file.size, percent: 100, phase: status.phase ?? undefined });
-      if (status.state === 'done') return status.result as T;
-      if (status.state === 'failed')
-        throw new ApiError(0, status.error ?? `import job ${jobId} failed`);
-      // else: still running, loop.
-    }
-  } catch (err) {
-    // Best-effort cleanup of the temp file on the server. The session
-    // also auto-expires after 2 hours, so a missed abort isn't fatal.
-    try { await api(`/rooms/zip-upload-abort/${uploadId}`, { method: 'DELETE' }); } catch { /* swallow */ }
-    throw err;
+    return uploadId;
+  } catch (e) {
+    dropUpload(uploadId);
+    throw e;
   }
+}
+
+export function dropUpload(id: string) {
+  // The server drops forgotten uploads by itself, so a failure here is fine.
+  void api(`/rooms/zip-upload-abort/${id}`, { method: 'DELETE' }).catch(() => undefined);
+}
+
+// fetch() doesn't tell how much was sent, so this is an XHR.
+function sendPiece(uploadId: string, offset: number, piece: Blob, signal: AbortSignal, onSent: (bytes: number) => void): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const stop = () => xhr.abort();
+    const done = (act: () => void) => { signal.removeEventListener('abort', stop); act(); };
+    xhr.open('POST', `${API_BASE}/rooms/zip-upload-chunk/${uploadId}?offset=${offset}`, true);
+    const token = getToken();
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.timeout = 10 * 60_000;
+    xhr.upload.onprogress = e => onSent(e.loaded);
+    xhr.onload = () => done(() => {
+      if (xhr.status === 401) { clearSession(); notifyAuthChange(); }
+      if (xhr.status >= 200 && xhr.status < 300) { onSent(piece.size); resolve(); }
+      else reject(new ApiError(xhr.status, xhr.status === 401 ? 'Unauthorized — sign in again' : `${xhr.status} ${xhr.statusText}`.trim()));
+    });
+    xhr.onerror = () => done(() => reject(new ApiError(0, 'The connection was lost.')));
+    xhr.ontimeout = () => done(() => reject(new ApiError(0, 'The server took too long.')));
+    xhr.onabort = () => done(() => reject(new DOMException('Stopped', 'AbortError')));
+    signal.addEventListener('abort', stop);
+    xhr.send(piece);
+  });
 }

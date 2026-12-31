@@ -47,6 +47,11 @@ What the 2023 client gets here that the 2020 branches don't have:
 - **Room saves and sub-rooms** through the storage host, plus cloning and
   private instances:
   [docs/recroom-2023-room-save.md](docs/recroom-2023-room-save.md).
+- **Room import** from a zip or straight from an archive on an SFTP server, with
+  a list of what every room is and needs:
+  [docs/room-archive.md](docs/room-archive.md). What a room file holds and what
+  this client can open:
+  [docs/recroom-room-files.md](docs/recroom-room-files.md).
 - **CircuitsV2 limits** served as gameconfig and lifted well past retail
   (network budgets, chips, compute, cloud values, ink):
   [docs/recroom-2023-circuitsv2-limits.md](docs/recroom-2023-circuitsv2-limits.md).
