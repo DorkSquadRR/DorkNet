@@ -534,10 +534,20 @@ raise that cap for the allowlisted quest configs in
 ```
 
 The quest host must run the mod: the host builds the game configuration
-that gets networked to joiners. The patch also relaxes the quest spawn
-filter for extra players, so player indexes above the four baked spawn
-slots can reuse existing quest spawn points instead of being left out.
-Default `0` (off).
+that gets networked to joiners. A host on the Meta Quest build keeps the
+4-player cap, because the Quest hook library has no team-size patch.
+
+Quest maps only have start points for players 1 to 4. When the spawn
+filter finds no start point for player 5 or later, the mod runs the
+client's own filter again without the player-index test. Game state, mode
+and team still apply, so extra players spawn at the quest's start points
+and are not sent back to the lobby when the quest starts. The host picks
+every player's spawn point (`MasterRespawnPlayer`), so this fix also needs
+the host to run the mod.
+
+The mod writes `[questsize]` lines to the MelonLoader log. They show each
+game config it saw, whether that config was raised, and each spawn it
+re-filtered. Default `0` (off).
 
 ### Rec Royale night mode (opt-in)
 
