@@ -74,6 +74,35 @@ public sealed class SmallPicturesTests(DorkNetServerFactory factory) : IClassFix
     }
 
     [Fact]
+    public async Task The_website_waits_for_a_slow_storage()
+    {
+        var picture = Picture(100, 100);
+        await using var server = factory.WithWebHostBuilder(b => b.ConfigureServices(s =>
+        {
+            s.RemoveAll<IObjectStorage>();
+            s.AddSingleton<IObjectStorage>(new SlowStorage(picture));
+        }));
+        using var client = server.CreateClient(new() { BaseAddress = new Uri($"http://img.{factory.ApexDomain}") });
+        var website = client.GetByteArrayAsync("/slow.png?fit=640");
+        var game = client.GetByteArrayAsync("/slow.png");
+        Assert.Equal(picture, await website);
+        Assert.NotEqual(picture, await game);
+    }
+
+    /// <summary>Needs longer than the game waits.</summary>
+    private sealed class SlowStorage(byte[] bytes) : IObjectStorage
+    {
+        public bool IsS3Configured => true;
+        public Task<long> PutAsync(string bucket, string key, byte[] data, string contentType, CancellationToken ct = default) => Task.FromResult((long)data.Length);
+        public Task<bool> ExistsAsync(string bucket, string key, CancellationToken ct = default) => Task.FromResult(true);
+        public async Task<byte[]?> GetAsync(string bucket, string key, CancellationToken ct = default)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), ct);
+            return bytes;
+        }
+    }
+
+    [Fact]
     public async Task What_cannot_be_made_smaller_stays_as_it_is()
     {
         using var pictures = new SmallPictures();

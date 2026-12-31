@@ -289,7 +289,9 @@ public class CdnController(
         var (s3Bucket, s3Key) = BlobRouter.Route(safe);
         try
         {
-            using var s3Timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            // The game waits for its pictures, so it soon gets a stand-in; a
+            // website picture can come in later than the rest of its page.
+            using var s3Timeout = new CancellationTokenSource(TimeSpan.FromSeconds(Fit is null ? 2 : 15));
             s3Bytes = await storage.GetAsync(s3Bucket, s3Key, s3Timeout.Token);
         }
         catch (Exception ex)
@@ -684,11 +686,14 @@ public class CdnController(
         return File(sourceBytes, sourceContentType);
     }
 
-    /// <summary>The website's <c>?fit=N</c>: the picture no wider than that,
+    /// <summary>The website's <c>?fit=N</c>, null for the game's requests.</summary>
+    private int? Fit => ParseInt(Request.Query["fit"]);
+
+    /// <summary>The picture for <see cref="Fit"/>: the picture no wider than that,
     /// or null when it wasn't asked for or the original has to do.</summary>
     private async Task<IActionResult?> SmallAsync(byte[] sourceBytes)
     {
-        if (ParseInt(Request.Query["fit"]) is not int fit
+        if (Fit is not int fit
             || await smallPictures.GetAsync(sourceBytes, fit, HttpContext.RequestAborted) is not { } bytes) return null;
         signatures.AddContentSignature(Response, bytes);
         return File(bytes, "image/webp");
