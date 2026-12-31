@@ -74,15 +74,11 @@ public sealed class WrappedAnswers2023Tests(DorkNetServerFactory factory) : ICla
         Assert.Equal(200, status);
         Assert.False(Prop(body, "success").GetBoolean());
         Assert.False(string.IsNullOrWhiteSpace(Prop(body, "error").GetString()));
+        // Neither can the owner give it a name another club has.
+        var taken = await factory.DbAsync(async db => (await db.Clubs.FindAsync(await ClubAsync(stranger)))!.Name);
+        (status, body) = await owner.FormAsync(HttpMethod.Put, "clubs", $"club/{club}/modify", ("name", taken));
+        Assert.Equal((200, "That name is already taken."), (status, Prop(body, "error").GetString()));
         Assert.NotEqual("Mine now", await factory.DbAsync(db => db.Clubs.Where(c => c.Id == club).Select(c => c.Name).SingleAsync()));
-    }
-
-    /// <summary>The value of an answer that must be a success.</summary>
-    private static JsonElement Value((int Status, JsonElement Body) answer)
-    {
-        Assert.Equal(200, answer.Status);
-        Assert.True(Prop(answer.Body, "success").GetBoolean(), answer.Body.ToString());
-        return Prop(answer.Body, "value");
     }
 
     private async Task<long> ClubAsync(TestPlayer owner)

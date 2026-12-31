@@ -50,7 +50,7 @@ public class PlaylistService(DorkNetDbContext db)
     /// </summary>
     public Task<List<PlaylistEntity>> CuratedAsync() =>
         db.Playlists
-            .Where(p => p.IsCurated)
+            .Where(p => p.IsCurated && p.Name != BestRooms)
             .OrderBy(p => p.OrderIndex)
             .ToListAsync();
 
@@ -78,12 +78,26 @@ public class PlaylistService(DorkNetDbContext db)
     /// Callers fan-out per-id with <see cref="RoomService.GetByIdAsync"/>
     /// when they need the full Room rows (the watch's playlist detail
     /// screen does this).</summary>
-    public Task<List<long>> RoomIdsAsync(long playlistId) =>
-        db.PlaylistRooms
+    public async Task<List<long>> RoomIdsAsync(long playlistId)
+    {
+        var ids = await db.PlaylistRooms
             .Where(pr => pr.PlaylistId == playlistId)
             .OrderBy(pr => pr.OrderIndex)
             .Select(pr => pr.RoomId)
             .ToListAsync();
+        if (ids.Count > 0 || !await db.Playlists.AnyAsync(p => p.Id == playlistId && p.IsCurated && p.Name == BestRooms))
+            return ids;
+
+        return await db.Rooms
+            .Where(r => r.State == 0 && r.Accessibility == 1 && !r.IsDormRoom && !r.HiddenFromBrowse)
+            .OrderByDescending(r => r.CheerCount).ThenByDescending(r => r.FavoriteCount).ThenBy(r => r.Id)
+            .Select(r => r.Id).Take(30).ToListAsync();
+    }
+
+    /// <summary>The playlist behind the row "Best of Rec Room" on the game's
+    /// home page; the game asks for it by this name. Its rooms are the ones with
+    /// the most cheers, until somebody puts rooms in it.</summary>
+    public const string BestRooms = "BestOfRecRoom";
 
     /// <summary>Single-playlist lookup. Returns null when missing so
     /// the controller can 404 cleanly.</summary>
@@ -283,6 +297,21 @@ public class PlaylistService(DorkNetDbContext db)
     /// </summary>
     public async Task SeedCuratedAsync()
     {
+        await SeedEditorialAsync();
+        if (await db.Playlists.AnyAsync(p => p.IsCurated && p.Name == BestRooms)) return;
+        db.Playlists.Add(new PlaylistEntity
+        {
+            Name = BestRooms,
+            Description = "The rooms with the most cheers.",
+            CreatorPlayerId = PlayerService.SystemAccountId,
+            IsCurated = true,
+            OrderIndex = 100,
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private async Task SeedEditorialAsync()
+    {
         if (await db.Playlists.AnyAsync()) return;
 
         var curated = new (string Name, string Description, string Image, string Tags, string[] RoomLookupTags)[]
@@ -327,7 +356,7 @@ public class PlaylistService(DorkNetDbContext db)
             {
                 var needle = RoomService.TagName(lookupTag);
                 var ids = await db.Rooms
-                    .Where(r => !r.IsDormRoom && !r.HiddenFromBrowse && r.TagsCsv.ToLower().Contains(needle))
+                    .Where(r => r.State == 0 && !r.IsDormRoom && !r.HiddenFromBrowse && r.TagsCsv.ToLower().Contains(needle))
                     .OrderByDescending(r => r.HotScore)
                     .Select(r => r.Id)
                     .Take(5)

@@ -109,9 +109,9 @@ public sealed class SubRoomMaxPlayersTests : IClassFixture<DorkNetServerFactory>
         Assert.Equal(40, wire[1]);
         Assert.Equal(24, wire[2]);
 
-        // The room-level figure is the room's advertised capacity, NOT a copy
-        // of sub-room 0 — otherwise the admin edit above would have moved it.
-        Assert.Equal(12, details.GetProperty("MaxPlayers").GetInt32());
+        // The room follows the owner's own slider, the only limit the game has,
+        // but not the admin edit above: an admin sets the room's separately.
+        Assert.Equal(24, details.GetProperty("MaxPlayers").GetInt32());
     }
 
     [Fact]

@@ -37,14 +37,6 @@ namespace DorkNet.Server.Controllers.Clubs;
 ///   GET    /announcements/v2/subscription/mine/unread
 ///   POST   /announcements/club/{clubId}/{announcementId}/read
 ///
-/// Still unserved for want of schema (see the per-route notes in
-/// <c>docs/recroom-2023-client-api-complete.md</c>): PUT
-/// <c>club/{id}/minlevel</c>, PUT <c>club/{id}/clubChatEnabled</c>, PUT
-/// <c>club/{id}/permissions/{role}</c> and DELETE
-/// <c>club/{id}/additionalimage/{slot}</c> — each needs storage that does
-/// not exist yet (ClubEntity.MinLevel, ClubEntity.ClubChatEnabled, a
-/// per-role club-permission table, a club additional-image table).
-///
 /// Wire types (deserialiser JSON keys, per ISIL):
 ///   Club            (2020 <c>PLILLKHMNDA</c> / 2023 <c>FOIJDINBPFG</c>):
 ///                   ClubId, Name, Description, MainImageName, State,
@@ -166,15 +158,19 @@ public class ClubsController(
         [FromQuery] string? search,
         [FromQuery] string? category,
         [FromQuery] int? sort,
-        [FromQuery] int? count)
+        [FromQuery] int? count,
+        [FromQuery] string? continuationToken)
     {
-        var result = await clubs.SearchAsync(query ?? search, category, sort ?? 0, count ?? 30);
+        // The token is ours: how many clubs the player has already.
+        var skip = int.TryParse(continuationToken, out var had) && had > 0 ? had : 0;
+        var result = await clubs.SearchAsync(query ?? search, category, sort ?? 0, count ?? 30, skip);
+        var next = skip + result.Clubs.Count;
         var counts = await clubs.MemberCountsAsync(result.Clubs.Select(r => r.Id));
         return Ok(new
         {
             Clubs = result.Clubs.Select(c => ToWireClub(c, counts.GetValueOrDefault(c.Id))),
             TotalClubs = result.TotalClubs,
-            ContinuationToken = string.Empty,
+            ContinuationToken = result.Clubs.Count > 0 && next < result.TotalClubs ? $"{next}" : string.Empty,
         });
     }
 
@@ -186,7 +182,7 @@ public class ClubsController(
     [HttpGet("/club/mostactivetoday")]
     public async Task<IActionResult> MostActiveToday([FromQuery] int? count)
     {
-        var result = await clubs.SearchAsync(null, null, sort: 0, count: Math.Clamp(count ?? 30, 1, 100));
+        var result = await clubs.SearchAsync(null, null, sort: 3, count: Math.Clamp(count ?? 30, 1, 100));
         var counts = await clubs.MemberCountsAsync(result.Clubs.Select(r => r.Id));
         return Ok(result.Clubs.Select(c => ToWireClub(c, counts.GetValueOrDefault(c.Id))).ToList());
     }
@@ -199,7 +195,7 @@ public class ClubsController(
     {
         if (string.IsNullOrWhiteSpace(name)) return BadRequest(new { error = "missing_name" });
         var club = await clubs.GetByNameAsync(name);
-        if (club is null) return NotFound();
+        if (club is null || (await clubs.VisibleToAsync([club], Me)).Count == 0) return NotFound();
         var members = await clubs.MemberCountAsync(club.Id);
         return Ok(ToWireClub(club, members));
     }
@@ -289,21 +285,14 @@ public class ClubsController(
     /// of how many subscribers an account has. Watch caller is
     /// <c>JDJGIBLMFKK.PNFHJBIAPBM(int)</c> at
     /// <c>JDJGIBLMFKK.txt:5533,5774</c> with signature
-    /// <c>IPromise&lt;Int32&gt;</c>. Each Rec Room account has an
-    /// implicit personal "creator club" so we union both possible
-    /// counts:
-    ///   * player→player subscriptions where TargetPlayerId == id, and
-    ///   * club subscriptions where ClubId == id (if a club happens to
-    ///     share the id).
+    /// <c>IPromise&lt;Int32&gt;</c>.
     /// Anonymous-safe — used by profile cards the watch shows before
     /// the viewer is logged in to anyone they're not friends with.
     /// </summary>
     [HttpGet("/subscription/subscriberCount/{accountId:long}")]
     public async Task<IActionResult> SubscriberCount(long accountId)
     {
-        var playerSubs = await clubs.PlayerSubscriberCountAsync(accountId);
-        var clubSubs = await clubs.ClubSubscriberCountAsync(accountId);
-        return Ok(playerSubs + clubSubs);
+        return Ok(await clubs.PlayerSubscriberCountAsync(accountId));
     }
 
     /// <summary>GET <c>/subscription/details/{accountId}</c> — the creator's
@@ -314,9 +303,11 @@ public class ClubsController(
     /// — camelCase satisfies both, so the casing here is load-bearing for 2020
     /// and must not be Pascal-ised.
     ///
-    /// <c>clubId</c> used to be missing entirely. The 2023 caller is literally
-    /// <c>GetCreatorClubIdForSubscription</c>, so the field defaulted to 0 and
-    /// profile→creator-club navigation went nowhere.</summary>
+    /// <c>clubId</c> is the account's creator club, where the 2023 client posts
+    /// what a player announces to their subscribers
+    /// (<c>GetCreatorClubIdForSubscription</c>). A player's own card therefore
+    /// always has one: it is made here the first time. For others it is 0 as
+    /// long as they have none.</summary>
     [HttpGet("/subscription/details/{accountId:long}")]
     public async Task<IActionResult> SubscriptionDetails(long accountId)
     {
@@ -325,10 +316,9 @@ public class ClubsController(
         var subscribedCount = await clubs.PlayerSubscribedCountAsync(accountId);
         var isSubscribed = viewerId is long viewer
             && await clubs.IsSubscribedToPlayerAsync(viewer, accountId);
-        // A creator's "creator club" is the club they own; oldest created wins
-        // when an account somehow owns several.
-        var created = await clubs.CreatedByAsync(accountId);
-        var clubId = created.Count > 0 ? created.Min(c => c.Id) : 0L;
+        var clubId = viewerId == accountId
+            ? await clubs.EnsureCreatorClubAsync(accountId)
+            : await clubs.CreatorClubIdAsync(accountId);
         return Ok(new
         {
             accountId,
@@ -405,7 +395,7 @@ public class ClubsController(
     [HttpGet("/club/{clubId:long}/hasDisabledClubChat")]
     public async Task<IActionResult> ClubHasDisabledChat(long clubId)
     {
-        var club = await clubs.GetByIdAsync(clubId);
+        var club = await clubs.GetForPageAsync(clubId, ControllerBaseExtensions.CurrentPlayerId(User));
         if (club is null) return NotFound();
         return Content(club.ClubChatEnabled ? "false" : "true", "application/json");
     }
@@ -500,6 +490,8 @@ public class ClubsController(
     [HttpGet("/club/{clubId:long}/details")]
     public Task<IActionResult> ClubDetails(long clubId) => BuildDetailsResponseAsync(clubId);
 
+    private const string NotAClubhouse = "Only rooms created by the club's creator can be the clubhouse.";
+
     /// <summary><c>/club/{id}/clubhouse</c> — returns the same
     /// <c>PIHMJGCGNLP</c> shape as /details. The watch's clubhouse
     /// setter passes an optional roomId; clearing the clubhouse uses
@@ -529,6 +521,8 @@ public class ClubsController(
                         break;
                     }
             }
+            if (HttpMethods.IsPut(Request.Method) && roomId is long room && !await clubs.CanBeClubhouseAsync(clubId, room))
+                return BadRequest(new { error = NotAClubhouse });
             try
             {
                 var updated = await clubs.ModifyAsync(clubId, Me, c =>
@@ -547,16 +541,17 @@ public class ClubsController(
     /// enum, six bools), so see <see cref="PermissionsForRole"/>. Neither
     /// client actually issues the GET (both only PUT this template), but the
     /// shapes now agree.</summary>
-    [HttpGet("/club/{clubId:long}/permissions/{role:int}")]
-    public async Task<IActionResult> ClubPermissions(long clubId, int role)
+    [HttpGet("/club/{clubId:long}/permissions/{role}")]
+    public async Task<IActionResult> ClubPermissions(long clubId, DorkNet.Server.Binding.WireClubMembership role)
     {
         var club = await clubs.GetByIdAsync(clubId);
         if (club is null) return NotFound();
-        return Ok(await PermissionsForRoleAsync(clubId, role));
+        return Ok(await PermissionsForRoleAsync(clubId, (int)role));
     }
 
     /// <summary>PUT <c>/club/{id}/permissions/{role}</c> — rewrite what one
-    /// role may do. Route and verb confirmed at
+    /// role may do. The role arrives as its name (<c>permissions/Member</c>).
+    /// Route and verb confirmed at
     /// <c>IKMMOCKDKAF.txt:17685</c> (route) and <c>:17709</c>
     /// (<c>Move rdx, 3</c> = PUT); the six form booleans are
     /// <c>editDetails</c>, <c>approveMember</c>, <c>createEvent</c>,
@@ -568,12 +563,14 @@ public class ClubsController(
     /// value it currently resolves to, so a partial write cannot silently
     /// revoke a permission. Gated on EditPermissionSettings for the caller's
     /// own role, which is what the client's UI gate checks.</summary>
-    [HttpPut("/club/{clubId:long}/permissions/{role:int}")]
-    [HttpPost("/club/{clubId:long}/permissions/{role:int}")]
+    [HttpPut("/club/{clubId:long}/permissions/{role}")]
+    [HttpPost("/club/{clubId:long}/permissions/{role}")]
     [Authorize]
     [RecNetEnvelope(Noun = "club")]
-    public async Task<IActionResult> SetClubPermissions(long clubId, int role)
+    public async Task<IActionResult> SetClubPermissions(
+        long clubId, [FromRoute(Name = "role")] DorkNet.Server.Binding.WireClubMembership of)
     {
+        var role = (int)of;
         var club = await clubs.GetByIdAsync(clubId);
         if (club is null) return NotFound();
         // Roles above your own, and the owner's, are not yours to edit.
@@ -608,23 +605,23 @@ public class ClubsController(
 
     /// <summary>GET <c>/account/{playerId}/clubs</c> — list of Clubs
     /// the player is a member of. Wire shape is
-    /// <c>List&lt;PLILLKHMNDA&gt;</c>. Anonymous-safe — used on profile
-    /// cards.</summary>
+    /// <c>List&lt;PLILLKHMNDA&gt;</c>. Used on profile cards, so private clubs
+    /// the caller isn't in are left out.</summary>
     [HttpGet("/account/{playerId:long}/clubs")]
     public async Task<IActionResult> AccountClubs(long playerId)
     {
-        var rows = await clubs.ClubsForPlayerAsync(playerId);
+        var rows = await clubs.VisibleToAsync(await clubs.ClubsForPlayerAsync(playerId), Me);
         var counts = await clubs.MemberCountsAsync(rows.Select(r => r.Id));
         return Ok(rows.Select(c => ToWireClub(c, counts.GetValueOrDefault(c.Id))));
     }
 
     /// <summary>GET <c>/club/account/{playerId}/created</c> — list of
     /// Clubs the player created. Wire shape is
-    /// <c>List&lt;PLILLKHMNDA&gt;</c>. Anonymous-safe.</summary>
+    /// <c>List&lt;PLILLKHMNDA&gt;</c>. Private ones only for those who are in them.</summary>
     [HttpGet("/club/account/{playerId:long}/created")]
     public async Task<IActionResult> ClubAccountCreated(long playerId)
     {
-        var rows = await clubs.CreatedByAsync(playerId);
+        var rows = await clubs.VisibleToAsync(await clubs.CreatedByAsync(playerId), Me);
         var counts = await clubs.MemberCountsAsync(rows.Select(r => r.Id));
         return Ok(rows.Select(c => ToWireClub(c, counts.GetValueOrDefault(c.Id))));
     }
@@ -692,6 +689,10 @@ public class ClubsController(
     [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> ClubModify(long clubId, [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] ModifyClubRequest req)
     {
+        if (req.Name?.Trim() is { Length: > 0 } name && await db.Clubs.AnyAsync(c => c.Id != clubId && c.Name == name))
+            return Conflict(new { error = "That name is already taken." });
+        if (req.ClubhouseRoomId is long house && !await clubs.CanBeClubhouseAsync(clubId, house))
+            return BadRequest(new { error = NotAClubhouse });
         try
         {
             var updated = await clubs.ModifyAsync(clubId, Me, c =>
@@ -701,6 +702,7 @@ public class ClubsController(
                 if (req.Category is not null) c.Category = req.Category;
                 if (req.Visibility is { } v) c.Visibility = (int)v;
                 if (req.Joinability is { } j) c.Joinability = (int)j;
+                if (!c.IsPublic) c.Joinability = ClubEntity.JoinabilityInviteOnly;
                 if (req.AllowJuniors is bool aj) c.AllowJuniors = aj;
                 if (req.ClubhouseRoomId is long ch) c.ClubhouseRoomId = ch;
             });
@@ -864,8 +866,9 @@ public class ClubsController(
         [FromQuery] int? skip,
         [FromQuery] int? take)
     {
-        var club = await clubs.GetByIdAsync(clubId);
+        var club = await clubs.GetForPageAsync(clubId, Me);
         if (club is null) return NotFound();
+        if (!await clubs.MaySeeMembersAsync(club, Me)) return Forbid();
 
         var rows = await LoadMemberRowsAsync(clubId);
         rows = membershipType is int wanted
@@ -955,6 +958,7 @@ public class ClubsController(
     {
         var club = await clubs.GetByIdAsync(clubId);
         if (club is null) return NotFound();
+        if (!await clubs.MaySeeMembersAsync(club, Me)) return Forbid();
 
         var name = QueryValue("parameters.name", "name");
         var type = QueryInt("parameters.type", "type", "membershipType");
@@ -1137,22 +1141,19 @@ public class ClubsController(
         CreatedAt = row.JoinedAt,
     };
 
-    /// <summary><c>AADIHDCMEDB</c> — the pending-request row. Field list from
-    /// recnet-runtime-decomp/AADIHDCMEDB.cs: long id, int AccountId, int?
-    /// inviter account id, long ClubId, MJOOBDNCHBO MembershipType,
-    /// MDFFODMAIGJ status, DateTime.
+    /// <summary><c>AADIHDCMEDB</c> — the pending-request row. Field names from
+    /// its reader <c>CIKAJCJMOFJ</c>.
     ///
     /// On an invite, MembershipType stays "invited" (the role being offered is
     /// in the message type) and the inviter is filled in.</summary>
     private static object ToWireMemberRequest(ClubMembershipEntity row) => new
     {
-        Id = row.Id,
-        RequestId = row.Id,
+        MembershipRequestId = row.Id,
         AccountId = (int)row.PlayerId,
         InviterAccountId = (int?)row.InvitedByPlayerId,
         ClubId = row.ClubId,
         MembershipType = ClubService.MembershipTypeFromPerms(row.Permissions),
-        Status = ClubService.IsInvite(row.Permissions) ? RequestStatusInvited : RequestStatusRequested,
+        MembershipStatus = ClubService.IsInvite(row.Permissions) ? RequestStatusInvited : RequestStatusRequested,
         CreatedAt = row.JoinedAt,
     };
 
@@ -1568,7 +1569,8 @@ public class ClubsController(
     [Authorize]
     public async Task<IActionResult> AnnouncementEdit(long clubId, long announcementId)
     {
-        var (title, body, imageName) = await ReadAnnouncementFieldsAsync();
+        // The client never sends the button's target again when it edits.
+        var (title, body, imageName, _) = await ReadAnnouncementFieldsAsync();
         if (!await clubs.UpdateAnnouncementAsync(clubId, announcementId, Me, title, body, imageName))
             return Forbid();
         return RecNetResults.Ok();
@@ -1583,9 +1585,10 @@ public class ClubsController(
     [RecNetEnvelope(Noun = "club")]
     public async Task<IActionResult> AnnouncementCreate(long clubId)
     {
-        var (title, body, imageName) = await ReadAnnouncementFieldsAsync();
+        var (title, body, imageName, meta) = await ReadAnnouncementFieldsAsync();
         var id = await clubs.CreateAnnouncementAsync(
-            clubId, Me, title ?? string.Empty, body ?? string.Empty, imageName ?? string.Empty);
+            clubId, Me, title ?? string.Empty, body ?? string.Empty, imageName ?? string.Empty,
+            IsJsonObject(meta) ? meta! : string.Empty);
         if (id is null) return Forbid();
         return Ok(id.Value);
     }
@@ -1593,7 +1596,7 @@ public class ClubsController(
     /// <summary>Announcement fields as the client sends them: form-urlencoded,
     /// with a JSON body accepted as a fallback. Null means "not supplied", so
     /// an edit can leave a field alone.</summary>
-    private async Task<(string? Title, string? Body, string? ImageName)> ReadAnnouncementFieldsAsync()
+    private async Task<(string? Title, string? Body, string? ImageName, string? Meta)> ReadAnnouncementFieldsAsync()
     {
         if (Request.HasFormContentType)
         {
@@ -1604,7 +1607,7 @@ public class ClubsController(
                     if (form.TryGetValue(k, out var v) && v.Count > 0) return v.ToString();
                 return null;
             }
-            return (F("title", "Title"), F("body", "Body"), F("imageName", "ImageName"));
+            return (F("title", "Title"), F("body", "Body"), F("imageName", "ImageName"), F("meta", "Meta"));
         }
 
         try
@@ -1620,9 +1623,22 @@ public class ClubsController(
                         v.ValueKind == System.Text.Json.JsonValueKind.String) return v.GetString();
                 return null;
             }
-            return (P("title", "Title"), P("body", "Body"), P("imageName", "ImageName"));
+            return (P("title", "Title"), P("body", "Body"), P("imageName", "ImageName"), P("meta", "Meta"));
         }
-        catch (System.Text.Json.JsonException) { return (null, null, null); }
+        catch (System.Text.Json.JsonException) { return (null, null, null, null); }
+    }
+
+    /// <summary>Every subscriber's client parses an announcement's meta, so
+    /// only what it can read is kept.</summary>
+    private static bool IsJsonObject(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(text);
+            return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object;
+        }
+        catch (System.Text.Json.JsonException) { return false; }
     }
 
     // ── Wire-shape mappers ──────────────────────────────────────────
@@ -1635,10 +1651,10 @@ public class ClubsController(
     /// </summary>
     private async Task<IActionResult> BuildDetailsResponseAsync(long clubId)
     {
-        var club = await clubs.GetByIdAsync(clubId);
+        var pid = ControllerBaseExtensions.CurrentPlayerId(User);
+        var club = await clubs.GetForPageAsync(clubId, pid);
         if (club is null) return NotFound();
         var memberCount = await clubs.MemberCountAsync(clubId);
-        var pid = ControllerBaseExtensions.CurrentPlayerId(User);
         var myType = ClubService.MembershipTypeNotMember;
         if (pid is long me)
         {
@@ -1786,7 +1802,7 @@ public class ClubsController(
         ClubId = c.Id,
         c.Name,
         c.Description,
-        MainImageName = c.ImageName,
+        MainImageName = c.WireImageName,
         State = c.State,
         CreatorAccountId = (int)c.CreatorPlayerId,
         Category = c.Category,
@@ -1820,7 +1836,7 @@ public class ClubsController(
         a.Body,
         a.ImageName,
         a.CreatedAt,
-        Meta = string.Empty,
+        a.Meta,
     };
 
     private async Task<CreateClubRequest> ReadCreateClubRequestAsync()

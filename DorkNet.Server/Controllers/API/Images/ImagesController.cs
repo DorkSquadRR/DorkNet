@@ -4,7 +4,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Http;
 using System.Text.Json;
 using DorkNet.Models.Auth;
+using DorkNet.Server.Controllers.Cdn;
 using DorkNet.Server.Auth;
+using DorkNet.Server.Binding;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
@@ -49,22 +51,11 @@ public class ImagesController(
     private static readonly string ImageDir =
         Path.Combine(AppContext.BaseDirectory, "data", "images");
 
-    private static readonly byte[] TransparentPng = new byte[]
-    {
-        0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A,0x00,0x00,0x00,0x0D,
-        0x49,0x48,0x44,0x52,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x01,
-        0x08,0x06,0x00,0x00,0x00,0x1F,0x15,0xC4,0x89,0x00,0x00,0x00,
-        0x0D,0x49,0x44,0x41,0x54,0x78,0x9C,0x63,0x00,0x01,0x00,0x00,
-        0x05,0x00,0x01,0x0D,0x0A,0x2D,0xB4,0x00,0x00,0x00,0x00,0x49,
-        0x45,0x4E,0x44,0xAE,0x42,0x60,0x82,
-    };
-
     /// <summary>POST api/images/v{2-5}/uploadsaved — receive an image
     /// from the in-game camera "save to album" button. Persists the
     /// bytes in <see cref="RoomDataBlobEntity"/> and creates a
-    /// <see cref="PhotoEntity"/> row keyed by the uploader. The photo
-    /// defaults to IsPublic=false (saved-only) so it doesn't surface
-    /// on the public feed unless the user explicitly hits Share.</summary>
+    /// <see cref="PhotoEntity"/> row keyed by the uploader. The photo is
+    /// public only when the player chose Public in the camera.</summary>
     [HttpPost("api/images/v2/uploadsaved")]
     [HttpPost("api/images/v3/uploadsaved")]
     [HttpPost("api/images/v4/uploadsaved")]
@@ -142,6 +133,7 @@ public class ImagesController(
             TaggedPlayerIdsCsv = NormaliseTaggedIds(taggedIds, exceptId: pid),
             RoomId = roomId,
             IsPublic = isPublic,
+            SavedImageType = isProfileThumbnail ? PhotoEntity.ProfileThumbnail : imageMeta?.SavedImageType ?? PhotoEntity.ShareCamera,
         };
         db.Photos.Add(photo);
 
@@ -234,6 +226,7 @@ public class ImagesController(
             TaggedPlayerIdsCsv = string.Empty,
             RoomId = presence.GetRoom(pid)?.RoomId ?? 0,
             IsPublic = false,
+            SavedImageType = PhotoEntity.ProfileThumbnail,
         };
         db.Photos.Add(photo);
 
@@ -269,8 +262,8 @@ public class ImagesController(
     public async Task<IActionResult> GetSaved()
     {
         var pid = this.RequireCurrentPlayerId();
-        var rows = await db.Photos
-            .Where(p => p.UploaderPlayerId == pid && p.DeletedAt == null)
+        var rows = await Album(pid)
+            .Where(p => p.UploaderPlayerId == pid)
             .OrderByDescending(p => p.CreatedAt)
             .Take(200)
             .ToListAsync();
@@ -372,7 +365,8 @@ public class ImagesController(
 
     /// <summary>GET <c>api/images/v1/slideshow</c> — the watch's lobby
     /// slideshow info. Response shape per <c>SlideshowInfoDTO.Deserialize</c>:
-    /// <c>{ValidTill (DateTime, required), Images (list, required)}</c>.
+    /// <c>{ValidTill (DateTime, required), Images (list, required)}</c>, each
+    /// image with its own six keys (<c>BKFOGBGPLFP</c>), not those of a photo.
     /// A short <c>ValidTill</c> lets the Rec Center board pick up newly
     /// shared camera photos without needing a server restart.</summary>
     [HttpGet("api/images/v1/slideshow")]
@@ -382,13 +376,18 @@ public class ImagesController(
             .Where(p => p.IsPublic && p.DeletedAt == null)
             .OrderByDescending(p => p.CreatedAt)
             .Take(50)
+            .Select(p => new
+            {
+                SavedImageId = p.Id,
+                ImageName = p.BlobName,
+                Username = db.Players.Where(a => a.Id == p.UploaderPlayerId).Select(a => a.Username).FirstOrDefault() ?? "",
+                PlayerId = (int)p.UploaderPlayerId,
+                RoomName = db.Rooms.Where(r => r.Id == p.RoomId).Select(r => r.Name).FirstOrDefault() ?? "",
+                RoomId = p.RoomId == 0 ? (long?)null : p.RoomId,
+            })
             .ToListAsync();
 
-        return Ok(new
-        {
-            ValidTill = DateTime.UtcNow.AddMinutes(5),
-            Images = rows.Select(p => BuildImageInfo(p, p.UploaderPlayerId)),
-        });
+        return Ok(new { ValidTill = DateTime.UtcNow.AddMinutes(5), Images = rows });
     }
 
     /// <summary>Binary image fallback for clients that request image bytes
@@ -432,13 +431,29 @@ public class ImagesController(
             fileName,
             Request.QueryString);
         Response.Headers.CacheControl = "public, max-age=60";
-        signatures.AddContentSignature(Response, TransparentPng);
-        return File(TransparentPng, "image/png");
+        signatures.AddContentSignature(Response, CdnController.TransparentPng);
+        return File(CdnController.TransparentPng, "image/png");
     }
 
+    /// <summary>The photos this player may see in an album. The pictures the
+    /// game makes by itself, of an outfit or a profile, are no photos.</summary>
+    private IQueryable<PhotoEntity> Album(long? viewer) => db.Photos.Where(p =>
+        p.DeletedAt == null && p.SavedImageType <= PhotoEntity.ShareCamera &&
+        (p.IsPublic || (viewer != null && p.UploaderPlayerId == viewer)));
+
+    /// <summary>In the order the client asked for: EMNHNFOBOBK.DOHEOJNBAGO by
+    /// name or number. Anything unrecognised is newest first.</summary>
+    private static IQueryable<PhotoEntity> Sorted(IQueryable<PhotoEntity> photos, string? sort) => WireEnum.Parse<WirePhotoSort>(sort) switch
+    {
+        (int)WirePhotoSort.CheerCount_Desc => photos.OrderByDescending(p => p.CheerCount).ThenByDescending(p => p.CreatedAt),
+        (int)WirePhotoSort.CreatedAt_Asc => photos.OrderBy(p => p.CreatedAt),
+        _ => photos.OrderByDescending(p => p.CreatedAt),
+    };
+
     /// <summary>GET api/images/v{2-5}/byaccount/{accountId} — a player's
-    /// photos: the public ones, and for their owner also the private ones.
-    /// Drives "My Photos" and the photos on a player's profile.</summary>
+    /// photos: the public ones, and for their owner also the private ones,
+    /// which the album shows with a closed lock. Drives both "My Photos" and
+    /// the photos on a player's profile.</summary>
     [HttpGet("api/images/v2/byaccount/{accountId:long}")]
     [HttpGet("api/images/v3/byaccount/{accountId:long}")]
     [HttpGet("api/images/v4/byaccount/{accountId:long}")]
@@ -448,35 +463,24 @@ public class ImagesController(
     [HttpGet("api/images/v4/player/{accountId:long}")]
     [HttpGet("api/images/v5/player/{accountId:long}")]
     public async Task<IActionResult> GetByAccount(long accountId,
-        [FromQuery] int take = 50, [FromQuery] int skip = 0, [FromQuery] string? sort = null)
+        [FromQuery] int take = 1000, [FromQuery] int skip = 0, [FromQuery] string? sort = null)
     {
-        take = Math.Clamp(take, 1, 200);
+        take = Math.Clamp(take, 1, 1000); // the client asks once, for all of them
         skip = Math.Max(0, skip);
-        var me = this.CurrentPlayerId();
-        var query = db.Photos
-            .Where(p => p.UploaderPlayerId == accountId && (p.IsPublic || p.UploaderPlayerId == me) && p.DeletedAt == null)
-            .AsQueryable();
-        query = ParseSort(sort) switch
-        {
-            1 => query.OrderByDescending(p => p.CheerCount).ThenByDescending(p => p.CreatedAt),
-            2 => query.OrderByDescending(p => p.ViewCount).ThenByDescending(p => p.CreatedAt),
-            _ => query.OrderByDescending(p => p.CreatedAt),
-        };
-
-        var rows = await query
+        var rows = await Sorted(Album(this.CurrentPlayerId()).Where(p => p.UploaderPlayerId == accountId), sort)
             .Skip(skip)
             .Take(take)
             .ToListAsync();
         return Ok(rows.Select(p => BuildImageInfo(p, accountId)));
     }
 
-    /// <summary>GET api/images/v{2-5}/room/{roomId} — a room's public
+    /// <summary>GET api/images/v{2-5}/room/{roomId} — a room's
     /// photo gallery. The 2023 client sends <c>sort</c>/<c>filter</c> as
     /// ENUM NAMES (<c>?sort=CheerCount_Desc&amp;filter=PublicOnly</c>),
     /// not ints — binding them as <c>int</c> makes [ApiController]
     /// auto-400 and the watch toasts "Could not show images for room".
-    /// <c>filter</c> is accepted but unused: we only store public,
-    /// non-deleted photos for this view anyway (PublicOnly semantics).</summary>
+    /// <c>VisibleToPlayer</c> adds the caller's own private photos,
+    /// <c>PublicLocalPlayerTagged</c> keeps the public ones the caller is in.</summary>
     [HttpGet("api/images/v2/room/{roomId:long}")]
     [HttpGet("api/images/v3/room/{roomId:long}")]
     [HttpGet("api/images/v4/room/{roomId:long}")]
@@ -490,36 +494,19 @@ public class ImagesController(
     {
         take = Math.Clamp(take, 1, 200);
         skip = Math.Max(0, skip);
-        _ = filter;
-
-        var query = db.Photos
-            .Where(p => p.RoomId == roomId && p.IsPublic && p.DeletedAt == null)
-            .AsQueryable();
-        query = ParseSort(sort) switch
+        var (me, only) = (this.CurrentPlayerId(), WireEnum.Parse<WirePhotoFilter>(filter));
+        var query = Album(only == (int)WirePhotoFilter.VisibleToPlayer ? me : null).Where(p => p.RoomId == roomId);
+        if (only == (int)WirePhotoFilter.PublicLocalPlayerTagged)
         {
-            1 => query.OrderByDescending(p => p.CheerCount).ThenByDescending(p => p.CreatedAt),
-            2 => query.OrderByDescending(p => p.ViewCount).ThenByDescending(p => p.CreatedAt),
-            _ => query.OrderByDescending(p => p.CreatedAt),
-        };
+            var tag = $",{me},"; // with the commas, so 12 isn't found in 112
+            query = query.Where(p => ("," + p.TaggedPlayerIdsCsv + ",").Contains(tag));
+        }
 
-        var rows = await query
+        var rows = await Sorted(query, sort)
             .Skip(skip)
             .Take(take)
             .ToListAsync();
         return Ok(rows.Select(p => BuildImageInfo(p, p.UploaderPlayerId)));
-    }
-
-    /// <summary>Sort selector shared by the album views. Accepts the
-    /// 2020 client's ints (0/1/2) and the 2023 client's enum names —
-    /// the names contain the metric ("CheerCount_Desc", "ViewCount_…");
-    /// anything unrecognised falls back to newest-first.</summary>
-    private static int ParseSort(string? sort)
-    {
-        if (string.IsNullOrWhiteSpace(sort)) return 0;
-        if (int.TryParse(sort, out var n)) return n;
-        if (sort.Contains("Cheer", StringComparison.OrdinalIgnoreCase)) return 1;
-        if (sort.Contains("View", StringComparison.OrdinalIgnoreCase)) return 2;
-        return 0;
     }
 
     /// <summary>POST api/images/v{2-5}/share/{id} — flip a saved photo
@@ -1129,6 +1116,7 @@ public class ImagesController(
     private sealed class ParsedImageMeta
     {
         public int? Accessibility { get; init; }
+        public int? SavedImageType { get; init; }
         public long? RoomId { get; init; }
         public IReadOnlyList<long> PlayerIds { get; init; } = Array.Empty<long>();
     }
@@ -1152,6 +1140,7 @@ public class ImagesController(
             return new ParsedImageMeta
             {
                 Accessibility = TryGetInt(doc.RootElement, "accessibility", "Accessibility"),
+                SavedImageType = TryGetInt(doc.RootElement, "savedImageType", "SavedImageType"),
                 RoomId = TryGetLong(doc.RootElement, "roomId", "RoomId"),
                 PlayerIds = TryGetLongArray(doc.RootElement, "playerIds", "PlayerIds"),
             };
@@ -1243,6 +1232,10 @@ public class ImagesController(
             // Missing any of these throws KeyNotFoundException in LitJson
             // and the gallery empties out.
             Id = p.Id,
+            // The 2023 client's lists (ICOFKEGOGOD) call it this. Without it
+            // every photo was number 0: cheering, opening and deleting one
+            // from a list did nothing.
+            SavedImageId = p.Id,
             ImageName = p.BlobName,
             AccountId = (int)accountId,
             // Server-side mirror of AccountId as PlayerId — some
@@ -1254,15 +1247,15 @@ public class ImagesController(
             // tracked yet); the field still has to be present so the
             // strict deserialiser doesn't bail.
             PlayerEventId = 0L,
+            ClubId = (long?)null,
             Accessibility = accessibility,
             // AccessibilityLocked = whether the watch can flip the
             // privacy toggle. We don't gate on this server-side so the
             // value is always false (UI is free to toggle).
             AccessibilityLocked = false,
-            // ImageType: 0=ScreenShot, 1=ProfileImage, 2=ImageOfMe, …
-            // we don't differentiate yet — surface 0 unconditionally.
-            Type = 0,
-            ImageType = 0,
+            SavedImageType = p.SavedImageType,
+            Type = p.SavedImageType,
+            ImageType = p.SavedImageType,
             CreatedAt = p.CreatedAt,
             TaggedPlayerIds = ParseTagged(p.TaggedPlayerIdsCsv).ToArray(),
             CheerCount = p.CheerCount,

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Server.Binding;
 using DorkNet.Server.Data;
@@ -20,7 +21,7 @@ namespace DorkNet.Server.Services;
 /// table, so club rows created via <c>api/groups/v1/</c> show up here
 /// automatically without backfill.
 /// </summary>
-public class ClubService(DorkNetDbContext db)
+public class ClubService(DorkNetDbContext db, NotificationService notifications)
 {
     /// <summary>Clubs the player is a real member of. A row alone is not
     /// enough: invites, join requests and bans are rows too.</summary>
@@ -32,14 +33,178 @@ public class ClubService(DorkNetDbContext db)
          select c).ToListAsync();
 
     /// <summary>Clubs whose <see cref="ClubEntity.CreatorPlayerId"/>
-    /// equals the player. The owner usually also has a membership row,
+    /// equals the player, without their creator club. The owner usually also has a membership row,
     /// so <see cref="MyClubsAsync"/> + this overlap — the watch's
     /// "Mine" tab renders the union and de-dupes by ClubId.</summary>
     public Task<List<ClubEntity>> CreatedByAsync(long playerId) =>
         db.Clubs
-            .Where(c => c.CreatorPlayerId == playerId && c.State == 0)
+            .Where(c => c.CreatorPlayerId == playerId && c.State == 0 && c.ClubType != ClubEntity.TypeCreator)
             .OrderBy(c => c.Name)
             .ToListAsync();
+
+    /// <summary>The player's creator club, or 0 while they have none.</summary>
+    public Task<long> CreatorClubIdAsync(long accountId) =>
+        db.Clubs.AsNoTracking()
+            .Where(c => c.CreatorPlayerId == accountId && c.State == 0 && c.ClubType == ClubEntity.TypeCreator)
+            .OrderBy(c => c.Id)
+            .Select(c => c.Id)
+            .FirstOrDefaultAsync();
+
+    /// <summary>
+    /// The player's creator club, made when it isn't there yet. 0 for an
+    /// unknown account.
+    ///
+    /// The creator has no membership row, so the club stays out of their own
+    /// club lists; <see cref="MembershipTypeAsync"/> knows them as its owner
+    /// without one. Subscribers have a <see cref="ClubSubscriptionEntity"/>.
+    ///
+    /// Its name is the @username, which the unique index on names allows once:
+    /// when two requests make it at the same time, the second one finds the
+    /// first one's.
+    /// </summary>
+    public async Task<long> EnsureCreatorClubAsync(long accountId)
+    {
+        var username = await db.Players.AsNoTracking()
+            .Where(p => p.Id == accountId).Select(p => p.Username).FirstOrDefaultAsync();
+        if (username is null) return 0;
+        // The second name is for when somebody named a club of theirs like that.
+        string[] names = [$"@{username}", $"@{username} ({accountId})"];
+
+        var known = await CreatorClubIdAsync(accountId);
+        if (known != 0)
+        {
+            // The player may have a new username since.
+            foreach (var name in names)
+            {
+                if (await db.Clubs.AnyAsync(c => c.Id == known && names.Contains(c.Name))) break;
+                try
+                {
+                    await db.Clubs.Where(c => c.Id == known)
+                        .ExecuteUpdateAsync(s => s.SetProperty(c => c.Name, name));
+                }
+                catch (DbException) { /* taken: the other name */ }
+            }
+            return known;
+        }
+
+        foreach (var name in names)
+        {
+            var club = new ClubEntity
+            {
+                Name = name,
+                CreatorPlayerId = accountId,
+                ClubType = ClubEntity.TypeCreator,
+                Joinability = 1, // InviteOnly: subscribing is the way in
+            };
+            await using var tx = await db.Database.BeginTransactionAsync();
+            try
+            {
+                db.Clubs.Add(club);
+                await db.SaveChangesAsync();
+            }
+            catch (DbUpdateException)
+            {
+                db.Entry(club).State = EntityState.Detached;
+                await tx.RollbackAsync();
+                known = await CreatorClubIdAsync(accountId);
+                if (known != 0) return known;
+                continue;
+            }
+
+            // Subscriptions used to hang on the creator's oldest ordinary club.
+            var subscribers = db.Subscriptions.Where(s => s.TargetPlayerId == accountId).Select(s => s.SubscriberPlayerId);
+            await db.ClubSubscriptions
+                .Where(s => subscribers.Contains(s.PlayerId)
+                    && db.Clubs.Any(c => c.Id == s.ClubId && c.CreatorPlayerId == accountId && c.ClubType != ClubEntity.TypeCreator))
+                .ExecuteDeleteAsync();
+            foreach (var subscriber in await subscribers.Distinct().ToListAsync())
+                db.ClubSubscriptions.Add(new ClubSubscriptionEntity { ClubId = club.Id, PlayerId = subscriber });
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            return club.Id;
+        }
+        return 0;
+    }
+
+    /// <summary>Subscribes a player to a creator: the subscription itself, and
+    /// their place in the creator's club, which is what brings them the
+    /// creator's announcements. Answers that club's id; once more changes nothing.</summary>
+    public async Task<long> SubscribeToCreatorAsync(long playerId, long creatorId)
+    {
+        var clubId = await EnsureCreatorClubAsync(creatorId);
+        if (!await IsSubscribedToPlayerAsync(playerId, creatorId))
+            db.Subscriptions.Add(new SubscriptionEntity { SubscriberPlayerId = playerId, TargetPlayerId = creatorId });
+        if (clubId != 0 && !await db.ClubSubscriptions.AnyAsync(s => s.PlayerId == playerId && s.ClubId == clubId))
+            db.ClubSubscriptions.Add(new ClubSubscriptionEntity { ClubId = clubId, PlayerId = playerId });
+        await db.SaveChangesAsync();
+        await SubscriptionChangedAsync(playerId, creatorId, clubId, MembershipTypeMember);
+        return clubId;
+    }
+
+    /// <summary>Takes back <see cref="SubscribeToCreatorAsync"/>. False when
+    /// they weren't subscribed.</summary>
+    public async Task<bool> UnsubscribeFromCreatorAsync(long playerId, long creatorId)
+    {
+        await db.ClubSubscriptions
+            .Where(s => s.PlayerId == playerId && db.Clubs.Any(c =>
+                c.Id == s.ClubId && c.CreatorPlayerId == creatorId && c.ClubType == ClubEntity.TypeCreator))
+            .ExecuteDeleteAsync();
+        var was = await db.Subscriptions
+            .Where(s => s.SubscriberPlayerId == playerId && s.TargetPlayerId == creatorId)
+            .ExecuteDeleteAsync() > 0;
+        await SubscriptionChangedAsync(playerId, creatorId, await CreatorClubIdAsync(creatorId), MembershipTypeNotMember);
+        return was;
+    }
+
+    /// <summary>The client changes its Subscribe button and its list only when
+    /// it hears this (IKMMOCKDKAF.ODGJJHFNDHJ), not when its request is done.</summary>
+    private Task SubscriptionChangedAsync(long playerId, long creatorId, long clubId, int membershipType) =>
+        notifications.NotifyTypedAsync(playerId, "CreatorClubSubscriptionUpdate",
+            new { CreatorAccountId = (int)creatorId, ClubId = clubId, MembershipType = membershipType });
+
+    /// <summary>Tells a player what they are in a club now, whoever changed it.</summary>
+    private Task MembershipChangedAsync(long clubId, long playerId, int membershipType) =>
+        notifications.NotifyTypedAsync(playerId, "ClubMembershipUpdate",
+            new { ClubId = clubId, MembershipType = membershipType });
+
+    /// <summary>A private club that anyone can join or ask to join cannot be made
+    /// in the game. Those rows are from when every club counted as public
+    /// whatever it said, so public is what they are.</summary>
+    public Task RepairVisibilityAsync() =>
+        db.Clubs.Where(c => c.Visibility != ClubEntity.VisibilityPublic
+                && c.Joinability != ClubEntity.JoinabilityInviteOnly && c.ClubType != ClubEntity.TypeCreator)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.Visibility, ClubEntity.VisibilityPublic));
+
+    /// <summary>Whether the player may see who is in the club.</summary>
+    public async Task<bool> MaySeeMembersAsync(ClubEntity club, long playerId) =>
+        // A creator club has nobody to hide, and the game opens it as the
+        // creator's portfolio page, which closes when this is refused.
+        club.IsPublic || club.ClubType == ClubEntity.TypeCreator || club.CreatorPlayerId == playerId
+        || await db.ClubMemberships.AnyAsync(m =>
+            m.ClubId == club.Id && m.PlayerId == playerId && (m.Permissions & NotAMember) == 0);
+
+    /// <summary>Those of the clubs that the player may know about: the public
+    /// ones and their own.</summary>
+    public async Task<List<ClubEntity>> VisibleToAsync(List<ClubEntity> found, long playerId)
+    {
+        var hidden = found.Where(c => !c.IsPublic).Select(c => c.Id).ToList();
+        if (hidden.Count == 0) return found;
+        var mine = await db.ClubMemberships
+            .Where(m => hidden.Contains(m.ClubId) && m.PlayerId == playerId && (m.Permissions & NotAMember) == 0)
+            .Select(m => m.ClubId).ToListAsync();
+        return found.Where(c => c.IsPublic || c.CreatorPlayerId == playerId || mine.Contains(c.Id)).ToList();
+    }
+
+    /// <summary>Creator clubs for everyone who had subscribers before there
+    /// were creator clubs.</summary>
+    public async Task EnsureCreatorClubsAsync()
+    {
+        var without = await db.Subscriptions.AsNoTracking()
+            .Select(s => s.TargetPlayerId).Distinct()
+            .Where(id => !db.Clubs.Any(c => c.CreatorPlayerId == id && c.State == 0 && c.ClubType == ClubEntity.TypeCreator))
+            .ToListAsync();
+        foreach (var id in without) await EnsureCreatorClubAsync(id);
+    }
 
     /// <summary>
     /// Unread announcements for clubs the player is a MEMBER of. Drives
@@ -111,13 +276,16 @@ public class ClubService(DorkNetDbContext db)
     /// Discover-tab search for <c>GET /club/search</c>. The 2020.12
     /// watch can send either a category-only browse request or a text
     /// search; the rows are projected by the controller into the
-    /// <c>CAJHIEENJJD</c> search envelope.
+    /// <c>CAJHIEENJJD</c> search envelope. Private clubs are never in it.
+    /// <paramref name="sort"/> is MJLECOMCJCN: most members, newest, oldest,
+    /// most recently updated.
     /// </summary>
     public async Task<(List<ClubEntity> Clubs, int TotalClubs)> SearchAsync(
-        string? query, string? category, int sort, int count)
+        string? query, string? category, int sort, int count, int skip = 0)
     {
         var take = Math.Clamp(count <= 0 ? 30 : count, 1, 100);
-        var q = db.Clubs.Where(c => c.State == 0);
+        var q = db.Clubs.Where(c => c.State == 0 && c.ClubType != ClubEntity.TypeCreator
+            && c.Visibility == ClubEntity.VisibilityPublic);
 
         if (!string.IsNullOrWhiteSpace(category))
         {
@@ -135,16 +303,15 @@ public class ClubService(DorkNetDbContext db)
 
         var total = await q.CountAsync();
 
-        q = sort switch
+        var ordered = sort switch
         {
-            1 => q.OrderByDescending(c => c.CreatedAt).ThenBy(c => c.Name),
-            2 => q.OrderBy(c => c.Name),
-            _ => q.OrderByDescending(c => c.ClubType)
-                  .ThenByDescending(c => c.UpdatedAt)
-                  .ThenBy(c => c.Name),
+            0 => q.OrderByDescending(c => db.ClubMemberships.Count(m => m.ClubId == c.Id && (m.Permissions & NotAMember) == 0)),
+            1 => q.OrderByDescending(c => c.CreatedAt),
+            2 => q.OrderBy(c => c.CreatedAt),
+            _ => q.OrderByDescending(c => c.UpdatedAt),
         };
 
-        var clubs = await q.Take(take).ToListAsync();
+        var clubs = await ordered.ThenBy(c => c.Name).ThenBy(c => c.Id).Skip(Math.Max(skip, 0)).Take(take).ToListAsync();
         return (clubs, total);
     }
 
@@ -155,8 +322,8 @@ public class ClubService(DorkNetDbContext db)
     /// the CREATOR, not the subscriber. Keys stay lowercase because the 2020
     /// watch matches them exactly.
     ///
-    /// Read from the player-to-player rows, so a creator who owns no club is
-    /// listed too, with <c>clubId</c> 0.
+    /// Read from the player-to-player rows; the club is the creator's creator
+    /// club.
     /// </summary>
     public async Task<List<object>> MySubscriptionsAsync(
         long playerId, WireSubscriptionSort sort, int skip, int take)
@@ -174,7 +341,7 @@ public class ClubService(DorkNetDbContext db)
             .Select(g => new { g.Key, Count = g.Count() })
             .ToDictionaryAsync(g => g.Key, g => g.Count);
         var creatorClubs = await db.Clubs.AsNoTracking()
-            .Where(c => creators.Contains(c.CreatorPlayerId) && c.State == 0)
+            .Where(c => creators.Contains(c.CreatorPlayerId) && c.State == 0 && c.ClubType == ClubEntity.TypeCreator)
             .GroupBy(c => c.CreatorPlayerId)
             .Select(g => new { g.Key, Id = g.Min(c => c.Id) })
             .ToDictionaryAsync(g => g.Key, g => g.Id);
@@ -224,40 +391,21 @@ public class ClubService(DorkNetDbContext db)
     /// </summary>
     public const string HomeClubSettingKey = "club.home";
 
-    /// <summary>
-    /// Composite home-tab payload for <c>GET /club/home/me</c>. The
-    /// watch's deserialiser for this endpoint expects a single
-    /// <c>RecNet.Club</c> object (<c>typeof(System.Action`1&lt;PLILLKHMNDA&gt;)</c>
-    /// per ISIL) — typically the player's "home club" (set via
-    /// <c>SetMyHomeClub</c>) rendered as the headline card. An explicit
-    /// pick made through <see cref="SetHomeClubAsync"/> always wins; when
-    /// nothing is stored (or the stored club has since been disbanded) we
-    /// fall back to the most recently joined club so the tab is never
-    /// blank for an existing member. Returns null when the player has no
-    /// club memberships at all — the controller turns that into the
-    /// ClubId=0 sentinel the watch renders as "no home club".
-    /// </summary>
+    /// <summary>The club the player chose as their home club
+    /// (<see cref="SetHomeClubAsync"/>), as long as they are in it; otherwise
+    /// null. Never a guess: the 2023 client starts in the clubhouse of its home
+    /// club instead of the dorm (BootSequence, LoadInitialScene b__8), so
+    /// joining a club must not make it one.</summary>
     public async Task<ClubEntity?> HomeClubAsync(long playerId)
     {
         var stored = await db.PlayerSettings.AsNoTracking()
             .Where(s => s.PlayerId == playerId && s.Key == HomeClubSettingKey)
             .Select(s => s.Value)
             .FirstOrDefaultAsync();
-        if (long.TryParse(stored, out var storedId) && storedId > 0)
-        {
-            var chosen = await db.Clubs.FirstOrDefaultAsync(c => c.Id == storedId && c.State == 0);
-            if (chosen is not null) return chosen;
-        }
-
-        // Most-recent-joined club wins. Owners are members too (the
-        // /create flow inserts an owner-permissions=127 membership
-        // row), so a brand-new club creator sees their fresh club here.
-        var pick = await (from m in db.ClubMemberships
-                          join c in db.Clubs on m.ClubId equals c.Id
-                          where m.PlayerId == playerId && (m.Permissions & NotAMember) == 0 && c.State == 0
-                          orderby m.JoinedAt descending
-                          select c).FirstOrDefaultAsync();
-        return pick;
+        if (!long.TryParse(stored, out var id) || id <= 0) return null;
+        return await db.Clubs.FirstOrDefaultAsync(c => c.Id == id && c.State == 0
+            && (c.CreatorPlayerId == playerId || db.ClubMemberships.Any(m =>
+                m.ClubId == c.Id && m.PlayerId == playerId && (m.Permissions & NotAMember) == 0)));
     }
 
     /// <summary>Persist the player's explicit home-club pick. Returns false
@@ -265,7 +413,7 @@ public class ClubService(DorkNetDbContext db)
     /// instead of storing a dangling id.</summary>
     public async Task<bool> SetHomeClubAsync(long playerId, long clubId)
     {
-        if (!await db.Clubs.AnyAsync(c => c.Id == clubId && c.State == 0)) return false;
+        if (!await db.Clubs.AnyAsync(c => c.Id == clubId && c.State == 0 && c.ClubType != ClubEntity.TypeCreator)) return false;
         var row = await db.PlayerSettings
             .FirstOrDefaultAsync(s => s.PlayerId == playerId && s.Key == HomeClubSettingKey);
         if (row is null)
@@ -312,8 +460,8 @@ public class ClubService(DorkNetDbContext db)
     {
         var club = await db.Clubs.FirstOrDefaultAsync(c => c.Id == clubId && c.State == 0);
         if (club is null) return null;
-        if (club.CreatorPlayerId != callerId) throw new UnauthorizedAccessException();
-        club.State = 1000; // IACDINKNHKB.MarkedForDelete
+        if (club.CreatorPlayerId != callerId || club.ClubType == ClubEntity.TypeCreator) throw new UnauthorizedAccessException();
+        club.State = MarkedForDelete;
         club.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
         return club;
@@ -389,17 +537,11 @@ public class ClubService(DorkNetDbContext db)
 
     /// <summary>
     /// Live count of approved members for a club (used by the wire
-    /// <c>MemberCount</c> int — see <see cref="ClubEntity"/> doc).
+    /// <c>MemberCount</c> int — see <see cref="ClubEntity"/> doc). A creator
+    /// club has subscribers instead.
     /// </summary>
-    public Task<int> MemberCountAsync(long clubId) =>
-        db.ClubMemberships.CountAsync(m =>
-            m.ClubId == clubId && (m.Permissions & NotAMember) == 0);
-
-    /// <summary>Subscribers TO a club (everyone who hit subscribe on
-    /// the club page). Backs <c>/subscription/subscriberCount/{id}</c>
-    /// when the id resolves to a club.</summary>
-    public Task<int> ClubSubscriberCountAsync(long clubId) =>
-        db.ClubSubscriptions.CountAsync(s => s.ClubId == clubId);
+    public async Task<int> MemberCountAsync(long clubId) =>
+        (await MemberCountsAsync([clubId])).GetValueOrDefault(clubId);
 
     /// <summary>Subscribers TO a player (everyone who hit subscribe on
     /// the player's profile — the pre-club subscription model in
@@ -432,7 +574,13 @@ public class ClubService(DorkNetDbContext db)
             .GroupBy(m => m.ClubId)
             .Select(g => new { ClubId = g.Key, Count = g.Count() })
             .ToListAsync();
-        return rows.ToDictionary(r => r.ClubId, r => r.Count);
+        var subscribers = await db.ClubSubscriptions
+            .Where(s => ids.Contains(s.ClubId)
+                && db.Clubs.Any(c => c.Id == s.ClubId && c.ClubType == ClubEntity.TypeCreator))
+            .GroupBy(s => s.ClubId)
+            .Select(g => new { ClubId = g.Key, Count = g.Count() })
+            .ToListAsync();
+        return rows.Concat(subscribers).GroupBy(r => r.ClubId).ToDictionary(g => g.Key, g => g.Sum(r => r.Count));
     }
 
     /// <summary>Single club lookup by id. Returns null for missing
@@ -441,6 +589,20 @@ public class ClubService(DorkNetDbContext db)
     public Task<ClubEntity?> GetByIdAsync(long clubId) =>
         db.Clubs.FirstOrDefaultAsync(c => c.Id == clubId && c.State == 0);
 
+    /// <summary>A club for its page in the game. After "Successfully deleted"
+    /// the game loads the club it is still showing once more, and an answer
+    /// without a club is an error window, so whoever deleted it can still read
+    /// it for a moment.</summary>
+    public Task<ClubEntity?> GetForPageAsync(long clubId, long? readerId)
+    {
+        var justNow = DateTime.UtcNow.AddMinutes(-1);
+        return db.Clubs.FirstOrDefaultAsync(c => c.Id == clubId && (c.State == 0
+            || c.State == MarkedForDelete && c.CreatorPlayerId == readerId && c.UpdatedAt > justNow));
+    }
+
+    /// <summary>The client's <c>IACDINKNHKB.MarkedForDelete</c>.</summary>
+    private const int MarkedForDelete = 1000;
+
     /// <summary>Single club lookup by exact display name. Used by
     /// <c>GET /club?name=...</c>; case-insensitive matching keeps the
     /// browse/name-resolve path stable across SQLite and Postgres
@@ -448,7 +610,8 @@ public class ClubService(DorkNetDbContext db)
     public Task<ClubEntity?> GetByNameAsync(string name)
     {
         var trimmed = name.Trim().ToLower();
-        return db.Clubs.FirstOrDefaultAsync(c => c.State == 0 && c.Name.ToLower() == trimmed);
+        return db.Clubs.FirstOrDefaultAsync(c =>
+            c.State == 0 && c.ClubType != ClubEntity.TypeCreator && c.Name.ToLower() == trimmed);
     }
 
     /// <summary>Single membership row lookup. Used by both the
@@ -577,6 +740,10 @@ public class ClubService(DorkNetDbContext db)
             ImageName = imageName ?? string.Empty,
             Category = category ?? string.Empty,
             CreatorPlayerId = creatorId,
+            // The page after "Create" shows "Public" whatever we answer, until
+            // something else on it changes. Nobody joins uninvited.
+            Visibility = ClubEntity.VisibilityPublic,
+            Joinability = ClubEntity.JoinabilityInviteOnly,
         };
         db.Clubs.Add(club);
         await db.SaveChangesAsync();
@@ -601,11 +768,45 @@ public class ClubService(DorkNetDbContext db)
         if (club is null) return null;
         if (!await CanAsync(club, callerId, p => p.EditDetails))
             throw new UnauthorizedAccessException();
+        var hadChat = club.ClubChatEnabled;
         mutator(club);
         club.UpdatedAt = DateTime.UtcNow;
+        await using var tx = await db.Database.BeginTransactionAsync();
         await db.SaveChangesAsync();
+        if (hadChat && !club.ClubChatEnabled) await EraseChatAsync(clubId);
+        await tx.CommitAsync();
         return club;
     }
+
+    /// <summary>The key of the one chat a club has.</summary>
+    public static string ChatKey(long clubId) => $"club:{clubId}";
+
+    /// <summary>"If you turn off club chat all messages will be erased", the
+    /// game warns before it turns a club's chat off.</summary>
+    private async Task EraseChatAsync(long clubId)
+    {
+        var key = ChatKey(clubId);
+        await db.ChatMessages.Where(m => m.ThreadKey == key).ExecuteDeleteAsync();
+        // How far each member had read.
+        await db.ChatThreadMembers.Where(m => m.ThreadKey == key).ExecuteDeleteAsync();
+    }
+
+    /// <summary>Whether this room can be the club's clubhouse: "Only rooms
+    /// created by the club's creator can be selected", says the client. Members
+    /// may enter the clubhouse even when it is private, so any other room would
+    /// open somebody else's private room to them.</summary>
+    public Task<bool> CanBeClubhouseAsync(long clubId, long roomId) =>
+        db.Rooms.AnyAsync(r => r.Id == roomId && r.State == 0
+            && db.Clubs.Any(c => c.Id == clubId && c.CreatorPlayerId == r.CreatorPlayerId));
+
+    /// <summary>Whether the room is the clubhouse of a club this player is in.</summary>
+    public Task<bool> IsClubhouseForAsync(long roomId, long playerId) => (
+        from c in db.Clubs
+        join r in db.Rooms on c.ClubhouseRoomId equals r.Id
+        join m in db.ClubMemberships on c.Id equals m.ClubId
+        where r.Id == roomId && c.State == 0 && c.CreatorPlayerId == r.CreatorPlayerId
+              && m.PlayerId == playerId && (m.Permissions & NotAMember) == 0
+        select c.Id).AnyAsync();
 
     /// <summary>What one role may do on one club. The same six switches the
     /// client shows on the club's permission screen.</summary>
@@ -648,6 +849,9 @@ public class ClubService(DorkNetDbContext db)
     public async Task<bool> CanAsync(ClubEntity club, long playerId, Func<RolePermissions, bool> permission)
     {
         var type = await MembershipTypeAsync(club, playerId);
+        // A creator club only carries announcements.
+        if (club.ClubType == ClubEntity.TypeCreator)
+            return type == MembershipTypeOwner && permission(new RolePermissions { PostAnnouncement = true });
         if (type == MembershipTypeOwner) return true;
         return type >= MembershipTypeMember && permission(await RolePermissionsAsync(club.Id, type));
     }
@@ -669,6 +873,7 @@ public class ClubService(DorkNetDbContext db)
     {
         var row = await MembershipForAsync(club.Id, playerId);
         if (club.CreatorPlayerId == playerId) return JoinOutcome.Joined;
+        if (club.ClubType == ClubEntity.TypeCreator) return JoinOutcome.InviteOnly;
         if (row is not null)
         {
             if ((row.Permissions & PermsBanned) != 0) return JoinOutcome.Banned;
@@ -707,6 +912,7 @@ public class ClubService(DorkNetDbContext db)
                 ClubId = club.Id, PlayerId = playerId, Permissions = PermsPending,
             });
             await db.SaveChangesAsync();
+            await MembershipChangedAsync(club.Id, playerId, MembershipTypeRequested);
         }
         return JoinOutcome.Requested;
     }
@@ -716,7 +922,7 @@ public class ClubService(DorkNetDbContext db)
     /// invite. A join request becomes an invite they can accept.</summary>
     public async Task<bool> InviteAsync(ClubEntity club, long inviterId, long targetId, int membershipType)
     {
-        if (targetId == club.CreatorPlayerId || !await db.Players.AnyAsync(p => p.Id == targetId)) return false;
+        if (targetId == club.CreatorPlayerId || club.ClubType == ClubEntity.TypeCreator || !await db.Players.AnyAsync(p => p.Id == targetId)) return false;
         var perms = PermsPending | PermsInvited | PermsFromMembershipType(membershipType);
         var row = await MembershipForAsync(club.Id, targetId);
         if (row is not null && ((row.Permissions & NotAMember) != PermsPending || row.Permissions == perms))
@@ -726,6 +932,7 @@ public class ClubService(DorkNetDbContext db)
         row.InvitedByPlayerId = inviterId;
         row.JoinedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
+        await MembershipChangedAsync(club.Id, targetId, MembershipTypeInvited);
         return true;
     }
 
@@ -750,6 +957,7 @@ public class ClubService(DorkNetDbContext db)
         db.ClubMemberships.Remove(row);
         await db.SaveChangesAsync();
         await MarkInviteMessagesReadAsync(clubId, playerId);
+        await MembershipChangedAsync(clubId, playerId, MembershipTypeNotMember);
         return true;
     }
 
@@ -760,6 +968,7 @@ public class ClubService(DorkNetDbContext db)
         row.Permissions = PermsBanned;
         await db.SaveChangesAsync();
         await MarkInviteMessagesReadAsync(clubId, playerId);
+        await MembershipChangedAsync(clubId, playerId, MembershipTypeBanned);
     }
 
     /// <summary>Change the role of an existing member. False when the player is
@@ -770,6 +979,7 @@ public class ClubService(DorkNetDbContext db)
         if (row is null || (row.Permissions & NotAMember) != 0) return false;
         row.Permissions = PermsFromMembershipType(membershipType);
         await db.SaveChangesAsync();
+        await MembershipChangedAsync(clubId, playerId, MembershipTypeFromPerms(row.Permissions));
         return true;
     }
 
@@ -787,6 +997,7 @@ public class ClubService(DorkNetDbContext db)
         row.JoinedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
         await MarkInviteMessagesReadAsync(row.ClubId, row.PlayerId);
+        await MembershipChangedAsync(row.ClubId, row.PlayerId, MembershipTypeFromPerms(row.Permissions));
     }
 
     /// <summary>Once an invite is answered or withdrawn, its message must stop
@@ -827,7 +1038,7 @@ public class ClubService(DorkNetDbContext db)
     /// <summary>Create a club announcement. Returns the new row's id, or null
     /// when the caller may not manage the club.</summary>
     public async Task<long?> CreateAnnouncementAsync(
-        long clubId, long callerId, string title, string body, string imageName)
+        long clubId, long callerId, string title, string body, string imageName, string meta = "")
     {
         if (!await CanPostAsync(clubId, callerId)) return null;
         var row = new ClubAnnouncementEntity
@@ -837,6 +1048,8 @@ public class ClubService(DorkNetDbContext db)
             Title = Truncate(title, 200),
             Body = Truncate(body, 4000),
             ImageName = Truncate(imageName, 256),
+            // Half of a JSON text is no use to anyone.
+            Meta = meta.Length <= ClubAnnouncementEntity.MetaMax ? meta : string.Empty,
         };
         db.ClubAnnouncements.Add(row);
         await db.SaveChangesAsync();

@@ -39,6 +39,7 @@ public sealed class OpenRequestsTests(DorkNetServerFactory factory) : IClassFixt
         "PublicSite.GetPlayerPhotos", "PublicSite.GetPlayerRooms", "PublicSite.JoinPendingDevices",
         "PublicSite.JoinRedeem", "PublicSite.SearchPlayers", "PublicSite.SearchRooms", "PublicSite.Stats",
         "PublicSite.BanAppeal",
+        "PublicSite.Shared",
     ];
 
     [Fact]

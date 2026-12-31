@@ -328,10 +328,10 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
         modelBuilder.Entity<CheerEntity>(e =>
         {
             e.HasKey(c => c.Id);
-            // Re-cheer is idempotent on the (from, target, type)
-            // tuple — unique index lets us upsert cleanly.
-            e.HasIndex(c => new { c.FromPlayerId, c.TargetPlayerId, c.TargetRoomId, c.TargetPhotoId, c.Type })
-             .IsUnique();
+            // One cheer per player and target (the other target columns
+            // are 0) — unique index lets us upsert cleanly.
+            e.HasIndex(c => new { c.FromPlayerId, c.TargetPlayerId, c.TargetRoomId, c.TargetPhotoId, c.TargetInventionId, c.Type })
+             .IsUnique().HasDatabaseName("IX_Cheers_OncePerTarget");
             e.HasIndex(c => c.TargetPlayerId);
             e.HasIndex(c => c.TargetRoomId);
             e.HasIndex(c => c.TargetPhotoId);
@@ -377,6 +377,7 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
             e.HasKey(ev => ev.Id);
             e.HasIndex(ev => ev.CreatorPlayerId);
             e.HasIndex(ev => ev.StartsAt);
+            e.HasIndex(ev => ev.ClubId);
         });
 
         modelBuilder.Entity<PlayerEventResponseEntity>(e =>

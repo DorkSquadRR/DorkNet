@@ -93,6 +93,9 @@ public class RelationshipsController(
         var wire = rels
             .GroupBy(r => r.RequesterId == me ? r.TargetId : r.RequesterId)
             .Select(g => BuildMerged(me, g.Key, g.ToList()))
+            // The game's friend count is the length of this list, so somebody
+            // who isn't a friend any more is left out.
+            .Where(r => r.Any(pair => pair.Key != "PlayerID" && pair.Value is not 0))
             .ToList();
         return Ok(wire);
     }
@@ -264,6 +267,7 @@ public class RelationshipsController(
         await db.SaveChangesAsync();
 
         await PushPairAsync(me, id);
+        await systemNotifications.SettleFriendRequestsAsync(me, id);
         await systemNotifications.SendAsync(id, SystemNotificationService.MessageType.FriendRequestAccepted, fromPlayerId: me);
         return Ok(BuildRelationship(rel, me));
     }
@@ -289,25 +293,30 @@ public class RelationshipsController(
         if (pair.Count == 0)
             return Ok(EmptyRelationship(id));
 
-        // Drop every non-block row for the pair (friendship row + any stray
-        // preference row), leaving a block intact — the watch unblocks
-        // through a separate path.
-        var removable = pair.Where(r => r.Status != EntityStatus.Blocked).ToList();
-        if (removable.Count == 0)
+        // Drop every non-block row for the pair, leaving a block intact — the
+        // watch unblocks through a separate path. Whoever is muted or ignored
+        // stays so, by either of the two.
+        var ended = pair.Where(r => r.Status != EntityStatus.Blocked).ToList();
+        if (ended.Count == 0)
             return Ok(BuildMerged(me, id, pair));
 
+        var removable = ended.Where(r => !r.Muted && !r.Ignored).ToList();
+        foreach (var kept in ended.Except(removable))
+            (kept.Status, kept.Favorited, kept.UpdatedAt) = (EntityStatus.None, false, DateTime.UtcNow);
         db.Relationships.RemoveRange(removable);
         await db.SaveChangesAsync();
         await PushPairAsync(me, id);
+        await systemNotifications.SettleFriendRequestsAsync(me, id);
 
         var remaining = pair.Except(removable).ToList();
         return Ok(remaining.Count == 0 ? EmptyRelationship(id) : BuildMerged(me, id, remaining));
     }
 
     // ── /api/relationships/v2/addfriend?id={N} ───────────────────────
-    // Per the disassembly, AddFriend is its own endpoint distinct from
-    // SendFriendRequest. Live trace shows the watch sending GET; ISIL
-    // says Core.Post. Accept both verbs.
+    // "Friends at once", without a request: two players shaking hands in a
+    // room (PlayerParty), a friend code, and importing Steam friends. The
+    // server can check the first two. Whatever it can't check becomes an
+    // ordinary friend request, or anybody could befriend everybody.
     [HttpGet("api/relationships/v2/addfriend")]
     [HttpPost("api/relationships/v2/addfriend")]
     public async Task<ActionResult> AddFriend([FromQuery] long id)
@@ -357,6 +366,7 @@ public class RelationshipsController(
         }
         await db.SaveChangesAsync();
         await PushPairAsync(me, id);
+        await systemNotifications.SettleFriendRequestsAsync(me, id);
         await systemNotifications.SendAsync(id, SystemNotificationService.MessageType.FriendRequestAccepted, fromPlayerId: me);
         return Ok(BuildRelationship(existing, me));
     }
@@ -414,90 +424,106 @@ public class RelationshipsController(
         if (otherId <= 0 || otherId == me)
             return BadRequest(new Models.Auth.RecNetResult { Success = false, Error = "invalid_id" });
 
-        var row = await db.Relationships.FirstOrDefaultAsync(r =>
-            r.RequesterId == me && r.TargetId == otherId);
-        if (row is null)
+        var mineOnly = db.Relationships.Where(r => r.RequesterId == me && r.TargetId == otherId);
+        if (!await mineOnly.AnyAsync())
         {
             // A preference (favorite/mute/ignore) is the caller's own bit and
             // lives on their own directional row. Status None — favorite/mute/
             // ignore must NOT fabricate a friendship; the real friendship row
             // (this direction or the other) carries the actual status and the
             // read path merges the two.
-            row = new RelationshipEntity
+            db.Relationships.Add(new RelationshipEntity
             {
                 RequesterId = me,
                 TargetId = otherId,
                 Status = EntityStatus.None,
-            };
-            db.Relationships.Add(row);
+            });
+            try { await db.SaveChangesAsync(); }
+            catch (DbUpdateException) when (mineOnly.Any()) { } // made by another request just now
+            db.ChangeTracker.Clear();
         }
-        if (favorited is bool f) row.Favorited = f;
-        if (muted is bool m) row.Muted = m;
-        if (ignored is bool i) row.Ignored = i;
-        row.UpdatedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
+
+        // The client sends "unignore" and "unmute" at the same moment, and what
+        // it is told last counts. The update holds the row until the client was
+        // told, so the later one of the two knows about both.
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await mineOnly.ExecuteUpdateAsync(s => s
+            .SetProperty(r => r.Favorited, r => favorited ?? r.Favorited)
+            .SetProperty(r => r.Muted, r => muted ?? r.Muted)
+            .SetProperty(r => r.Ignored, r => ignored ?? r.Ignored)
+            .SetProperty(r => r.UpdatedAt, DateTime.UtcNow));
         // A preference is the caller's own bit, so only the caller is told.
         // favorite/unfavorite read the updated relationship from this body
         // (ECGNEHMCGCN, EEGNOHOELBG.txt:2767); mute/ignore ignore it.
-        return Ok(await PushPairAsync(me, otherId, notifyOther: false));
+        var mine = await PushPairAsync(me, otherId, notifyOther: false);
+        await tx.CommitAsync();
+        return Ok(mine);
     }
 
     public sealed class BulkIgnoreRequest
     {
         public int Platform { get; set; }
+
+        /// <summary>The 2023 name (BulkBlockPlatformUsersRequest).</summary>
+        public List<string>? PlatformIds { get; set; }
+
+        /// <summary>The name older builds use.</summary>
         public List<string>? PlatformUserIds { get; set; }
     }
 
-    /// <summary>POST <c>api/relationships/v1/bulkignoreplatformusers</c>
-    /// — bulk-import Steam/Oculus blocks. Persists to
-    /// <see cref="PlatformIgnoreEntity"/> so when those users sign
-    /// up later we can auto-set their relationship to Ignored.</summary>
+    /// <summary>POST <c>api/relationships/v1/bulkignoreplatformusers</c>: at
+    /// every start on Steam the game hands over the Steam users the player
+    /// blocked (SteamPlatformManager.PostLoginInitialize). Whoever of them plays
+    /// here is ignored, now or as soon as they sign in for the first time.</summary>
     [HttpPost("api/relationships/v1/bulkignoreplatformusers")]
     [Authorize]
     public async Task<IActionResult> BulkIgnorePlatformUsers([FromBody] BulkIgnoreRequest req)
     {
         var me = this.RequireCurrentPlayerId();
-        if (req?.PlatformUserIds is null || req.PlatformUserIds.Count == 0)
-            return Ok(new { Imported = 0 });
-
-        var added = 0;
-        foreach (var puid in req.PlatformUserIds.Distinct())
+        var asked = (req.PlatformIds ?? req.PlatformUserIds ?? [])
+            .Where(id => !PlayerService.IsPlaceholderPlatformId(id) && id.Length <= 64).Distinct().Take(5000).ToList();
+        var known = await db.PlatformIgnores.AsNoTracking()
+            .Where(i => i.PlayerId == me && i.Platform == req.Platform)
+            .Select(i => i.PlatformUserId).ToListAsync();
+        var added = asked.Except(known).ToList();
+        db.PlatformIgnores.AddRange(added.Select(id => new PlatformIgnoreEntity
         {
-            if (string.IsNullOrWhiteSpace(puid)) continue;
-            var exists = await db.PlatformIgnores.AnyAsync(i =>
-                i.PlayerId == me && i.Platform == req.Platform && i.PlatformUserId == puid);
-            if (exists) continue;
-            db.PlatformIgnores.Add(new PlatformIgnoreEntity
-            {
-                PlayerId = me,
-                Platform = req.Platform,
-                PlatformUserId = puid,
-            });
-            added++;
-        }
+            PlayerId = me,
+            Platform = req.Platform,
+            PlatformUserId = id,
+        }));
         await db.SaveChangesAsync();
-        return Ok(new { Imported = added });
+        foreach (var (blocker, blocked) in await RelationshipQueries.ApplyPlatformBlocksAsync(db, me))
+            await PushPairAsync(blocker, blocked, notifyOther: false);
+        return Ok(new { Imported = added.Count });
     }
 
+    /// <summary>GET <c>api/relationships/mutualfriends?id=</c>: the friends I
+    /// share with somebody, as my relationship to each (the client reads a
+    /// <c>List&lt;Relationship&gt;</c> and takes the PlayerIDs). <c>playerId</c>
+    /// is the name older builds use.</summary>
     [HttpGet("api/relationships/mutualfriends")]
-    public async Task<IActionResult> MutualFriends([FromQuery] long playerId)
+    public async Task<IActionResult> MutualFriends([FromQuery] long id = 0, [FromQuery] long playerId = 0)
     {
         var me = CurrentPlayerId;
-        if (playerId <= 0 || playerId == me) return Ok(Array.Empty<object>());
+        var other = id > 0 ? id : playerId;
+        if (other <= 0 || other == me) return Ok(Array.Empty<object>());
+        if (await settings.IsGlobalFriendsEnabledAsync())
+        {
+            var everyone = await BuildGlobalFriendListAsync(me);
+            return Ok(everyone.Where(r => Convert.ToInt64(r["PlayerID"]) != other
+                                          && Convert.ToInt32(r["RelationshipType"]) == RT_Friend).Take(100));
+        }
+
         var mine = await FriendIdsAsync(me);
-        var theirs = await FriendIdsAsync(playerId);
-        var mutualIds = mine.Intersect(theirs).Take(100).ToList();
-        var players = await db.Players
-            .Where(p => mutualIds.Contains(p.Id))
-            .Select(p => new
-            {
-                AccountId = (int)p.Id,
-                p.Username,
-                p.DisplayName,
-                ProfileImage = p.ProfileImageName ?? string.Empty,
-            })
+        mine.IntersectWith(await FriendIdsAsync(other));
+        var shared = mine.Take(100).ToList();
+        var rows = await db.Relationships.AsNoTracking()
+            .Where(r => (r.RequesterId == me && shared.Contains(r.TargetId))
+                        || (r.TargetId == me && shared.Contains(r.RequesterId)))
             .ToListAsync();
-        return Ok(players);
+        return Ok(rows.GroupBy(r => r.RequesterId == me ? r.TargetId : r.RequesterId)
+            .Select(g => BuildMerged(me, g.Key, g.ToList())));
     }
 
     public sealed class FriendIntroductionsRequest

@@ -428,8 +428,34 @@ public class RoomService(DorkNetDbContext db)
     public Task<RoomEntity?> GetByIdAsync(long roomId) =>
         db.Rooms.FirstOrDefaultAsync(r => r.Id == roomId);
 
-    public Task<RoomEntity?> GetByNameAsync(string name) =>
-        db.Rooms.FirstOrDefaultAsync(r => r.Name == name);
+    public Task<RoomEntity?> GetByNameAsync(string name)
+    {
+        var lower = name.ToLowerInvariant();
+        return db.Rooms.Where(r => r.Name.ToLower() == lower)
+            .OrderBy(r => r.Name == name ? 0 : 1).ThenBy(r => r.State).ThenBy(r => r.Id)
+            .FirstOrDefaultAsync();
+    }
+
+    public static string NameTakenText(string name) => $"There's already a room called {name}.";
+
+    /// <summary>Whether a player may give a room this name. Two names that
+    /// differ only in upper and lower case are the same name. A deleted room
+    /// gives its name up.</summary>
+    public static async Task<bool> NameIsFreeAsync(DorkNetDbContext db, string name, long exceptRoomId = 0)
+    {
+        var lower = name.ToLowerInvariant();
+        var holders = await db.Rooms.Where(r => r.Id != exceptRoomId && r.Name.ToLower() == lower).ToListAsync();
+        if (holders.Any(r => r.State == 0)) return false;
+        if (holders.Count == 0) return true;
+
+        foreach (var deleted in holders)
+        {
+            var ending = $"~{deleted.Id}";
+            deleted.Name = TrimRoomName(deleted.Name, ending.Length) + ending;
+        }
+        await db.SaveChangesAsync();
+        return true;
+    }
 
     /// <summary>
     /// Get-or-create the personal-dorm <see cref="RoomEntity"/> for a
@@ -854,7 +880,8 @@ public class RoomService(DorkNetDbContext db)
 
     /// <summary>
     /// Hot-list query — drives `api/rooms/v1/hot?roomScoreType=...&tags=...`.
-    /// Filters by tag prefix-match and orders by HotScore desc.
+    /// Filters by tag and orders by HotScore desc. "new" is no tag but the
+    /// newest rooms players made (the New row and tab of the Play page).
     /// The watch sends `?tags=%23community` (URL-encoded `#community`); we
     /// strip the leading `#` so it matches the bare tag names stored in
     /// TagsCsv.
@@ -880,12 +907,13 @@ public class RoomService(DorkNetDbContext db)
         if (!string.IsNullOrWhiteSpace(tag))
         {
             var bareTag = TagName(tag);
+            if (bareTag == "new")
+                return await q.Where(r => r.CreatorPlayerId != PlayerService.SystemAccountId).OrderByDescending(r => r.CreatedAt).ThenByDescending(r => r.Id).Take(take).ToListAsync();
             if (bareTag.Length > 0)
             {
-                q = q.Where(r =>
-                    r.TagsCsv.ToLower().Contains(bareTag) ||
-                    r.Name.ToLower().Contains(bareTag) ||
-                    r.Description.ToLower().Contains(bareTag));
+                // The whole tag: "art" is also in "party".
+                var whole = $",{bareTag},";
+                q = q.Where(r => ("," + r.TagsCsv.ToLower().Replace(" ", "").Replace("#", "") + ",").Contains(whole));
             }
         }
         return await q.OrderByDescending(r => r.HotScore).Take(take).ToListAsync();
@@ -967,7 +995,12 @@ public class RoomService(DorkNetDbContext db)
                         !r.HiddenFromBrowse && (
                 r.TagsCsv.ToLower().Contains(needle) ||
                 (!tagOnly && (r.Name.ToLower().Contains(needle) || r.Description.ToLower().Contains(needle)))))
-            .OrderByDescending(r => r.HotScore)
+            // The room called exactly that comes first: "park" is also in
+            // Stunt Runner's tag "parkour".
+            .OrderBy(r => r.Name.ToLower() == needle ? 0
+                : r.Name.ToLower().StartsWith(needle) ? 1
+                : r.Name.ToLower().Contains(needle) ? 2 : 3)
+            .ThenByDescending(r => r.HotScore)
             .Take(take)
             .ToListAsync();
     }
@@ -979,7 +1012,7 @@ public class RoomService(DorkNetDbContext db)
     // dorm load is abandoned. Filtering out dorms here is an explicit
     // 2020.03-era choice that no longer holds.
     public Task<List<RoomEntity>> CreatedByAsync(long playerId) =>
-        db.Rooms.Where(r => r.CreatorPlayerId == playerId)
+        db.Rooms.Where(r => r.CreatorPlayerId == playerId && r.State == 0)
                 .OrderByDescending(r => r.UpdatedAt)
                 .ToListAsync();
 
@@ -990,7 +1023,7 @@ public class RoomService(DorkNetDbContext db)
             .Select(b => b.RoomId)
             .ToListAsync();
         return await db.Rooms
-            .Where(r => ids.Contains(r.Id))
+            .Where(r => ids.Contains(r.Id) && r.State == 0)
             .OrderByDescending(r => r.HotScore)
             .ToListAsync();
     }
@@ -998,19 +1031,32 @@ public class RoomService(DorkNetDbContext db)
     public async Task BookmarkAsync(long playerId, long roomId)
     {
         var exists = await db.RoomBookmarks.AnyAsync(b => b.PlayerId == playerId && b.RoomId == roomId);
-        if (exists) return;
-        db.RoomBookmarks.Add(new RoomBookmarkEntity { PlayerId = playerId, RoomId = roomId });
-        await db.SaveChangesAsync();
+        if (exists || !await db.Rooms.AnyAsync(r => r.Id == roomId)) return;
+        var row = new RoomBookmarkEntity { PlayerId = playerId, RoomId = roomId };
+        db.RoomBookmarks.Add(row);
+        try { await db.SaveChangesAsync(); }
+        catch (DbUpdateException)
+        {
+            // Pressed twice at once: the other request counted it.
+            db.Entry(row).State = EntityState.Detached;
+            return;
+        }
+        await db.Rooms.Where(r => r.Id == roomId)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.FavoriteCount, r => r.FavoriteCount + 1));
     }
 
     public async Task UnbookmarkAsync(long playerId, long roomId)
     {
-        var existing = await db.RoomBookmarks
-            .FirstOrDefaultAsync(b => b.PlayerId == playerId && b.RoomId == roomId);
-        if (existing is null) return;
-        db.RoomBookmarks.Remove(existing);
-        await db.SaveChangesAsync();
+        if (await db.RoomBookmarks.Where(b => b.PlayerId == playerId && b.RoomId == roomId).ExecuteDeleteAsync() == 0) return;
+        await db.Rooms.Where(r => r.Id == roomId && r.FavoriteCount > 0)
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.FavoriteCount, r => r.FavoriteCount - 1));
     }
+
+    /// <summary>Favorites used to be kept without counting them. Only ever
+    /// raises a number: rooms imported with their old one keep it.</summary>
+    public Task CountOldFavoritesAsync() =>
+        db.Rooms.Where(r => r.FavoriteCount < db.RoomBookmarks.Count(b => b.RoomId == r.Id))
+            .ExecuteUpdateAsync(s => s.SetProperty(r => r.FavoriteCount, r => db.RoomBookmarks.Count(b => b.RoomId == r.Id)));
 
     /// <summary>Every seeded RR-Original room id. Watch uses this to
     /// flag "official" rooms in the browser.</summary>
@@ -1021,7 +1067,7 @@ public class RoomService(DorkNetDbContext db)
     /// carousel.</summary>
     public Task<List<long>> FeaturedAgRoomIdsAsync(int take) =>
         db.Rooms
-            .Where(r => r.IsAGRoom)
+            .Where(r => r.IsAGRoom && r.State == 0)
             .OrderByDescending(r => r.HotScore)
             .Take(Math.Clamp(take, 1, 100))
             .Select(r => r.Id)
@@ -1113,13 +1159,13 @@ public class RoomService(DorkNetDbContext db)
             return new CloneResult(12 /* InappropriateName */, null);
         newName = newName.Trim();
 
-        var source = await db.Rooms.FirstOrDefaultAsync(r => r.Id == sourceRoomId);
+        var source = await db.Rooms.FirstOrDefaultAsync(r => r.Id == sourceRoomId && r.State == 0);
         if (source is null)
             return new CloneResult(4 /* RoomDoesNotExist */, null);
 
         // Status 10 (DuplicateName) — surfaces in the watch as a friendlier
         // "name already taken" toast instead of a generic Unknown failure.
-        if (await db.Rooms.AnyAsync(r => r.Name == newName))
+        if (!await NameIsFreeAsync(db, newName))
             return new CloneResult(10 /* DuplicateName */, null);
 
         // The database numbers it, like every other player room. Picking max + 1
@@ -1324,8 +1370,6 @@ public class RoomService(DorkNetDbContext db)
         // Alley pulls from the rec.net CDN id baked into room_images.json
         // (no UI for that yet) since the user didn't pass a custom URL.
         Directory.CreateDirectory(imagesDir);
-        await TryDownloadAsync(http, "https://img.rec.net/by3mjs9jbozpdvu6g9aje7jgz.png",
-            Path.Combine(imagesDir, "by3mjs9jbozpdvu6g9aje7jgz.png"));
         await TryDownloadAsync(http,
             "https://static.wikia.nocookie.net/rec-room/images/4/48/Paintball_-_Key_Art.png/revision/latest/scale-to-width-down/1000?cb=20200513122350",
             Path.Combine(imagesDir, "image_PaintballKeyArt.png"));

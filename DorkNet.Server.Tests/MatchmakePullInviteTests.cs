@@ -6,7 +6,7 @@ namespace DorkNet.Server.Tests;
 /// <summary>
 /// Regression coverage for the 2023 "pull a player into a private instance"
 /// flow. The 2023 client renamed the matchmaking surface from <c>goto/*</c>
-/// to <c>matchmake/*</c> and added <c>matchmake/chatinvite/{account}/{instance}</c>
+/// to <c>matchmake/*</c> and added <c>matchmake/chatinvite/{thread}/{message}</c>
 /// for chat party invites; the server had neither the routes nor the gateway
 /// ownership entry, so those requests 404'd.
 /// </summary>
@@ -27,7 +27,7 @@ public sealed class MatchmakePullInviteTests : IClassFixture<DorkNetServerFactor
     [Theory]
     [InlineData("/matchmake/instance/999")]
     [InlineData("/matchmake/invite/999")]
-    [InlineData("/matchmake/chatinvite/2/16777216")] // {accountId}/{roomInstanceId}
+    [InlineData("/matchmake/chatinvite/2/3")] // {chatThreadId}/{chatMessageId}
     [InlineData("/matchmake/player/2")]
     [InlineData("/matchmake/event/999")]
     [InlineData("/matchmake/club/999")]
@@ -46,7 +46,7 @@ public sealed class MatchmakePullInviteTests : IClassFixture<DorkNetServerFactor
     [Theory]
     [InlineData("/matchmake/instance/999")]
     [InlineData("/matchmake/invite/999")]
-    [InlineData("/matchmake/chatinvite/2/16777216")]
+    [InlineData("/matchmake/chatinvite/2/3")]
     [InlineData("/matchmake/room/5")]
     [InlineData("/matchmake/player/2")]
     [InlineData("/matchmake/event/999")]

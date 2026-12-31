@@ -1,18 +1,18 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using DorkNet.Server.Data;
+using DorkNet.Server.Services;
 
 namespace DorkNet.Server.Controllers.API.Events.V3;
 
 [ApiController]
 [Route("api/[controller]/v3")]
-public class EventsController(DorkNetDbContext db) : ControllerBase
+public class EventsController(PlayerEventService events) : ControllerBase
 {
     [HttpGet("list")]
     public async Task<ActionResult<List<object>>> GetActiveEvents([FromQuery] int take = 50)
     {
         take = Math.Clamp(take, 1, 100);
-        var rows = await db.PlayerEvents
+        var rows = await events.Listed()
             .Where(e => e.EndsAt > DateTime.UtcNow)
             .OrderBy(e => e.StartsAt)
             .Take(take)

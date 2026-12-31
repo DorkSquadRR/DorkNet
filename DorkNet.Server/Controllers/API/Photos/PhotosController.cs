@@ -77,6 +77,7 @@ public class PhotosController(
             TaggedPlayerIdsCsv = NormaliseTaggedIds(body.TaggedPlayerIds, exceptId: me),
             RoomId = roomId,
             IsPublic = body.IsPublic ?? true,
+            SavedImageType = PhotoEntity.ShareCamera,
         };
         db.Photos.Add(photo);
         await db.SaveChangesAsync();

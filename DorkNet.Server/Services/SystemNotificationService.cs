@@ -1,6 +1,7 @@
 using DorkNet.Models.Notification;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
+using Microsoft.EntityFrameworkCore;
 
 namespace DorkNet.Server.Services;
 
@@ -84,7 +85,8 @@ public sealed class SystemNotificationService(DorkNetDbContext db, NotificationS
         int type,
         long fromPlayerId = 0,
         string data = "",
-        long? roomId = null)
+        long? roomId = null,
+        long? playerEventId = null)
     {
         if (recipientPlayerId <= 0) return 0;
 
@@ -95,6 +97,7 @@ public sealed class SystemNotificationService(DorkNetDbContext db, NotificationS
             Body = data ?? string.Empty,
             Type = type,
             RoomId = roomId,
+            PlayerEventId = playerEventId,
             SentAt = DateTime.UtcNow,
         };
         db.Messages.Add(msg);
@@ -109,8 +112,44 @@ public sealed class SystemNotificationService(DorkNetDbContext db, NotificationS
             Type = type,
             Data = MessageWire.Data(type, msg.Body),
             RoomId = roomId,
-            PlayerEventId = (long?)null,
+            PlayerEventId = playerEventId,
         });
         return msg.Id;
+    }
+
+    /// <summary>Takes back what is settled: the friend requests between two
+    /// players, once they are friends or one of them said no. The game counts
+    /// every one it still has as an unread request, also when it was answered
+    /// on the People page.</summary>
+    public Task SettleFriendRequestsAsync(long one, long other) => TakeBackAsync(db.Messages
+        .Where(m => m.Type == MessageType.FriendInvite
+            && ((m.SenderPlayerId == one && m.RecipientPlayerId == other) || (m.SenderPlayerId == other && m.RecipientPlayerId == one))));
+
+    /// <summary>Tells those who look after a room, moderators and up
+    /// (FeedbackManager.GetCommentRecipientIds), that somebody left a comment.
+    /// The newest notice of a room replaces the one before it.</summary>
+    public async Task SendRoomCommentAsync(long roomId, long authorId)
+    {
+        var recipients = await db.RoomRoles
+            .Where(r => r.RoomId == roomId && r.Accepted
+                && (r.Role == RoomRoleRules.StoredCoOwner || r.Role == RoomRoleRules.StoredModerator))
+            .Select(r => r.PlayerId)
+            .Union(db.Rooms.Where(r => r.Id == roomId).Select(r => r.CreatorPlayerId))
+            .Where(id => id != authorId && id != PlayerService.SystemAccountId)
+            .ToListAsync();
+        await TakeBackAsync(db.Messages.Where(m => m.Type == MessageType.NewRoomComments
+            && m.RoomId == roomId && recipients.Contains(m.RecipientPlayerId)));
+        foreach (var id in recipients)
+            await SendAsync(id, MessageType.NewRoomComments, authorId, roomId: roomId);
+    }
+
+    private async Task TakeBackAsync(IQueryable<MessageEntity> messages)
+    {
+        var settled = await messages.ToListAsync();
+        if (settled.Count == 0) return;
+        db.Messages.RemoveRange(settled);
+        await db.SaveChangesAsync();
+        foreach (var message in settled)
+            await notifications.NotifyAsync(message.RecipientPlayerId, PushNotificationId.MessageDeleted, new { message.Id });
     }
 }

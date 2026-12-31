@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using DorkNet.Server.Data;
@@ -35,18 +36,15 @@ public class QuickPlayController(DorkNetDbContext db) : ControllerBase
     [HttpGet("api/quickPlay/v2/getandclear")]
     public IActionResult GetAndClear() => Ok(QuickPlayLaunchTarget.Empty);
 
+    /// <summary>The keys the 2023 client reads (HFODJDLIJPG). Nothing set
+    /// means nowhere to go.</summary>
     private sealed class QuickPlayLaunchTarget
     {
         public static readonly QuickPlayLaunchTarget Empty = new();
 
-        public bool OKCGKFJELAC { get; init; }
-        public string INMKAFBAOPC { get; init; } = string.Empty;
-        public int? FIOPJIIOCGA { get; init; }
-        public string ICKOEFDNOPM { get; init; } = string.Empty;
-        public int? KLDCJBLLDKN { get; init; }
-        public bool OFBMKDAONNE { get; init; }
-        public object? FMKHKNCEBCN { get; init; }
-        public long? EEFNKAFLPLG { get; init; }
+        [JsonPropertyName("TargetPlayerId")] public int? TargetPlayerId { get; init; }
+        [JsonPropertyName("RoomName")] public string? RoomName { get; init; }
+        [JsonPropertyName("ActionCode")] public string? ActionCode { get; init; }
     }
 
     public sealed class SetQuickPlayRequest

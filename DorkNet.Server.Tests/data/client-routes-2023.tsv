@@ -592,6 +592,8 @@ GET	player	matchmaking-session
 POST	player	matchmaking-session
 PUT	player/avoidjuniors	matchmaking-session
 GET	playersettings	matchmaking-session
+PUT	playersettings	matchmaking-session
+DELETE	playersettings	matchmaking-session
 GET	playlists	events-playlists
 POST	playlists	events-playlists
 GET	playlists/bulk	events-playlists

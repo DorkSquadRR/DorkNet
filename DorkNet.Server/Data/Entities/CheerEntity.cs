@@ -21,9 +21,7 @@ public class CheerEntity
     public long TargetPhotoId { get; set; }
     public long TargetInventionId { get; set; }
 
-    /// <summary>RoomieCheerType enum mirror: 0=General, 1=Helpful,
-    /// 2=GreatHost, 3=Sportsman, 4=Creative, 5=Credit. Stored as int
-    /// to leave room for future categories without a migration.</summary>
+    /// <summary>For a player, one of <see cref="Services.ReputationService.Categories"/>.</summary>
     public int Type { get; set; }
 
     public DateTime CheeredAt { get; set; } = DateTime.UtcNow;

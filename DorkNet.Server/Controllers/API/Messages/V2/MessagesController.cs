@@ -26,11 +26,15 @@ public class MessagesController(
     ServerSettingsService serverSettings,
     ILogger<MessagesController> logger) : ControllerBase
 {
+    /// <summary>The message type of "your friend is online now".</summary>
+    private const int FriendStatusOnline = 20;
+
     private long Me => this.RequireCurrentPlayerId();
 
     /// <summary>List the caller's inbox, newest-first. Response is a
-    /// flat array of <see cref="MessageDto"/>; the watch groups by
-    /// sender locally. v1/v3 paths share the same handler — the watch
+    /// flat array of <see cref="MessageDto"/>. It has no recipient, so
+    /// the watch takes every row as sent to the caller: only received
+    /// messages belong here. v1/v3 paths share the same handler — the watch
     /// uses whichever URL its <c>RecNet.Messages</c> static helper
     /// built from <c>GameConfig.MessageServiceVersion</c>.</summary>
     [HttpGet("get")]
@@ -40,7 +44,7 @@ public class MessagesController(
     {
         take = Math.Clamp(take, 1, 200);
         var rows = await db.Messages
-            .Where(m => m.RecipientPlayerId == Me || m.SenderPlayerId == Me)
+            .Where(m => m.RecipientPlayerId == Me)
             .Where(m => m.Type >= 0)
             // Defensive filter for the empty-body ghost rows that
             // accumulated before SendFormMessage rejected them. The
@@ -257,6 +261,9 @@ public class MessagesController(
             Type = type,
             RoomId = roomId,
         };
+        if (type == SystemNotificationService.MessageType.RequestGameInviteDeclined
+            && await InvitedJustNowAsync(toPlayerId))
+            return Ok(ToDto(entry));
         db.Messages.Add(entry);
         await db.SaveChangesAsync();
 
@@ -266,6 +273,19 @@ public class MessagesController(
 
         await BroadcastMessageAsync(entry);
         return Ok(ToDto(entry));
+    }
+
+    /// <summary>When a player answers "wants to join your game" with Invite,
+    /// the client sends the invite and then removes the request, which also
+    /// sends the message for a declined request. The other player would read
+    /// "declined your game invite request" next to the invite.</summary>
+    private Task<bool> InvitedJustNowAsync(long playerId)
+    {
+        var since = DateTime.UtcNow.AddSeconds(-10);
+        return db.Messages.AnyAsync(m => m.SenderPlayerId == Me && m.RecipientPlayerId == playerId
+            && (m.Type == SystemNotificationService.MessageType.GameInviteV2
+                || m.Type == -SystemNotificationService.MessageType.GameInviteV2)
+            && m.SentAt >= since);
     }
 
     /// <summary>POST <c>invite</c> — handles the watch's
@@ -460,6 +480,9 @@ public class MessagesController(
         public List<long>? ToPlayerIds { get; set; }
         public int Type { get; set; }
         public string? Data { get; set; }
+
+        /// <summary>The one number the 2023 game writes as text ("123").</summary>
+        [System.Text.Json.Serialization.JsonNumberHandling(System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString)]
         public long? RoomId { get; set; }
     }
 
@@ -470,12 +493,19 @@ public class MessagesController(
     [Consumes("application/json")]
     public async Task<IActionResult> SendMultiple([FromBody] SendMultipleBody body)
     {
-        if (body.ToPlayerIds is null || body.ToPlayerIds.Count == 0)
-            return Ok(Array.Empty<object>());
         if (!SystemNotificationService.PlayersMaySend(body.Type))
             return BadRequest(new { error = "invalid_type" });
+        if (body.ToPlayerIds is null || body.ToPlayerIds.Count == 0)
+            return Ok(Array.Empty<object>());
+        var recipients = body.ToPlayerIds.Distinct().Where(id => id > 0 && id != Me).ToList();
+        // Sent at every start of the game. Only the newest means anything, and the
+        // old ones would push invites out of the friends' inboxes.
+        if (body.Type == FriendStatusOnline)
+            await db.Messages
+                .Where(m => m.SenderPlayerId == Me && m.Type == FriendStatusOnline && recipients.Contains(m.RecipientPlayerId))
+                .ExecuteDeleteAsync();
         var entries = new List<MessageEntity>();
-        foreach (var to in body.ToPlayerIds.Distinct().Where(id => id > 0 && id != Me))
+        foreach (var to in recipients)
         {
             var entry = new MessageEntity
             {
@@ -651,14 +681,9 @@ public class MessagesController(
     /// the message once.</summary>
     private async Task BroadcastMessageAsync(MessageEntity entry)
     {
-        var dto = ToDto(entry);
+        // Not to the sender: the watch would show it as a message from themselves.
         await notifications.NotifyAsync(entry.RecipientPlayerId,
-            PushNotificationId.MessageReceived, dto);
-        if (entry.SenderPlayerId != entry.RecipientPlayerId)
-        {
-            await notifications.NotifyAsync(entry.SenderPlayerId,
-                PushNotificationId.MessageReceived, dto);
-        }
+            PushNotificationId.MessageReceived, ToDto(entry));
     }
 
     private static MessageDto ToDto(MessageEntity m, long? roomId = null) =>
@@ -677,5 +702,5 @@ public class MessagesController(
             Type:          m.Type,
             Data:          MessageWire.Data(m.Type, m.Body),
             RoomId:        roomId ?? m.RoomId,
-            PlayerEventId: null);
+            PlayerEventId: m.PlayerEventId);
 }

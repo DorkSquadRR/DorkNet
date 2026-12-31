@@ -54,6 +54,12 @@ public class PhotoEntity
     /// an explicit toggle.</summary>
     public bool IsPublic { get; set; } = true;
 
+    /// <summary>What the client made it for: <see cref="ShareCamera"/>,
+    /// 2 = outfit, 3 = room, <see cref="ProfileThumbnail"/>, 5 = invention,
+    /// 6 = event, 7 = loading screen. 0 for one from before this was kept.</summary>
+    public int SavedImageType { get; set; }
+    public const int ShareCamera = 1, ProfileThumbnail = 4;
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>Soft-delete sentinel — non-null means the photo is

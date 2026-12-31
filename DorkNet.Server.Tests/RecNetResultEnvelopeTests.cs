@@ -71,6 +71,53 @@ public sealed class RecNetResultEnvelopeTests : IClassFixture<DorkNetServerFacto
         await AssertRecNetSuccessAsync(privacy, "PUT recenthistoryvisibility");
     }
 
+    /// <summary>The untyped room helper (NLDBPDCNNCF_NestedType_KNCGAMLFMJK.txt)
+    /// throws without <c>success</c>, so the player was told the room could not be
+    /// deleted although it was.</summary>
+    [Fact]
+    public async Task Deleting_a_room_or_playlist_and_banning_answer_a_success_result()
+    {
+        using var setup = Client("rooms");
+        var owner = await GameClientSessionFactory.CreateAsync(setup, _factory.ApexDomain);
+        var guest = await GameClientSessionFactory.CreateAsync(setup, _factory.ApexDomain);
+        var (roomId, otherId, listId) = await SeedRoomsAndPlaylistAsync(owner.PlayerId);
+        using var rooms = Client("rooms", owner);
+        using var stranger = Client("rooms", guest);
+
+        using (var ban = await rooms.PostAsync($"/rooms/{otherId}/bans",
+                   new FormUrlEncodedContent([new("banMask", "1"), new("id", guest.PlayerId.ToString())])))
+            await AssertRecNetSuccessAsync(ban, "ban players");
+        using (var import = await rooms.PostAsync($"/rooms/{roomId}/bans/import",
+                   new FormUrlEncodedContent([new("sourceRoomId", otherId.ToString())])))
+            await AssertRecNetSuccessAsync(import, "import ban list");
+        Assert.Equal(2, await BansOfAsync(guest.PlayerId));
+        using (var unban = await rooms.DeleteAsync($"/rooms/{roomId}/bans/{guest.PlayerId}"))
+            await AssertRecNetSuccessAsync(unban, "unban player");
+        Assert.Equal(1, await BansOfAsync(guest.PlayerId));
+
+        using (var refused = await stranger.DeleteAsync($"/rooms/{roomId}"))
+        {
+            var root = JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement;
+            Assert.False(ReadSuccess(root));
+            Assert.False(string.IsNullOrEmpty(ReadError(root)));
+        }
+        using (var delete = await rooms.DeleteAsync($"/rooms/{roomId}"))
+            await AssertRecNetSuccessAsync(delete, "delete room");
+        foreach (var list in new[] { "ownedby/me", "favoritedby/me", "visitedby/me?skip=0&take=100" })
+        {
+            var listed = await rooms.GetStringAsync($"/rooms/{list}");
+            Assert.DoesNotContain($"\"RoomId\":{roomId},", listed);
+            Assert.Contains($"\"RoomId\":{otherId},", listed);
+        }
+        using (var match = Client("match", owner))
+        using (var join = await match.PostAsync($"/matchmake/room/{roomId}", content: null))
+            Assert.Contains("\"errorCode\":20,", await join.Content.ReadAsStringAsync());
+
+        using var playlists = Client("playlists", owner);
+        using var gone = await playlists.DeleteAsync($"/playlists/{listId}");
+        await AssertRecNetSuccessAsync(gone, "delete playlist");
+    }
+
     [Fact]
     public async Task A_refused_warning_carries_an_error_message()
     {
@@ -230,6 +277,34 @@ public sealed class RecNetResultEnvelopeTests : IClassFixture<DorkNetServerFacto
         db.Clubs.Add(club);
         await db.SaveChangesAsync();
         return club.Id;
+    }
+
+    private async Task<(long Room, long Other, long Playlist)> SeedRoomsAndPlaylistAsync(long ownerId)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+        var rooms = new[] { "Gone", "Kept" }.Select(name => new RoomEntity
+        {
+            Name = $"{name}{Guid.NewGuid():N}"[..16],
+            CreatorPlayerId = ownerId,
+        }).ToArray();
+        var playlist = new PlaylistEntity { Name = $"List{Guid.NewGuid():N}"[..16], CreatorPlayerId = ownerId };
+        db.Rooms.AddRange(rooms);
+        db.Playlists.Add(playlist);
+        await db.SaveChangesAsync();
+        foreach (var room in rooms)
+        {
+            db.RoomBookmarks.Add(new RoomBookmarkEntity { PlayerId = ownerId, RoomId = room.Id });
+            db.RoomVisits.Add(new RoomVisitEntity { PlayerId = ownerId, RoomId = room.Id });
+        }
+        await db.SaveChangesAsync();
+        return (rooms[0].Id, rooms[1].Id, playlist.Id);
+    }
+
+    private async Task<int> BansOfAsync(long playerId)
+    {
+        await using var scope = _factory.Services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<DorkNetDbContext>().RoomBans.CountAsync(b => b.BannedPlayerId == playerId);
     }
 
     private async Task<long> SubjectOfAsync(string tokenBody)
