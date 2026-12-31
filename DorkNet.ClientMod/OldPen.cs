@@ -17,6 +17,7 @@ internal static class OldPen
     private static bool _ready, _off;
     private static int? _picked;
     private static int _failures;
+    private static bool _worked; // this frame, up to Late
     private static bool _small, _smallShown;
     private static long _smallLook;
     private static MethodInfo? _pen;
@@ -42,6 +43,7 @@ internal static class OldPen
     public static void Tick()
     {
         if (_off) return;
+        _worked = false;
         try
         {
             if (!_ready)
@@ -58,14 +60,28 @@ internal static class OldPen
             else if (_small) NewSmall();
             if (_small) WatchSmall();
             if (_look != 0) Watch();
-            _failures = 0;
+            _worked = true;
         }
-        catch (Exception ex)
+        catch (Exception ex) { Failed("failed", ex); }
+    }
+
+    /// <summary>After all scripts of a frame, before it is drawn.</summary>
+    public static void Late()
+    {
+        if (_off) return;
+        try
         {
-            _look = 0;
-            Say("failed", ex);
-            if (++_failures >= TooManyFailures) GiveUp();
+            if (_look != 0) Tidy();
+            if (_worked) _failures = 0;
         }
+        catch (Exception ex) { Failed("tidying the tabs", ex); }
+    }
+
+    private static void Failed(string what, Exception ex)
+    {
+        _look = 0;
+        Say(what, ex);
+        if (++_failures >= TooManyFailures) GiveUp();
     }
 
     // It would fail in every frame from now on, and a pen without any menu is of no use.
@@ -73,8 +89,7 @@ internal static class OldPen
     {
         _off = true;
         Mod.Log.Warning("[old-pen] back to the new menus until the game starts again");
-        try { if (_small) NewSmall(); }
-        catch (Exception ex) { Say("going back", ex); }
+        if (_small) NewSmall();
     }
 
     private static object? Pen() => _pen!.Invoke(null, null);
@@ -118,26 +133,43 @@ internal static class OldPen
     private static void NewSmall()
     {
         _small = false;
+        Try("closing the palette", () => { if (Pen() is { } held && Open(held)) Call(held, "AuthorityHidePaletteMenu"); });
+        GiveBack();
+        foreach (var (node, size) in Shrunk)
+            Try("showing the new menu", () => { if (OldPenShapes.Alive(node)) Resize(node, size); });
+        Shrunk.Clear();
+        Mod.Log.Msg("[old-pen] back to the new menus");
+    }
+
+    // The pen gets its new menu back: when that is picked, and when another pen is taken instead.
+    // Each step for itself, because nothing tries again if one fails.
+    private static void GiveBack()
+    {
         _smallLook = 0;
-        // The rest gives the pen its new menu back, so it has to run whatever happens here.
-        try { if (Pen() is { } held && Open(held)) Call(held, "AuthorityHidePaletteMenu"); }
-        catch (Exception ex) { Say("closing the palette", ex); }
-        if (OldPenShapes.Alive(_smallPen) && Projector(_smallPen) is { } projector)
+        _smallShown = false;
+        var pen = _smallPen;
+        var shows = _shows;
+        _smallPen = _shows = null;
+        object? projector = null;
+        Try("finding the pen", () => projector = OldPenShapes.Alive(pen) ? Projector(pen) : null);
+        if (projector is not null)
         {
-            if (Get(projector, "IsMenuVisible") is true) Call(projector, "CloseMenu");
-            foreach (var go in TurnedOn) if (OldPenShapes.Alive(go)) Activate(go, false);
-            if (_shows is not null) Method(projector, "SetCustomSetChildrenActiveBehaviour").Invoke(projector, new[] { _shows });
+            Try("closing the small menu", () => { if (Get(projector, "IsMenuVisible") is true) Call(projector, "CloseMenu"); });
+            foreach (var go in TurnedOn) Try("hiding the old menu", () => { if (OldPenShapes.Alive(go)) Activate(go, false); });
+            if (shows is not null)
+                Try("giving the function back", () => Method(projector, "SetCustomSetChildrenActiveBehaviour").Invoke(projector, new[] { shows }));
             // Closing the old menu turned these off, and the new one never turns them on.
-            foreach (var (root, on) in Roots)
-                Activate(root, on);
+            foreach (var (root, on) in Roots) Try("turning the menu on", () => { if (OldPenShapes.Alive(root)) Activate(root, on); });
         }
         Roots.Clear();
         TurnedOn.Clear();
-        foreach (var (node, size) in Shrunk) if (OldPenShapes.Alive(node)) Resize(node, size);
-        Shrunk.Clear();
-        if (OldPenShapes.Alive(_smallPen)) Call(_smallPen!, "AuthorityRestoreTetheredMenus");
-        _smallPen = _shows = null;
-        Mod.Log.Msg("[old-pen] back to the new menus");
+        Try("restoring the menus", () => { if (OldPenShapes.Alive(pen)) Call(pen!, "AuthorityRestoreTetheredMenus"); });
+    }
+
+    private static void Try(string what, Action step)
+    {
+        try { step(); }
+        catch (Exception ex) { Say(what, ex); }
     }
 
     // What the pen's menu hangs under, and whether that was on for the new menu.
@@ -173,7 +205,7 @@ internal static class OldPen
     private static void WatchSmall()
     {
         if (Pen() is not { } pen || Projector(pen) is not { } projector) return; // put away: once there is one again
-        if (!OldPenShapes.Alive(_smallPen) || Game.Pointer(_smallPen!) != Game.Pointer(pen)) { TurnedOn.Clear(); OldSmall(pen); }
+        if (!OldPenShapes.Alive(_smallPen) || Game.Pointer(_smallPen!) != Game.Pointer(pen)) { GiveBack(); OldSmall(pen); }
         ShrinkNew(pen);
         var visible = Get(projector, "IsMenuVisible") is true;
         if (visible != _smallShown)
@@ -207,14 +239,6 @@ internal static class OldPen
     {
         OldPenShapes.Prepare(main);
         if (OldPenShapes.Done(main)) OldPenSettings.Prepare(main);
-    }
-
-    /// <summary>After all scripts of a frame, before it is drawn.</summary>
-    public static void Late()
-    {
-        if (_look == 0) return;
-        try { Tidy(); }
-        catch (Exception ex) { _look = 0; Say("tidying the tabs", ex); }
     }
 
     // While it is open: some tab must be chosen, and only that one on.
