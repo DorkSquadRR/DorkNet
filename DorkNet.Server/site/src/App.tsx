@@ -8,6 +8,7 @@ import { Players } from './pages/Players';
 import { PlayerProfile } from './pages/PlayerProfile';
 import { Rooms } from './pages/Rooms';
 import { Join } from './pages/Join';
+import { BanAppeal } from './pages/BanAppeal';
 import { Downloads } from './pages/Downloads';
 import { Link as LinkAccount } from './pages/Link';
 import { Account } from './pages/Account';
@@ -29,6 +30,7 @@ export function App() {
           <Route path="/players/:id" element={<PlayerProfile />} />
           <Route path="/rooms" element={<Rooms />} />
           <Route path="/join" element={<Join />} />
+          <Route path="/ban-appeal" element={<BanAppeal />} />
           <Route path="/quest" element={<Suspense fallback={null}><Quest /></Suspense>} />
           <Route path="/downloads" element={<Downloads />} />
           <Route path="/link" element={<LinkAccount />} />

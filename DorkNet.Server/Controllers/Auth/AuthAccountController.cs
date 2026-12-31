@@ -49,7 +49,7 @@ public class AuthAccountController(DorkNetDbContext db) : ControllerBase
         [FromForm] string? newPassword)
     {
         if (string.IsNullOrEmpty(newPassword) || newPassword.Length < 6)
-            return Ok(new { success = false, error = "password_too_short" });
+            return RecNetResults.Fail("Your new password needs at least 6 characters.");
 
         var pid = this.RequireCurrentPlayerId();
         var player = await db.Players.FirstOrDefaultAsync(p => p.Id == pid);
@@ -62,7 +62,7 @@ public class AuthAccountController(DorkNetDbContext db) : ControllerBase
         {
             if (string.IsNullOrEmpty(oldPassword) ||
                 !BCrypt.Net.BCrypt.Verify(oldPassword, player.PasswordHash))
-                return Ok(new { success = false, error = "old_password_mismatch" });
+                return RecNetResults.Fail("Your old password isn't right.");
         }
 
         player.PasswordHash = BCrypt.Net.BCrypt.HashPassword(newPassword, workFactor: 11);

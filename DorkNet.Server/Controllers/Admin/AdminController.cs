@@ -143,13 +143,12 @@ public class AdminController(
         });
     }
 
-    public sealed record BanRequest(int DurationDays, string? Reason);
+    public sealed record BanRequest(int DurationDays, string? Reason, string? PlayerMessage = null);
 
-    /// <summary>Ban a player for the given number of days. The
-    /// <see cref="BanCheckMiddleware"/> 401s any subsequent request
-    /// from the player until <c>BannedUntil</c> elapses; we also push
-    /// a <c>ModerationKick</c> notification so the watch sees the ban
-    /// immediately.</summary>
+    /// <summary>Ban a player for the given number of days. They are signed
+    /// out; signing in again only gets them into their own dorm
+    /// (<see cref="BanCheckMiddleware"/>), where the game shows
+    /// <c>PlayerMessage</c>. <c>Reason</c> is for other admins.</summary>
     [HttpPost("players/{id:long}/ban")]
     public async Task<ActionResult> BanPlayer(long id, [FromBody] BanRequest body)
     {
@@ -159,12 +158,15 @@ public class AdminController(
 
         var days = Math.Clamp(body.DurationDays, 1, 3650);
         player.BannedUntil = DateTime.UtcNow.AddDays(days);
+        player.BannedAt = DateTime.UtcNow;
+        player.BanCategory = 0;
+        player.BanReason = ModerationBlocks.Short(body.PlayerMessage) is { Length: > 0 } message ? message : null;
 
         await LogAsync("ban_player", "player", id, body.Reason ?? "");
         await db.SaveChangesAsync();
 
-        // A ban must sign the player out (a kick only sends them to the dorm);
-        // the next login is refused by the ban check.
+        // Signing the player out makes the game ask for the ban when they
+        // come back.
         await notifications.LogoutAsync(id, NotificationService.LogoutReason.Banned);
         playerPresence.Clear(id);
 
@@ -180,6 +182,7 @@ public class AdminController(
         player.BannedUntil = null;
         await LogAsync("unban_player", "player", id, body?.Reason ?? "");
         await db.SaveChangesAsync();
+        await notifications.ModerationBlockChangedAsync(id, await ModerationBlocks.OfAsync(db, id));
         return Ok(new { player.Id, player.BannedUntil });
     }
 

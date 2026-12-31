@@ -74,12 +74,12 @@ today.
 | `5` RefreshLogin | none | not sent |
 | `6` Logout | `{Reason}`: a **number**, enum Unknown 0, UserInitiated 1, SessionTakeover 2, ForciblyLoggedOut 3, Banned 4 | `NotificationService.LogoutAsync`: second-session takeover (2), account deleted or password reset (3), bans (4) |
 | `20` / `ModerationQuitGame` | none | not sent |
-| `22` ModerationKick | **flat** `{ReportCategory, Duration, GameSessionId, IsHostKick, Message, PlayerIdReporter, IsBan, IsVoiceModAutoban, IsWarning, VoteKickReason, TimeoutStartedAt}` | `KickPlayerAsync`: admin kick, close instance, in-game instant kick, passed kick vote, join timeout |
-| `ModerationUnkick` | same as 22 | not sent |
+| `22` ModerationKick | **flat** `{ReportCategory, Duration, GameSessionId, IsHostKick, Message, PlayerIdReporter, IsBan, IsVoiceModAutoban, IsWarning, VoteKickReason, TimeoutStartedAt}` | `KickPlayerAsync`: admin kick, close instance, in-game instant kick, passed kick vote, room ban, join timeout |
+| `ModerationUnkick` | same as 22 | a confirmed warning, a lifted ban: what still keeps the player in their dorm (`Duration` 0 = nothing) |
 | `23` ModerationKickAttemptFailed | `{ReportCategory, YesVotes, NoVotes, PlayerIdReported}` | `VoteKickService`, to the player who opened a vote that failed |
 | `25` ServerMaintenance | `{StartsInMinutes}`; 0 cancels the countdown | admin Broadcast, when a countdown is given |
 | `30` / `31` GiftPackageReceived(Immediate) | the full gift package, as `api/avatar/v2/gifts` lists it (`AvatarGiftsController.ToWire`) | gifts, store gift purchases, free gifts, admin gifts |
-| `50` RelationshipsInvalid | none (the client refetches) | admin "everyone is friends" toggle |
+| `50` RelationshipsInvalid | none (the client refetches) | admin "everyone is friends" toggle; a player somebody blocked on Steam signs in |
 | `60` / `61` / `62` StorefrontBalance Add / Update / Purchase | 61 `{Balance, CurrencyType, Platform}`; 62 `{BalanceAddType, Delta, Balance, Platform, CurrencyType}` | `LevelService.GrantCurrencyAsync` (61), store purchase (62) |
 | `70` / `71` ConsumableMapping Added / Removed | `{Id, ConsumableItemDesc (string), Count, InitialCount, CreatedAt, ActiveDurationMinutes, IsActive, IsTransferable}` | transfer (70 to the recipient), consume (always 71, with the remaining Count) |
 | `80` / `81` PlayerEvent Created / Updated | the full player event, as `api/playerevents/v2/{id}` returns it | invites (80 to each invitee); every edit route and the broadcast setting (81 to attendees) |
@@ -136,8 +136,8 @@ The kick handler builds the dialog text like this:
 - A `Duration` above 0 starts a timeout follow-up.
 
 Anything that must sign the player out uses Logout instead: bans, account
-deletion, password resets and second-session takeover. The ban check then
-refuses the banned player's next login.
+deletion, password resets and second-session takeover. A banned player can
+sign in again, but only gets into their dorm, where the game shows the ban.
 
 ## Admin broadcast
 

@@ -27,6 +27,7 @@ public class ExternalSignInController(
     IOptions<ExternalSignInOptions> options,
     ExternalSignInService signIn,
     LinkAttemptLimiter limiter,
+    AccountDeletionService deletion,
     DomainConfig domain,
     ILogger<ExternalSignInController> log) : ControllerBase
 {
@@ -56,6 +57,7 @@ public class ExternalSignInController(
         if (link is not null && player is not null)
         {
             await signIn.TouchAsync(link, email);
+            await deletion.KeepAsync(player.Id);
             await HttpContext.SignInAsync(ExternalSignIn.WebScheme, ExternalSignIn.PlayerPrincipal(player, link));
             await HttpContext.SignOutAsync(ExternalSignIn.ExternalScheme);
             log.LogInformation("[signin] player={Player} via {Issuer}", player.Id, issuer);
@@ -120,6 +122,7 @@ public class ExternalSignInController(
         {
             case LinkOutcome.Linked:
                 limiter.Reset(keys);
+                await deletion.KeepAsync(player!.Id);
                 await HttpContext.SignInAsync(ExternalSignIn.WebScheme, ExternalSignIn.PlayerPrincipal(player!, link!));
                 await HttpContext.SignOutAsync(ExternalSignIn.ExternalScheme);
                 log.LogInformation("[signin] linked player={Player} to {Issuer}", player!.Id, issuer);

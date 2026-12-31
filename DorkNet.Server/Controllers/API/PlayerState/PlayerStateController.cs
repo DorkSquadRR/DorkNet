@@ -30,7 +30,8 @@ namespace DorkNet.Server.Controllers.API.PlayerState;
 public class PlayerStateController(
     DorkNetDbContext db,
     SystemNotificationService systemNotifications,
-    LevelService level) : ControllerBase
+    LevelService level,
+    ReputationService reputation) : ControllerBase
 {
     // RecNet.Progressions.GetProgressionById / GetMyProgression — real
     // values from PlayerEntity.Level / .XP. Default 1/0 when the
@@ -95,7 +96,7 @@ public class PlayerStateController(
     [HttpGet("api/playerReputation/v1/{accountId:long}")]
     [HttpGet("api/playerReputation/v2/{accountId:long}")]
     public async Task<ActionResult<Reputation>> GetReputation(long accountId) =>
-        Ok(await BuildReputationAsync(accountId));
+        Ok(await reputation.OfAsync(accountId));
 
     [HttpPost("api/playerReputation/v1/bulk")]
     [HttpPost("api/playerReputation/v2/bulk")]
@@ -110,7 +111,7 @@ public class PlayerStateController(
     [HttpGet("api/playerReputation/v2/bulk")]
     public async Task<ActionResult<List<Reputation>>> GetReputationBulkV2Get()
     {
-        var idList = ParseQueryIds().ToList();
+        var idList = ParseQueryIds().Distinct().ToList();
         return Ok(await BuildReputationBulkAsync(idList));
     }
 
@@ -118,7 +119,7 @@ public class PlayerStateController(
     {
         var result = new List<Reputation>(idList.Count);
         foreach (var id in idList)
-            result.Add(await BuildReputationAsync(id));
+            result.Add(await reputation.OfAsync(id));
         return result;
     }
 
@@ -193,47 +194,6 @@ public class PlayerStateController(
         return Ok();
     }
 
-    private async Task<Reputation> BuildReputationAsync(long accountId)
-    {
-        var rows = await db.Cheers
-            .Where(c => c.TargetPlayerId == accountId)
-            .GroupBy(c => c.Type)
-            .Select(g => new { Type = g.Key, Count = g.Count() })
-            .ToListAsync();
-        int Count(int type) => rows.FirstOrDefault(r => r.Type == type)?.Count ?? 0;
-
-        var subscriberCount = await db.Subscriptions
-            .CountAsync(s => s.TargetPlayerId == accountId);
-        var subscribedCount = await db.Subscriptions
-            .CountAsync(s => s.SubscriberPlayerId == accountId);
-
-        // SelectedCheer is the pinned badge category the player chose
-        // via PlayerCheerController.SetSelectedCheer. Stored as a
-        // PlayerSettingEntity with key "SelectedCheer" and Value = the
-        // category int as string. Null when unset — UI just shows no
-        // pinned badge.
-        var selected = await db.PlayerSettings
-            .Where(s => s.PlayerId == accountId && s.Key == "SelectedCheer")
-            .Select(s => s.Value)
-            .FirstOrDefaultAsync();
-        int? selectedCheer = int.TryParse(selected, out var sc) ? sc : null;
-
-        return new Reputation
-        {
-            AccountId = (int)accountId,
-            Notoriety = rows.Sum(r => r.Count),
-            CheerGeneral = Count(0),
-            CheerHelpful = Count(1),
-            CheerGreatHost = Count(2),
-            CheerSportsman = Count(3),
-            CheerCreative = Count(4),
-            CheerCredit = Count(5),
-            SelectedCheer = selectedCheer,
-            SubscriberCount = subscriberCount,
-            SubscribedCount = subscribedCount,
-        };
-    }
-
     /// <summary>
     /// "1,2,3" → [1, 2, 3]. The client formats Ids as a comma-separated
     /// string when calling AddField on the form. Tolerant of empty input
@@ -265,10 +225,10 @@ public class PlayerStateController(
 
     // RecNet.PlayerReporting.GetModerationBlockDetails
     // IMPORTANT: returns a single object, not an array. Defaults indicate
-    // "user is not currently blocked / kicked".
+    // "user is not currently blocked / kicked". See ModerationBlocks.
     // ASP.NET Core route matching is case-insensitive, so a single attribute
     // covers both "PlayerReporting" and "playerreporting" callers.
     [HttpGet("api/PlayerReporting/v1/moderationBlockDetails")]
-    public ActionResult<ModerationBlockDetail> GetModerationBlockDetails() =>
-        Ok(new ModerationBlockDetail());
+    public async Task<ActionResult<ModerationBlockDetail>> GetModerationBlockDetails() =>
+        Ok(this.CurrentPlayerId() is long me ? await ModerationBlocks.OfAsync(db, me) : new ModerationBlockDetail());
 }

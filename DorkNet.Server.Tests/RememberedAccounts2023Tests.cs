@@ -122,6 +122,42 @@ public sealed class RememberedAccounts2023Tests(DorkNetServerFactory factory) : 
         Assert.Equal(id, (await CreateAsync(client, "1")).Id);
     }
 
+    /// <summary>Two PCs with their own Steam accounts: each keeps listing the
+    /// account, also after it was played on the other.</summary>
+    [Fact]
+    public async Task An_account_played_on_two_devices_stays_listed_on_both()
+    {
+        using var client = Client();
+        var firstPlatformId = _platformId + "7";
+        var (id, token) = await CreateAsync(client, firstPlatformId, _device + "-first");
+        var name = await ChangeAsync(id, p => p.PasswordHash = BCrypt.Net.BCrypt.HashPassword("a-password", 4));
+        Assert.DoesNotContain($":{id},", await ListedAsync(client, _platformId));
+        Assert.Equal(HttpStatusCode.OK, (await PasswordAsync(client, name)).StatusCode);
+
+        Assert.Contains($":{id},", await ListedAsync(client, _platformId));
+        Assert.Contains($":{id},", await ListedAsync(client, firstPlatformId));
+        Assert.Equal(HttpStatusCode.OK, (await RememberedAsync(client, id, firstPlatformId, _device + "-first")).StatusCode);
+        Assert.Contains($":{id},", await ListedAsync(client, _platformId));
+
+        // The platform gives one of them a new id.
+        using (var move = new HttpRequestMessage(HttpMethod.Post, "/cachedlogin/migrate"))
+        {
+            move.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            move.Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                { ["legacyPlatformId"] = _platformId, ["newPlatformId"] = _platformId + "9" });
+            (await client.SendAsync(move)).EnsureSuccessStatusCode();
+        }
+        Assert.Equal("[]", await ListedAsync(client, _platformId));
+        Assert.Contains($":{id},", await ListedAsync(client, _platformId + "9"));
+
+        Assert.Equal("true", await UnlinkAsync(client, token));
+        Assert.Equal("[]", await ListedAsync(client, firstPlatformId));
+        Assert.Equal("[]", await ListedAsync(client, _platformId + "9"));
+    }
+
+    private static Task<string> ListedAsync(HttpClient client, string platformId) =>
+        client.GetStringAsync($"/cachedlogin/forplatformid/0/{platformId}");
+
     private static Task<HttpResponseMessage> RememberedAsync(HttpClient client, long id, string platformId, string device) =>
         client.PostAsync("/connect/token", new FormUrlEncodedContent(new Dictionary<string, string>
         {

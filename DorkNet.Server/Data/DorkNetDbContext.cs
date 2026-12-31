@@ -37,6 +37,7 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
     public DbSet<InventionUsageEntity> InventionUsages => Set<InventionUsageEntity>();
     public DbSet<RoomBanEntity> RoomBans => Set<RoomBanEntity>();
     public DbSet<PlayerInventoryEntity> PlayerInventory => Set<PlayerInventoryEntity>();
+    public DbSet<PlayerWarningEntity> PlayerWarnings => Set<PlayerWarningEntity>();
     public DbSet<GiftPackageEntity> GiftPackages => Set<GiftPackageEntity>();
     public DbSet<BugReportEntity> BugReports => Set<BugReportEntity>();
     public DbSet<ClubEntity> Clubs => Set<ClubEntity>();
@@ -429,6 +430,8 @@ public class DorkNetDbContext(DbContextOptions<DorkNetDbContext> options) : DbCo
             e.HasIndex(p => new { p.PlayerId, p.ItemSlug }).IsUnique();
             e.HasIndex(p => p.PlayerId);
         });
+
+        modelBuilder.Entity<PlayerWarningEntity>().HasIndex(w => w.PlayerId);
 
         modelBuilder.Entity<GiftPackageEntity>(e =>
         {

@@ -127,6 +127,7 @@ public sealed class RecNetResultEnvelopeTests : IClassFixture<DorkNetServerFacto
         var started = JsonDocument.Parse(await start.Content.ReadAsStringAsync()).RootElement;
         var deviceCode = started.GetProperty("device_code").GetString()!;
         var userCode = started.GetProperty("user_code").GetString()!;
+        Assert.Matches("^[A-Z0-9]{6}$", userCode); // the client's button works with no other length
 
         var poll = new Dictionary<string, string>
         {

@@ -30,6 +30,7 @@ public class PlatformLoginController(
     AuthService authService,
     ServerSettingsService settings,
     SignupCodeService signupCodes,
+    AccountDeletionService deletion,
     DorkNetDbContext db) : ControllerBase
 {
     // Login.LoginToAccount → POST api/platformlogin/v2 / v5
@@ -77,6 +78,7 @@ public class PlatformLoginController(
             platform: Platform,
             platformId: PlatformId,
             displayName: displayName);
+        await deletion.KeepAsync(player.Id);
         var (access, refresh) = authService.GenerateTokenPair(player.Id);
 
         return Ok(new LoginResponse
@@ -110,7 +112,7 @@ public class PlatformLoginController(
             PlatformId = platformId ?? string.Empty,
             AccountId = (int)p.Id,
             LastLoginTime = p.LastSeenAt,
-            RequirePassword = false,
+            RequirePassword = PlayerService.NeedsPassword(p),
         }).ToList());
     }
 
@@ -145,11 +147,11 @@ public class PlatformLoginController(
         if (!auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
             return Unauthorized();
         var token = auth["Bearer ".Length..].Trim();
-        var resolved = authService.ValidateToken(token);
+        var resolved = authService.ValidateToken(token, out var issuedAt);
         if (resolved is not long playerId)
             return Unauthorized();
         var player = await playerService.GetByIdAsync(playerId);
-        if (player is null) return Unauthorized();
+        if (player is null || AccountDeletionService.EndedByRequest(player, issuedAt)) return Unauthorized();
         var (access, _) = authService.GenerateTokenPair(player.Id);
         return Ok(new RefreshLoginResponse { Token = access });
     }
@@ -175,7 +177,8 @@ public class PlatformLoginController(
             || !await playerService.MayOpenRememberedAsync(player, platformId ?? platformIdSnake, deviceId ?? deviceIdSnake))
             return Unauthorized();
         await playerService.TagPlatformAsync(player.Id, platform, platformId ?? platformIdSnake);
-        await playerService.DeviceUsedAsync(player.Id, deviceId ?? deviceIdSnake);
+        await playerService.DeviceUsedAsync(player.Id, deviceId ?? deviceIdSnake, platform, platformId ?? platformIdSnake);
+        await deletion.KeepAsync(player.Id);
         var (access, refresh) = authService.GenerateTokenPair(player.Id);
         return Ok(new LoginResponse
         {
@@ -214,7 +217,7 @@ public class PlatformLoginController(
         var pid = this.CurrentPlayerId() ?? 0;
         if (pid == 0) return Unauthorized();
         var pw = newPassword ?? legacy ?? string.Empty;
-        if (pw.Length < 6) return Ok(new RecNetResult { Success = false, Error = "password_too_short" });
+        if (pw.Length < 6) return Ok(new RecNetResult { Success = false, Error = "Your new password needs at least 6 characters." });
         var player = await db.Players.FirstOrDefaultAsync(p => p.Id == pid);
         if (player is null) return NotFound();
         player.PasswordHash = BCrypt.Net.BCrypt.HashPassword(pw, workFactor: 11);

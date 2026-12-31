@@ -194,7 +194,8 @@ Middleware ordering matters in ASP.NET Core; the pipeline order in
    caller unless an action says `[AllowAnonymous]`; `OpenRequestsTests`
    has the list of those, so opening another one is a decision.
 9. **Player-ban check** (`BanCheckMiddleware`) — after auth so it can
-   see `ctx.User`.
+   see `ctx.User`. A banned player only gets into their own dorm, where
+   the game shows the ban.
 10. **MapControllers** — route to controller actions.
 11. **SignalR hub** — `NotifyHub` on `notify.{apex}/hub/v1`, WebSocket-only,
     `RequireHost` filter.

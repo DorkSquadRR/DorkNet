@@ -1,7 +1,11 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using DorkNet.Server.Hubs;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace DorkNet.Server.Tests;
 
@@ -24,6 +28,17 @@ public sealed class CapturingHubContext : IHubContext<NotifyHub>
     /// order, optionally filtered by envelope <c>Id</c>.</summary>
     public IReadOnlyList<SentFrame> To(string target, string? id = null) =>
         _sent.Where(f => f.Target == target && (id is null || f.Id == id)).ToList();
+
+    /// <summary>The same server and data as <paramref name="factory"/>, with its pushes recorded.</summary>
+    public static (WebApplicationFactory<Program> Server, CapturingHubContext Hub) Attach(DorkNetServerFactory factory)
+    {
+        var hub = new CapturingHubContext();
+        return (factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IHubContext<NotifyHub>>();
+            services.AddSingleton<IHubContext<NotifyHub>>(hub);
+        })), hub);
+    }
 
     public static string PlayerGroup(long playerId) => $"group:{NotifyHub.GroupForPlayer(playerId)}";
 

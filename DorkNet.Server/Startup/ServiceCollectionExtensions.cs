@@ -204,12 +204,14 @@ public static class ServiceCollectionExtensions
     private static void AddCoreServices(IServiceCollection services)
     {
         services.AddScoped<PlayerService>();
+        services.AddScoped<AccountDeletionService>();
         services.AddScoped<ConfigService>();
         services.AddScoped<AuthService>();
         services.AddScoped<RoomService>();
         services.AddScoped<PlaylistService>();
         services.AddScoped<ClubService>();
         services.AddScoped<LevelService>();
+        services.AddScoped<ReputationService>();
         services.AddScoped<StoreService>();
         services.AddSingleton<GameRewardLimit>();
         services.AddScoped<RoomEntryService>();
