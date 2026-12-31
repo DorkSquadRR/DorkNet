@@ -204,16 +204,24 @@ public static class ServiceCollectionExtensions
     private static void AddCoreServices(IServiceCollection services)
     {
         services.AddScoped<PlayerService>();
+        services.AddScoped<AccountDeletionService>();
         services.AddScoped<ConfigService>();
         services.AddScoped<AuthService>();
         services.AddScoped<RoomService>();
         services.AddScoped<PlaylistService>();
         services.AddScoped<ClubService>();
         services.AddScoped<LevelService>();
+        services.AddScoped<ReputationService>();
         services.AddScoped<StoreService>();
         services.AddSingleton<GameRewardLimit>();
         services.AddScoped<RoomEntryService>();
+        services.AddScoped<SeasonPassService>();
+        services.AddScoped<WeeklyChallengeService>();
         services.AddScoped<SystemNotificationService>();
+        services.AddScoped<RoomUpdatePusher>();
+        services.AddScoped<RoomEarningsService>();
+        services.AddScoped<RoomCapacityService>();
+        services.AddScoped<PartyFollowService>();
         services.AddScoped<VoteKickService>();
         services.AddScoped<QuestRewardService>();
         services.AddScoped<SignupCodeService>();
@@ -281,6 +289,7 @@ public static class ServiceCollectionExtensions
         // they now resolve from DI per-request like any other DbContext consumer.
         services.AddScoped<GameSessionService>();
         services.AddScoped<PrivateInstanceService>();
+        services.AddScoped<PlayerEventService>();
         services.AddScoped<CommunityBoardService>();
         services.AddScoped<ServerSettingsService>();
         services.AddScoped<CharadesWordListService>();

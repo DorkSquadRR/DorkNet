@@ -371,23 +371,27 @@ public sealed class AccessRules2023Tests(DorkNetServerFactory factory) : IClassF
     public async Task The_currency_of_a_purchase_is_the_items()
     {
         using var player = await TestPlayer.SignInAsync(factory);
-        var item = await factory.DbAsync(db => db.StoreItems.Where(i => i.IsActive && i.CurrencyType == Tokens && i.Price > 0).OrderBy(i => i.Id).FirstAsync());
+        // Free Gift Buttons hand out food and potions.
+        var item = await factory.DbAsync(async db => (await db.StoreItems
+                .Where(i => i.IsActive && i.CurrencyType == Tokens && i.Price > 0).OrderBy(i => i.Id).ToListAsync())
+            .First(i => StoreService.TryGetConsumableItemDesc(i.Slug, out _) && !StoreService.TryGetHairDyePayload(i.Slug, out _)));
         await SetBalanceAsync(player, Tokens, item.Price * 3);
         await SetBalanceAsync(player, 1, 1_000_000);
+        var left = item.Price * 3 - RecRoomPlus.PriceFor(item.Price, Tokens) * 2;
 
         Assert.Equal((true, ""), await PressAsync(count: 2, item.Price * 2));
-        Assert.Equal(item.Price, await BalanceAsync(player, Tokens));
+        Assert.Equal(left, await BalanceAsync(player, Tokens));
         Assert.Equal(1_000_000, await BalanceAsync(player, 1));
 
         Assert.Equal((false, "Price changed."), await PressAsync(count: 1, 0));
         Assert.Equal((false, "Invalid count."), await PressAsync(count: 0, 0));
         Assert.Equal((false, "Invalid count."), await PressAsync(count: -1, 0));
-        Assert.Equal(item.Price, await BalanceAsync(player, Tokens));
+        Assert.Equal(left, await BalanceAsync(player, Tokens));
 
         async Task<(bool Bought, string? Error)> PressAsync(int count, long shown)
         {
             var (_, body) = await player.JsonAsync(HttpMethod.Post, "api", "api/storefronts/v1/buyForFreeGiftButton?currencyType=1",
-                new { PurchasableItemId = StoreService.PurchasableItemIdFor(item), Count = count, RequestedPrice = shown });
+                new { CreatorPlayerId = player.Id, PurchasableItemId = StoreService.PurchasableItemIdFor(item), Count = count, RequestedPrice = shown });
             return (Prop(body, "success").GetBoolean(), Prop(body, "error").GetString());
         }
     }

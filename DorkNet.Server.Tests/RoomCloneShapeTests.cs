@@ -204,6 +204,65 @@ public sealed class RoomCloneShapeTests : IClassFixture<DorkNetServerFactory>
         Assert.Equal(JsonValueKind.Null, envelope.GetProperty("value").ValueKind);
     }
 
+    [Fact]
+    public async Task A_taken_name_is_refused_and_a_deleted_room_gives_its_name_up()
+    {
+        using var player = await TestPlayer.SignInAsync(_factory);
+        long source = await _factory.DbAsync(db => db.Rooms.Where(r => r.Name == "MakerRoom").Select(r => r.Id).FirstAsync());
+        Task<(int Status, JsonElement Body)> Copy(string name) =>
+            player.FormAsync(HttpMethod.Post, "rooms", $"rooms/{source}/clone", ("name", name));
+
+        var first = (await Copy("TakenName")).Body;
+        Assert.True(first.GetProperty("success").GetBoolean());
+        var again = (await Copy("takenname")).Body;
+        Assert.False(again.GetProperty("success").GetBoolean());
+        Assert.Equal("There's already a room called takenname.", again.GetProperty("error").GetString());
+
+        var id = first.GetProperty("value").GetProperty("RoomId").GetInt64();
+        await player.SendAsync(HttpMethod.Delete, "rooms", $"rooms/{id}", null);
+        Assert.True((await Copy("TakenName")).Body.GetProperty("success").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Favorites_are_counted_once_per_player()
+    {
+        using var one = await TestPlayer.SignInAsync(_factory);
+        using var two = await TestPlayer.SignInAsync(_factory);
+        long room = await _factory.DbAsync(db => db.Rooms.Where(r => r.Name == "Paintball").Select(r => r.Id).FirstAsync());
+        Task<int> CountAsync() => _factory.DbAsync(db => db.Rooms.Where(r => r.Id == room).Select(r => r.FavoriteCount).SingleAsync());
+        Task Set(TestPlayer who, HttpMethod method) => who.SendAsync(method, "rooms", $"rooms/{room}/interactionby/me/favorite", null);
+        var before = await CountAsync();
+
+        await Set(one, HttpMethod.Put);
+        await Set(one, HttpMethod.Put);
+        await Set(two, HttpMethod.Put);
+        Assert.Equal(before + 2, await CountAsync());
+        await Set(one, HttpMethod.Delete);
+        await Set(one, HttpMethod.Delete);
+        Assert.Equal(before + 1, await CountAsync());
+
+        // From before they were counted.
+        await _factory.DbAsync(db => db.Rooms.Where(r => r.Id == room).ExecuteUpdateAsync(s => s.SetProperty(r => r.FavoriteCount, 0)));
+        await _factory.DbAsync(async db => { await new RoomService(db).CountOldFavoritesAsync(); return 0; });
+        Assert.Equal(1, await CountAsync());
+    }
+
+    /// <summary>A copy is private until its owner opens it.</summary>
+    [Fact]
+    public async Task Only_the_owner_sees_private_rooms_in_a_list_of_their_rooms()
+    {
+        using var owner = await TestPlayer.SignInAsync(_factory);
+        using var other = await TestPlayer.SignInAsync(_factory);
+        long source = await _factory.DbAsync(db => db.Rooms.Where(r => r.Name == "MakerRoom").Select(r => r.Id).FirstAsync());
+        await owner.FormAsync(HttpMethod.Post, "rooms", $"rooms/{source}/clone", ("name", "HiddenAway"));
+
+        foreach (var list in new[] { "ownedby", "createdby" })
+        {
+            Assert.Contains("HiddenAway", (await owner.GetAsync("rooms", $"rooms/{list}/{owner.Id}")).Body.GetRawText());
+            Assert.Equal(0, (await other.GetAsync("rooms", $"rooms/{list}/{owner.Id}")).Body.GetArrayLength());
+        }
+    }
+
     private static async Task<JsonElement> ReadJsonAsync(
         HttpClient client, HttpMethod method, string path, HttpContent? content = null)
     {

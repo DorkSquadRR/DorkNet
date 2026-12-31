@@ -40,7 +40,8 @@ namespace DorkNet.Server.Controllers.API.Comments;
 /// </summary>
 [ApiController]
 [Authorize]
-public class CommentsController(DorkNetDbContext db) : ControllerBase
+public class CommentsController(DorkNetDbContext db, DorkNet.Server.Services.RoomUpdatePusher pusher,
+    DorkNet.Server.Services.SystemNotificationService systemNotifications) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -132,11 +133,7 @@ public class CommentsController(DorkNetDbContext db) : ControllerBase
     /// (OPELMBNJHNO.txt:937) and fell back to an empty dictionary — the watch's
     /// room-comment unread badge never appeared.
     ///
-    /// The element's exact property names are attribute-driven and are not
-    /// recoverable from the ISIL (see the note on key aliasing below), so each
-    /// element carries the plausible spellings side by side. Json.NET matches
-    /// case-insensitively and ignores unknown members, so the extra aliases are
-    /// inert whichever name the DTO actually declares.
+    /// Its reader takes <c>RoomId</c> and <c>Count</c> (KDJILJAIDFG.txt).
     ///
     /// Counts are real now that <see cref="MarkRead"/> persists per-player read
     /// state: a room's count is the number of comments authored by somebody
@@ -183,7 +180,6 @@ public class CommentsController(DorkNetDbContext db) : ControllerBase
             .Select(id => new Dictionary<string, object>
             {
                 ["RoomId"]       = id,
-                ["UnreadCount"]  = counts[id],
                 ["Count"]        = counts[id],
             })
             .ToList();
@@ -264,6 +260,7 @@ public class CommentsController(DorkNetDbContext db) : ControllerBase
         // Authoring a comment implies you have read up to it.
         await SetLastReadAsync(me, roomId, commentId);
         await db.SaveChangesAsync();
+        await systemNotifications.SendRoomCommentAsync(roomId, me);
 
         return Ok(ToWire(commentId, roomId, me, payload, unread: false));
     }
@@ -294,7 +291,9 @@ public class CommentsController(DorkNetDbContext db) : ControllerBase
     /// <summary>Deletes a comment.
     ///
     /// <c>OPELMBNJHNO.NDLOEEHIDED(Int64 commentId)</c> (OPELMBNJHNO.txt:1781)
-    /// returns the status-only <c>LDGADANDBIO</c>. Verb is <b>DELETE</b>
+    /// returns the untyped <c>LDGADANDBIO</c>, but waits for the deleted comment
+    /// in the envelope (<c>FGLDKEJLAKB&lt;AECMPGPHAII&lt;RoomComment&gt;&gt;</c>); an
+    /// empty 200 is "Failed to delete comment". Verb is <b>DELETE</b>
     /// (rdx=4 at instr 046) and the host ordinal is the only immediate on the
     /// builder call (r8=12, RoomComments) — see OPELMBNJHNO.txt:1944-1946.
     /// No fields are attached: the comment id is the whole request.
@@ -306,6 +305,7 @@ public class CommentsController(DorkNetDbContext db) : ControllerBase
     /// anyone else gets 403 and the client raises its "Failed to delete
     /// comment" toast (:1962).</summary>
     [HttpDelete("/comments/delete/{commentId:long}")]
+    [RecNetEnvelope(Noun = "comment")]
     public async Task<IActionResult> Delete(long commentId)
     {
         var suffix = ":" + commentId.ToString(CultureInfo.InvariantCulture);
@@ -320,7 +320,13 @@ public class CommentsController(DorkNetDbContext db) : ControllerBase
 
         db.PlayerSettings.Remove(row);
         await db.SaveChangesAsync();
-        return Ok();
+        CommentPayload payload;
+        try { payload = JsonSerializer.Deserialize<CommentPayload>(row.Value) ?? new(); }
+        catch (JsonException) { payload = new(); }
+        var wire = ToWire(commentId, roomId, row.PlayerId, payload, unread: false);
+        // Takes the note out of the room for those who see it there.
+        await pusher.SendNamedAsync(roomId, "RoomCommentDeleted", wire, me, row.PlayerId);
+        return Ok(wire);
     }
 
     // ── Wire shape ───────────────────────────────────────────────────────
@@ -333,22 +339,8 @@ public class CommentsController(DorkNetDbContext db) : ControllerBase
     /// settable <c>bool</c>, three internal <c>float?</c> position components,
     /// and one computed get-only <c>bool</c> that is never on the wire.
     ///
-    /// KEY NAMES. The 2023 DTOs' JSON names live in DataMember attribute blobs
-    /// in global-metadata.dat and are not recoverable from Cpp2IL output, so
-    /// the names below are taken from the client's own <b>request</b> field
-    /// literals for the same values — "message", "subRoomId", "style",
-    /// "positionX", "positionY", "positionZ" (OPELMBNJHNO.txt:1234-1336) —
-    /// which mirror the server DTO they were serialised from. Json.NET matches
-    /// case-insensitively and ignores unknown members, so the aliases for the
-    /// two members with no request-side counterpart are inert.
-    ///
-    /// The settable bool is the unread flag: its only mutator
-    /// <c>RoomComment.MCCJIBCJEJC</c> clears the byte at <c>[rcx+0x64]</c> and
-    /// fires the change event (RoomComment.txt:471-493), and the computed
-    /// get-only bool <c>FOOFBPEMFCB</c> is <c>AccountId == localAccountId ||
-    /// !flag</c> (:442-466, comparing against
-    /// <c>OPMAPIOEIFG.GGAEMNHEHLO</c>). Its declared name is unknown, hence the
-    /// three non-inverting spellings.</summary>
+    /// The names are those its reader takes (MEEAEDNAPGI.txt). <c>Unread</c> is
+    /// cleared by <c>RoomComment.MCCJIBCJEJC</c> (RoomComment.txt:471-493).</summary>
     private static Dictionary<string, object?> ToWire(
         long commentId, long roomId, long authorPlayerId, CommentPayload p, bool unread) => new(StringComparer.Ordinal)
     {
@@ -362,9 +354,7 @@ public class CommentsController(DorkNetDbContext db) : ControllerBase
         ["PositionX"] = p.X,
         ["PositionY"] = p.Y,
         ["PositionZ"] = p.Z,
-        ["IsUnread"]  = unread,
         ["Unread"]    = unread,
-        ["IsNew"]     = unread,
     };
 
     // ── Storage helpers ──────────────────────────────────────────────────

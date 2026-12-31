@@ -55,6 +55,10 @@ What the 2023 client gets here that the 2020 branches don't have:
 - **CircuitsV2 limits** served as gameconfig and lifted well past retail
   (network budgets, chips, compute, cloud values, ink):
   [docs/recroom-2023-circuitsv2-limits.md](docs/recroom-2023-circuitsv2-limits.md).
+- **A/B tests**: the unfinished and alternative features built into the client,
+  switched from the admin panel, or by each player for themselves on the watch
+  (PC clients with the mod):
+  [docs/recroom-2023-split-tests.md](docs/recroom-2023-split-tests.md).
 - **Room shops**: room consumables, room currencies and room keys:
   [docs/recroom-2023-room-consumables.md](docs/recroom-2023-room-consumables.md).
 - **2023 wardrobe**: owned items, color variants keyed by combination GUID,
@@ -320,6 +324,13 @@ mpv. On Quest there's only the soft light.
 jump, when the connection can't keep up, and while the room waits, with how many
 players are ready. This needs mpv too.
 
+**With the old watch.** A game that runs with the watch from before 2022 gets the
+same page in that watch's style, with a **Videos** button on its home page. Lists
+turn over with the arrows at the top right. Subtitles, sound, quality, what's up
+next and the people in the room each have a page of their own, and **Options** has
+the switches: **Everyone can control**, **Stats for nerds** and **Light up the
+room**.
+
 The mod side is on by default, and the library shows only once the server says
 the player may use it. `"WatchVideoPage": false` in `dorknet-clientmod.json`
 turns the page off. Server setup: [`docs/deploy.md`](docs/deploy.md#plex-on-remote-video-players).
@@ -385,12 +396,25 @@ own theme takes over once you're in.
 
 The game has a dark theme that was never finished: styles are missing, and some
 text is dark on dark. The mod gives it complete ones, made in memory from the
-light theme; no game file changes. Pictures, and the few parts the game doesn't
-theme, keep their colours. The colours are three tables at the top of
+light theme; no game file changes. Pictures, and most of the few parts the game
+doesn't theme, keep their colours; the home page's backdrop and icon cards get
+matching ones. The colours are three tables at the top of
 `DorkNet.ClientMod/DarkMode.cs`.
 
 PC only for now. `"DarkMode": false` in `dorknet-clientmod.json` takes the
 choice away, and the title pages get the game's own colours back.
+
+### The old login screen
+
+**Settings > Visuals > Login screen** (**Settings > Experience** on the old watch)
+chooses what you see before you log in, from the next time on: the game's own
+screen, or the 3D one from before spring 2021, a dark stage with the logo in a
+spotlight, the old menu and the old music. Pages it never had, such as making an
+account or a new password, are shown as they are, and if anything goes wrong the
+new screen comes back. Flat screens only: in VR the new one stays.
+
+Its logo is DorkNet's in 3D. `tools/build-logo-3d.py` makes it from the website's
+`dorknet.svg`.
 
 ### DorkNet's logo instead of Rec Room's
 
@@ -408,6 +432,86 @@ same folder; SteamVR looks for those names. `"DorkNetLogo": false` in
 The full PC client (`tools/build_pc.py client`) also has DorkNet's icon on the
 game's exe. To put it on a client you already have, close the game and run
 `py -3 tools/patch_icon.py path/to/RecRoom.exe`.
+
+### A/B tests
+
+The client ships with dozens of A/B tests, normally all on their built-in
+defaults. The mod lets the server's admins set them (admin **Settings →
+A/B tests**); with none set the game behaves as it always did. Changes apply
+the next time the game starts. The server needs a certificate Windows trusts:
+`"EnableTlsTrustBypass"` doesn't cover these requests, and if they fail the
+defaults stay.
+
+Players can override them for themselves on the watch, under **Settings → A/B
+tests**. Tests are grouped by area, with a search field, and a last tab lists
+what you changed, with a button to reset it all. "Default" (or "Server", when an
+admin set that one) goes back. Some changes show when you open a page again;
+others, like the watch's layout, only after you restart the game, and the page
+says so once you've changed something. Tests that change signing in can only be
+set by admins.
+
+The game has an old watch, with 3D menus, and a new one. **Old or new watch**,
+at the top of the "Watch and home" tab, switches everything that belongs to one
+of them together. This version of the game has only a few of the old watch's
+pages left, so the mod brings back the rest; see below.
+
+Your choices are kept in `UserData\dorknet-tests.json` and nowhere else, so
+they apply to everyone who plays on that PC. If one breaks the watch, close the
+game and delete that file.
+
+Set `"SplitTests": false` in `dorknet-clientmod.json` to turn off both the
+server's values and the page. The Quest build doesn't have this yet.
+
+### Small repairs, and no usage tracking
+
+Always on in the PC mod:
+
+- **No usage tracking.** The game's usage statistics, its record of
+  A/B tests, its reports to `data/event` and `data/heartbeat`, Gamesight and
+  Unity's statistics and crash reports are stopped where they start. No DorkNet
+  server reads them, and writing their queue to disk held the game still for up
+  to half a second. One report is left: Gamesight's "App Launch" at the start. It
+  goes to the DorkNet server you play on, which does nothing with it.
+- Making a room while you stand in one whose circuits didn't load no longer ends
+  in "Unknown error" although the room was made.
+- Codes and links that take you somewhere, friend codes among them, also work
+  once the game is running.
+- The ban screen and the board in the dorm name the ban appeal button instead of
+  Rec Room's support site, and **Create Account** works again on a computer whose
+  ban is over.
+- **Import Room Bans** lists your other rooms, not only the one you are in.
+- A limited time event's reward shows a present instead of a white tile, and the
+  list of rooms at the end of the welcome tour loads completely.
+- The game's texts say DorkNet instead of RecNet, in every language
+  (`"DorkNetLogo": false` keeps RecNet).
+
+### The old watch's menus
+
+With the old watch, the mod shows its menus the way they looked in 2022, with
+what the 2023 game can do added to them: Home, Play and room pages, room settings
+and room shops, People, profiles and your own page, Chat, Clubs, Events, Store,
+Backpack, wardrobe, Photos, Create and your creations, Challenges, codes,
+Notifications, announcements, reporting and Settings. The few pages it has none
+for open as new ones, and so does a menu that keeps failing.
+
+What you buy in the old store comes in a gift box in front of you, as it used to:
+the item is yours once you open it, and an unopened box waits for you in the next
+room.
+
+The menus' texts are in English. Pick the old watch in **Settings → A/B tests →
+Watch and home**, or as the server's admin for everyone. PC only: on Quest the old
+watch has the video page, but not these menus.
+
+### The old Maker Pen menus
+
+With a Maker Pen in your hand, **F7** opens and closes the old palette, and **F6**
+swaps the small menu on the pen for the old one and back. The game still has both,
+but nothing opens them any more and parts of them had broken. The mod repairs the
+tabs, adds a **Shapes** page in place of the one that was removed, and puts the
+new menu's settings on the old **Settings** tab.
+
+`"OldMakerPen": false` in `dorknet-clientmod.json` turns the keys off. PC only,
+and only with a keyboard.
 
 ### RRO quest team size (opt-in)
 

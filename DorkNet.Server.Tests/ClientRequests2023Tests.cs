@@ -62,6 +62,37 @@ public sealed class ClientRequests2023Tests(DorkNetServerFactory factory) : ICla
         Assert.Equal(status == 200 ? 2 : 0, (await player.GetAsync("api", "api/messages/v2/get")).Body.GetArrayLength());
     }
 
+    [Fact]
+    public async Task A_setting_that_becomes_empty_is_deleted()
+    {
+        using var player = await TestPlayer.SignInAsync(factory);
+        await player.FormAsync(HttpMethod.Put, "playersettings", "playersettings", ("key", "Test.Setting"), ("value", "1"));
+        // The game repeats this one forever while it fails, also for what was never stored.
+        foreach (var _ in new[] { 1, 2 })
+            Assert.Equal(200, (await player.FormAsync(HttpMethod.Delete, "playersettings", "playersettings", ("key", "Test.Setting"), ("value", ""))).Status);
+
+        var (_, settings) = await player.GetAsync("playersettings", "playersettings");
+        Assert.DoesNotContain(settings.EnumerateArray(), s => Prop(s, "Key").GetString() == "Test.Setting");
+    }
+
+    [Fact]
+    public async Task The_inbox_holds_what_a_player_got_and_not_what_they_sent()
+    {
+        using var sender = await TestPlayer.SignInAsync(factory);
+        using var player = await TestPlayer.SignInAsync(factory);
+        for (var start = 0; start < 3; start++)
+            await sender.JsonAsync(HttpMethod.Post, "api", "api/messages/v1/sendMultiple",
+                new { ToPlayerIds = new[] { player.Id }, Type = 20, Data = "" });
+        await sender.FormAsync(HttpMethod.Post, "api", "api/messages/v2/send",
+            ("ToPlayerId", player.Id), ("Type", 10), ("Data", ""));
+
+        async Task<List<int>> Inbox(TestPlayer whose) => (await whose.GetAsync("api", "api/messages/v2/get")).Item2
+            .EnumerateArray().Where(m => Prop(m, "FromPlayerId").GetInt64() == sender.Id)
+            .Select(m => Prop(m, "Type").GetInt32()).Order().ToList();
+        Assert.Equal([10, 20], await Inbox(player)); // "is online" is kept once
+        Assert.Empty(await Inbox(sender));
+    }
+
     // ── Chat ─────────────────────────────────────────────────────────────
 
     [Fact]
@@ -115,7 +146,7 @@ public sealed class ClientRequests2023Tests(DorkNetServerFactory factory) : ICla
     [Theory]
     [InlineData(0, 40, 2)]   // can't afford it
     [InlineData(100, 1, 6)]  // the tile showed an old price
-    [InlineData(100, 40, 0)]
+    [InlineData(100, 36, 0)] // 40 with the member discount
     public async Task Buying_says_why_when_it_did_not_happen(long balance, int shownPrice, int reason)
     {
         using var player = await TestPlayer.SignInAsync(factory);
@@ -128,8 +159,8 @@ public sealed class ClientRequests2023Tests(DorkNetServerFactory factory) : ICla
             new { StorefrontType = 1, CurrencyType = 2, PurchasableItemId = item.Id, RequestedPrice = shownPrice });
 
         Assert.Equal((200, reason), (status, Prop(Prop(body, "BalanceUpdates")[0], "UpdateResponse").GetInt32()));
-        Assert.Equal(reason == 0, await factory.DbAsync(db => db.PlayerInventory.AnyAsync(i => i.PlayerId == player.Id && i.ItemSlug == slug)));
-        Assert.Equal(reason == 0 ? balance - 40 : balance, await BalanceAsync(player));
+        Assert.Equal(reason == 0, await factory.DbAsync(db => db.GiftPackages.AnyAsync(g => g.RecipientPlayerId == player.Id && g.SourceStoreItemId == item.Id)));
+        Assert.Equal(reason == 0 ? balance - 36 : balance, await BalanceAsync(player));
     }
 
     [Fact]

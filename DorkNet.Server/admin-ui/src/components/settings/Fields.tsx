@@ -56,19 +56,6 @@ export function NumberField({ label, hint, code, value, onChange, min, max, whol
   );
 }
 
-export function JsonField({ label, code, value, onChange }: { label: string; code: string; value: string; onChange: (value: string) => void }) {
-  let valid = true;
-  try { JSON.parse(value); } catch { valid = false; }
-  return (
-    <label className="block">
-      <span className="label mb-1 block">{label}</span>
-      <textarea className="input min-h-28 font-mono text-xs" value={value} onChange={e => onChange(e.target.value)} spellCheck={false} aria-invalid={!valid} />
-      {!valid && <span className="mt-1 block text-[13px] text-danger">This isn't valid JSON.</span>}
-      <Code>{code}</Code>
-    </label>
-  );
-}
-
 export function Code({ children }: { children: React.ReactNode }) {
   return <span className="mt-0.5 block break-all font-mono text-xs text-ink-400">{children}</span>;
 }

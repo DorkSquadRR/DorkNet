@@ -32,13 +32,13 @@ namespace DorkNet.Server.Controllers.API.Subscriptions;
 /// toast (format literals at <c>IKMMOCKDKAF.txt:6663</c> and the DELETE's
 /// matching continuation).
 ///
-/// Neither response body is parsed: the client's continuation is a bare
-/// <c>Func&lt;IPCJLCNIBEG&lt;Int64&gt;, …&gt;</c> whose only use is the
-/// success/failure branch, after which it invalidates its subscription cache
-/// and re-reads <c>subscription/mine/member</c> + <c>subscription/details</c>.
-/// Any 2xx is therefore sufficient — but the reads it follows up with must
-/// reflect the write, which is why these handlers touch BOTH subscription
-/// tables (see <see cref="Subscribe"/>).
+/// Both answers are read: subscribing as <c>IPCJLCNIBEG&lt;Int64&gt;</c>, a
+/// wrapped number (<c>IKMMOCKDKAF.txt</c> BDJCLAGIHBN, instr 134-152, the same
+/// reader as the new announcement's id), unsubscribing as a plain RecNetResult.
+/// An empty 200 is "Response was empty" and the player sees that it failed,
+/// though they are subscribed. Then the client re-reads
+/// <c>subscription/mine/member</c> and <c>subscription/details</c>, which must
+/// reflect the write; so both subscription tables are touched.
 /// </summary>
 [ApiController]
 [Authorize]
@@ -67,23 +67,8 @@ public class SubscriptionsController(
     /// <summary>
     /// POST <c>/subscription/{accountId}</c> — subscribe to a creator.
     ///
-    /// Writes two rows, because the 2023 client's post-subscribe refresh reads
-    /// two differently-sourced endpoints and both have to agree:
-    ///   * <see cref="DorkNetDbContext.Subscriptions"/> (player→player) is what
-    ///     <c>subscription/details/{id}</c>, <c>subscription/subscriberCount/{id}</c>,
-    ///     <c>subscription/top/creators/today</c> and the PlayerState reputation
-    ///     aggregate all count. This is the canonical row.
-    ///   * <see cref="DorkNetDbContext.ClubSubscriptions"/> is what
-    ///     <c>subscription/mine/member</c> and
-    ///     <c>announcements/v2/subscription/mine/unread</c> read. A creator's
-    ///     "creator club" is the club they own (same resolution
-    ///     <c>subscription/details</c> uses for its <c>ClubId</c> field — oldest
-    ///     id wins), so when the target owns one we mirror the subscription
-    ///     there too. Without the mirror the subscribe succeeds but the
-    ///     creator never appears in the client's own subscribed list and the
-    ///     button flips straight back to "Subscribe" on the next cache refresh.
-    /// Creators with no club get only the canonical row, which is all their
-    /// profile card reads.
+    /// The post-subscribe refresh reads the subscription and the creator's club;
+    /// <see cref="ClubService.SubscribeToCreatorAsync"/> writes both.
     ///
     /// Idempotent: re-subscribing is a 200 no-op rather than a unique-index
     /// violation (both tables carry a unique pair index).
@@ -99,37 +84,7 @@ public class SubscriptionsController(
         var targetExists = await db.Players.AnyAsync(p => p.Id == accountId);
         if (!targetExists) return NotFound(new { Error = "account_not_found" });
 
-        var changed = false;
-
-        var existing = await db.Subscriptions.FirstOrDefaultAsync(
-            s => s.SubscriberPlayerId == me && s.TargetPlayerId == accountId);
-        if (existing is null)
-        {
-            db.Subscriptions.Add(new SubscriptionEntity
-            {
-                SubscriberPlayerId = me,
-                TargetPlayerId = accountId,
-            });
-            changed = true;
-        }
-
-        var creatorClubId = await CreatorClubIdAsync(accountId);
-        if (creatorClubId != 0)
-        {
-            var existingClub = await db.ClubSubscriptions.FirstOrDefaultAsync(
-                s => s.PlayerId == me && s.ClubId == creatorClubId);
-            if (existingClub is null)
-            {
-                db.ClubSubscriptions.Add(new ClubSubscriptionEntity
-                {
-                    ClubId = creatorClubId,
-                    PlayerId = me,
-                });
-                changed = true;
-            }
-        }
-
-        if (changed) await db.SaveChangesAsync();
+        var clubId = await clubs.SubscribeToCreatorAsync(me, accountId);
 
         // roomId is pure attribution — "which room was this creator discovered
         // in". There is no column for it on SubscriptionEntity and this pass
@@ -142,7 +97,7 @@ public class SubscriptionsController(
                 me, accountId, req.RoomId);
         }
 
-        return Ok();
+        return RecNetResults.Value(clubId);
     }
 
     /// <summary>
@@ -162,36 +117,10 @@ public class SubscriptionsController(
     [HttpDelete("/subscription/{accountId:long}")]
     public async Task<IActionResult> Unsubscribe(long accountId)
     {
-        var me = Me;
-
-        var row = await db.Subscriptions.FirstOrDefaultAsync(
-            s => s.SubscriberPlayerId == me && s.TargetPlayerId == accountId);
-        if (row is not null) db.Subscriptions.Remove(row);
-
-        var creatorClubId = await CreatorClubIdAsync(accountId);
-        if (creatorClubId != 0)
-        {
-            var clubRow = await db.ClubSubscriptions.FirstOrDefaultAsync(
-                s => s.PlayerId == me && s.ClubId == creatorClubId);
-            if (clubRow is not null) db.ClubSubscriptions.Remove(clubRow);
-        }
-
-        await db.SaveChangesAsync();
+        await clubs.UnsubscribeFromCreatorAsync(Me, accountId);
         // The client reads this body as DJMHAFPGLLN, the {success,error}
         // RecNetResult (FGLDKEJLAKB<DJMHAFPGLLN> at IKMMOCKDKAF.txt LPFOPPHGDHG,
         // instr 098) — answer in that shape rather than an empty 200.
         return RecNetResults.Ok();
-    }
-
-    /// <summary>
-    /// The club id <c>subscription/details/{accountId}</c> reports as the
-    /// creator's <c>ClubId</c>: the oldest live club the account owns, or 0
-    /// when they own none. Kept byte-identical to that handler's resolution so
-    /// subscribing writes the row the details card points the player at.
-    /// </summary>
-    private async Task<long> CreatorClubIdAsync(long accountId)
-    {
-        var created = await clubs.CreatedByAsync(accountId);
-        return created.Count > 0 ? created.Min(c => c.Id) : 0L;
     }
 }

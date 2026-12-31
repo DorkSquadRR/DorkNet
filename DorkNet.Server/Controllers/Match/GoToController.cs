@@ -37,13 +37,17 @@ public class GoToController(
     PlayerPresenceService presence,
     PrivateInstanceService privateInstances,
     RoomService rooms,
+    ClubService clubs,
+    PlayerEventService events,
+    RoomCapacityService capacity,
+    RoomEntryService entry,
+    PartyFollowService party,
     DorkNet.Server.Data.DorkNetDbContext db,
     NotificationService notifications,
     SystemNotificationService systemNotifications,
     JoinTimeoutService joinTimeouts,
     ServerSettingsService serverSettings,
     PresenceBroadcastService presenceFanout,
-    RoomEntryService entry,
     ILogger<GoToController> logger) : ControllerBase
 {
     [HttpPost("/goto/room/{roomName}")]
@@ -68,7 +72,7 @@ public class GoToController(
         // Party members the watch wants to bring along (added as repeated
         // `AdditionalPlayerIds` form fields by RecNet.Matchmaking — verified
         // at Matchmaking.txt:5798-5806). Each gets a follow invite once the
-        // leader's new instance is built. See NotifyAdditionalPlayersAsync.
+        // leader's new instance is built. See PartyFollowService.
         [FromForm(Name = "AdditionalPlayerIds")] List<long>? additionalPlayerIds = null)
     {
         // Unknown room name shouldn't silently drop the player into a
@@ -81,24 +85,22 @@ public class GoToController(
         if (!roomName.Equals("DormRoom", StringComparison.OrdinalIgnoreCase))
         {
             var exists = await rooms.GetByNameAsync(roomName);
-            if (exists is null)
+            if (exists is not { State: 0 })
             {
-                logger.LogWarning("[goto] unknown room name='{Name}' — returning RoomDoesNotExist", roomName);
+                logger.LogWarning("[goto] unknown room name='{Name}' — returning NoSuchRoom", LogText.OneLine(roomName));
                 return Ok(new MatchmakingResponseDto
                 {
-                    // 4 = RoomDoesNotExist on
-                    // RecNet.Matchmaking.CreateModifyRoomStatus enum.
                     // The watch reads ErrorCode != 0 and surfaces the
                     // standard "Room not found" toast.
-                    ErrorCode = 4,
+                    ErrorCode = (int)MatchmakingError.NoSuchRoom,
                     RoomInstance = null,
                 });
             }
         }
         var resp = await BuildResponseAsync(roomName);
-        await ApplyNewInstanceAsync(resp, subRoomId: 0, createPrivateInstance, joinMode);
+        await ApplyNewInstanceAsync(resp, await EnterAsync(resp), createPrivateInstance, joinMode);
         await RecordResponseAsync(resp);
-        await NotifyAdditionalPlayersAsync(additionalPlayerIds, resp);
+        await party.BringAsync(this.CurrentPlayerId(), additionalPlayerIds, resp.RoomInstance);
         return Ok(resp);
     }
 
@@ -219,6 +221,7 @@ public class GoToController(
         // photon match" (photonRoomId differs → leave/rejoin →
         // SceneLoaded events that ultimately dismiss the dialog).
         ApplySubRoomMutation(resp, subId, subRoomName, subLocation, subDataBlob);
+        await LimitAsync(resp);
 
         // Private/new-instance mutation goes AFTER sub-room mutation so the
         // PhotonRoomId we register includes the _sub{N} suffix as its
@@ -227,7 +230,7 @@ public class GoToController(
         await ApplyNewInstanceAsync(resp, subRoomId: subId, createPrivateInstance, joinMode);
 
         await RecordResponseAsync(resp);
-        await NotifyAdditionalPlayersAsync(additionalPlayerIds, resp);
+        await party.BringAsync(this.CurrentPlayerId(), additionalPlayerIds, resp.RoomInstance);
         return Ok(resp);
     }
 
@@ -257,8 +260,35 @@ public class GoToController(
         resp.RoomInstance.Name = subRoomName;
         resp.RoomInstance.SubRoomId = subId;
         if (subLocation is not null) resp.RoomInstance.Location = subLocation;
-        if (!string.IsNullOrEmpty(subDataBlob)) resp.RoomInstance.DataBlob = subDataBlob;
+        // An empty name is a sub-room nobody saved yet, not the first one's save.
+        if (subDataBlob is not null) resp.RoomInstance.DataBlob = subDataBlob;
         resp.RoomInstance.SubRoomUnityAssetId = subRoomUnityAssetId ?? string.Empty;
+    }
+
+    /// <summary>For joins that don't name a sub-room: moves the response to the
+    /// first one the owner lets players start in ("Entry subroom" in the room
+    /// settings). Without any, such as in a private room nobody changed, that
+    /// is the room's first one. Returns its OrderIndex.</summary>
+    private async Task<long> EnterAsync(MatchmakingResponseDto resp)
+    {
+        if (resp.RoomInstance is not { } instance) return 0;
+        var accessibility = await db.Rooms.Where(r => r.Id == instance.RoomId).Select(r => r.Accessibility).FirstOrDefaultAsync();
+        var scenes = await db.RoomScenes.AsNoTracking()
+            .Where(s => s.RoomId == instance.RoomId)
+            .OrderBy(s => s.OrderIndex)
+            .ToListAsync();
+        var first = scenes.FirstOrDefault(s => s.WireAccessibility(accessibility) != 0);
+        if (first is { OrderIndex: not 0 })
+            ApplySubRoomMutation(resp, first.OrderIndex, first.Name, first.RoomSceneLocationId, first.DataBlobName, first.StudioUnityAssetId);
+        await LimitAsync(resp);
+        return first?.OrderIndex ?? 0;
+    }
+
+    /// <summary>The place holds what its owner set for the sub-room.</summary>
+    private async Task LimitAsync(MatchmakingResponseDto resp)
+    {
+        if (resp.RoomInstance is { } instance)
+            instance.MaxCapacity = await capacity.InstanceLimitAsync(instance.RoomId, instance.SubRoomId, instance.MaxCapacity);
     }
 
     /// <summary>POST <c>match.*/matchmake/room/{roomId}</c> — the 2023
@@ -283,18 +313,18 @@ public class GoToController(
         [FromForm(Name = "AdditionalPlayerIds")] List<long>? additionalPlayerIds = null)
     {
         var room = await rooms.GetByIdAsync(roomId);
-        if (room is null)
+        if (room is not { State: 0 })
         {
-            logger.LogWarning("[matchmake-room] unknown roomId={RoomId} — returning RoomDoesNotExist", roomId);
-            // 4 = RoomDoesNotExist (CreateModifyRoomStatus); watch shows
-            // its standard "room not found" toast instead of softlocking.
-            return Ok(new MatchmakingResponseDto { ErrorCode = 4, RoomInstance = null });
+            logger.LogWarning("[matchmake-room] unknown roomId={RoomId} — returning NoSuchRoom", roomId);
+            // The watch shows its standard "room not found" toast instead
+            // of softlocking.
+            return Ok(new MatchmakingResponseDto { ErrorCode = (int)MatchmakingError.NoSuchRoom, RoomInstance = null });
         }
 
         var resp = await BuildResponseAsync(room.Name);
-        await ApplyNewInstanceAsync(resp, subRoomId: 0, createPrivateInstance, joinMode);
+        await ApplyNewInstanceAsync(resp, await EnterAsync(resp), createPrivateInstance, joinMode);
         await RecordResponseAsync(resp);
-        await NotifyAdditionalPlayersAsync(additionalPlayerIds, resp);
+        await party.BringAsync(this.CurrentPlayerId(), additionalPlayerIds, resp.RoomInstance);
         logger.LogInformation(
             "[matchmake-room] player={Player} roomId={RoomId} name={Name} instance={Instance} photon={Photon}",
             this.CurrentPlayerId(), roomId, room.Name,
@@ -324,16 +354,36 @@ public class GoToController(
         // OrderIndex.
         subRoomId = RoomSceneIds.ToOrderIndex(subRoomId);
         var room = await rooms.GetByIdAsync(roomId);
-        if (room is null)
+        if (room is not { State: 0 })
         {
             logger.LogWarning(
-                "[matchmake-room] unknown roomId={RoomId} (sub={Sub}) — returning RoomDoesNotExist",
+                "[matchmake-room] unknown roomId={RoomId} (sub={Sub}) — returning NoSuchRoom",
                 roomId, subRoomId);
-            return Ok(new MatchmakingResponseDto { ErrorCode = 4, RoomInstance = null });
+            return Ok(new MatchmakingResponseDto { ErrorCode = (int)MatchmakingError.NoSuchRoom, RoomInstance = null });
         }
 
         var resp = await BuildResponseAsync(room.Name);
 
+        await MoveToSubRoomAsync(resp, subRoomId);
+
+        // The doors inside an event lead to the event's own copy of the next
+        // sub-room, or its guests would scatter over the room's normal ones.
+        if (joinMode == 0 && !createPrivateInstance
+            && this.CurrentPlayerId() is long guest
+            && presence.GetRoom(guest) is { EventId: > 0 } here && here.RoomId == room.Id
+            && await db.PlayerEvents.AsNoTracking().FirstOrDefaultAsync(e => e.Id == here.EventId) is { } evt)
+            events.Enter(resp.RoomInstance, evt, guest, number: PlayerEventService.Number(here));
+        else
+            await ApplyNewInstanceAsync(resp, subRoomId: subRoomId, createPrivateInstance, joinMode);
+        await RecordResponseAsync(resp, clientJoinData);
+        await party.BringAsync(this.CurrentPlayerId(), additionalPlayerIds, resp.RoomInstance);
+        return Ok(resp);
+    }
+
+    /// <summary>Points a response for a room at one of its sub-rooms, by
+    /// <see cref="RoomSceneEntity.OrderIndex"/>.</summary>
+    private async Task MoveToSubRoomAsync(MatchmakingResponseDto resp, long subRoomId)
+    {
         if (subRoomId != 0)
         {
             var scene = await db.RoomScenes.AsNoTracking()
@@ -348,7 +398,7 @@ public class GoToController(
             {
                 logger.LogInformation(
                     "[matchmake-subroom] {Room}/{Sub} → scene '{Name}' loc={Loc} blob={Blob} unityAsset={UnityAsset}",
-                    roomId, subRoomId, scene.Name, scene.RoomSceneLocationId, scene.DataBlobName, scene.StudioUnityAssetId);
+                    resp.RoomInstance.RoomId, subRoomId, scene.Name, scene.RoomSceneLocationId, scene.DataBlobName, scene.StudioUnityAssetId);
                 ApplySubRoomMutation(
                     resp,
                     subRoomId,
@@ -363,18 +413,14 @@ public class GoToController(
                 logger.LogWarning(
                     "[matchmake-subroom] {Room}/{Sub} — no RoomScenes row with that OrderIndex; " +
                     "forking ids onto the lobby scene so the watch still transitions",
-                    roomId, subRoomId);
+                    resp.RoomInstance.RoomId, subRoomId);
                 // Reuse the lobby location/blob (sub-scene won't differ
                 // visually) but still fold subId in so the watch leaves
                 // the current match instead of softlocking.
                 ApplySubRoomMutation(resp, subRoomId, resp.RoomInstance.Name, null, null);
             }
         }
-
-        await ApplyNewInstanceAsync(resp, subRoomId: subRoomId, createPrivateInstance, joinMode);
-        await RecordResponseAsync(resp, clientJoinData);
-        await NotifyAdditionalPlayersAsync(additionalPlayerIds, resp);
-        return Ok(resp);
+        await LimitAsync(resp);
     }
 
     /// <summary>Per-sub-room scene location overrides for baked
@@ -425,28 +471,63 @@ public class GoToController(
     [HttpPost("/goto/event/{eventId:long}")]
     // 2023 rename goto/event → matchmake/event (RecNet.Matchmaking HHDMGIMLBKF).
     [HttpPost("/matchmake/event/{eventId:long}")]
-    public async Task<ActionResult<MatchmakingResponseDto>> GoToEvent(long eventId)
+    public async Task<ActionResult<MatchmakingResponseDto>> GoToEvent(
+        long eventId,
+        [FromForm(Name = "JoinMode")] int joinMode = 0,
+        [FromForm(Name = "AdditionalPlayerIds")] List<long>? additionalPlayerIds = null)
     {
-        // Matchmake the caller into the event's host room. Falls back to
-        // the dorm if the event is unknown or has no room set.
-        var roomId = await db.PlayerEvents.AsNoTracking()
-            .Where(e => e.Id == eventId)
-            .Select(e => (long?)e.RoomId)
-            .FirstOrDefaultAsync();
-        string? roomName = null;
-        if (roomId is long rid && rid > 0)
-            roomName = await db.Rooms.AsNoTracking()
-                .Where(r => r.Id == rid)
-                .Select(r => r.Name)
-                .FirstOrDefaultAsync();
+        var caller = this.RequireCurrentPlayerId();
+        if (await db.PlayerEvents.AsNoTracking().FirstOrDefaultAsync(e => e.Id == eventId) is not { } evt)
+            return No(MatchmakingError.NoSuchGame);
+        if (await events.CanEnterAsync(evt, caller) is not MatchmakingError.Success and var why) return No(why);
+        if (await RefusalAsync(evt.RoomId) is not MatchmakingError.Success and var notHere) return No(notHere);
 
-        var resp = await BuildResponseAsync(
-            string.IsNullOrWhiteSpace(roomName) ? "DormRoom" : roomName);
-        // joinMode 0 is a no-op for public rooms; it only funnels private
-        // rooms into their single per-subroom instance.
-        await ApplyNewInstanceAsync(resp, subRoomId: 0, createPrivateInstance: false, joinMode: 0);
+        var room = await rooms.GetByIdAsync(evt.RoomId);
+        var resp = await BuildResponseAsync(room!.Name);
+        if (evt.SubRoomId is long sub) await MoveToSubRoomAsync(resp, RoomSceneIds.ToOrderIndex(sub));
+        else await EnterAsync(resp);
+
+        // Going to a multi-instance event alone or with a party: a private copy
+        // of the room, by the same rules as anywhere else.
+        if (joinMode == 2) await ApplyNewInstanceAsync(resp, resp.RoomInstance.SubRoomId, createPrivateInstance: true, joinMode);
+        else if (!events.Enter(resp.RoomInstance, evt, caller, newInstance: joinMode == 1)) return No(MatchmakingError.EventIsFull);
         await RecordResponseAsync(resp);
+        await party.BringAsync(this.CurrentPlayerId(), additionalPlayerIds, resp.RoomInstance);
+        logger.LogInformation(
+            "[goto-event] player={Player} event={Event} → instance={Instance} photon={Photon}",
+            caller, eventId, resp.RoomInstance?.RoomInstanceId, resp.RoomInstance?.PhotonRoomId);
         return Ok(resp);
+    }
+
+    /// <summary>Why the caller may not enter the room; Success when they may.
+    /// <c>BypassMovementModeRestriction</c> comes with every request and is true
+    /// once the player said they want in although they move differently.</summary>
+    private async Task<MatchmakingError> RefusalAsync(long roomId)
+    {
+        if (this.CurrentPlayerId() is not long player) return MatchmakingError.Success;
+        var bypass = Request.HasFormContentType
+            && bool.TryParse((await Request.ReadFormAsync())["BypassMovementModeRestriction"], out var asked) && asked;
+        return await entry.CheckAsync(roomId, player, bypass);
+    }
+
+    private ActionResult No(MatchmakingError why) => Ok(new MatchmakingResponseDto { ErrorCode = (int)why, RoomInstance = null });
+
+    /// <summary>Into an instance somebody is in. An event's asks the event who
+    /// may come.</summary>
+    private async Task<MatchmakingResponseDto> JoinLiveAsync(RoomInstanceDto instance, IReadOnlyCollection<long> players)
+    {
+        var caller = this.CurrentPlayerId() ?? 0;
+        var why = MatchmakingError.Success;
+        if (instance.EventId > 0)
+            why = await db.PlayerEvents.AsNoTracking().FirstOrDefaultAsync(e => e.Id == instance.EventId) is { } evt
+                ? await events.CanEnterAsync(evt, caller)
+                : MatchmakingError.NoSuchGame;
+        if (why == MatchmakingError.Success && instance.MaxCapacity > 0
+            && players.Count >= instance.MaxCapacity && !players.Contains(caller))
+            why = instance.EventId > 0 ? MatchmakingError.EventIsFull : MatchmakingError.InsufficientSpace;
+        return why == MatchmakingError.Success
+            ? new MatchmakingResponseDto { ErrorCode = 0, RoomInstance = CloneRoomInstance(instance) }
+            : new MatchmakingResponseDto { ErrorCode = (int)why, RoomInstance = null };
     }
 
     [HttpPost("/goto/club/{clubId:long}")]
@@ -454,33 +535,22 @@ public class GoToController(
     [HttpPost("/matchmake/club/{clubId:long}")]
     public async Task<ActionResult<MatchmakingResponseDto>> GoToClub(long clubId)
     {
-        var club = await db.Clubs.AsNoTracking().FirstOrDefaultAsync(c => c.Id == clubId);
-        if (club is null)
-        {
-            return Ok(new MatchmakingResponseDto
-            {
-                ErrorCode = 4,
-                RoomInstance = new RoomInstanceDto(),
-            });
-        }
+        if (await clubs.GetByIdAsync(clubId) is not { } club) return No(MatchmakingError.NoSuchClub);
+        var caller = this.RequireCurrentPlayerId();
+        var membership = await clubs.MembershipTypeAsync(club, caller);
+        if (membership == ClubService.MembershipTypeBanned) return No(MatchmakingError.BannedFromClub);
 
-        // Land in the club's clubhouse room when it has one set; otherwise
-        // fall back to the Rec Center. Either way the response carries the
-        // ClubId so the watch's club UI knows which club it matchmade for.
-        string roomName = "RecCenter";
-        if (club.ClubhouseRoomId is long clubhouseId && clubhouseId > 0)
-        {
-            var name = await db.Rooms.AsNoTracking()
-                .Where(r => r.Id == clubhouseId)
-                .Select(r => r.Name)
-                .FirstOrDefaultAsync();
-            if (!string.IsNullOrWhiteSpace(name)) roomName = name;
-        }
+        var clubhouse = club.ClubhouseRoomId is long id ? await rooms.GetByIdAsync(id) : null;
+        if (clubhouse is not { State: 0 }) return No(MatchmakingError.ClubHasNoClubhouse);
 
-        var resp = await BuildResponseAsync(roomName);
-        resp.RoomInstance!.ClubId = club.Id;
+        var resp = await BuildResponseAsync(clubhouse.Name);
         // Funnel private clubhouse rooms into their single instance.
-        await ApplyNewInstanceAsync(resp, subRoomId: 0, createPrivateInstance: false, joinMode: 0);
+        await ApplyNewInstanceAsync(resp, await EnterAsync(resp), createPrivateInstance: false, joinMode: 0);
+        // Turned away from a private clubhouse: say what would help.
+        if (resp.ErrorCode == (int)MatchmakingError.NoSuchRoom && membership < ClubService.MembershipTypeMember)
+            return No(MatchmakingError.NotAMemberOfClub);
+        // The club's pages in the watch go by this.
+        if (resp.RoomInstance is not null) resp.RoomInstance.ClubId = club.Id;
         await RecordResponseAsync(resp);
         return Ok(resp);
     }
@@ -502,23 +572,36 @@ public class GoToController(
         {
             return Ok(new MatchmakingResponseDto
             {
-                ErrorCode = 40,
+                ErrorCode = (int)MatchmakingError.RoomInviteExpired,
                 RoomInstance = new RoomInstanceDto(),
             });
         }
 
-        var privateIds = await db.PrivateInstances.AsNoTracking()
+        // The code its host gave it (a meetup's), or else the one it has by itself.
+        var instanceId = await db.PrivateInstances.AsNoTracking()
+            .Where(p => p.RoomCode == code)
             .Select(p => p.Id)
-            .ToListAsync();
-        var instanceId = privateIds.FirstOrDefault(id => RoomCodeService.Generate(id) == code);
+            .FirstOrDefaultAsync();
+        if (instanceId == 0)
+        {
+            var withoutOne = await db.PrivateInstances.AsNoTracking()
+                .Where(p => p.RoomCode == string.Empty)
+                .Select(p => p.Id)
+                .ToListAsync();
+            instanceId = withoutOne.FirstOrDefault(id => RoomCodeService.Generate(id) == code);
+        }
         if (instanceId == 0)
         {
             return Ok(new MatchmakingResponseDto
             {
-                ErrorCode = 40,
+                ErrorCode = (int)MatchmakingError.RoomInviteExpired,
                 RoomInstance = new RoomInstanceDto(),
             });
         }
+
+        // Whoever has the code may come in, like someone who was invited.
+        if (this.CurrentPlayerId() is long callerId && !await privateInstances.CanJoinAsync(instanceId, callerId))
+            await privateInstances.InviteAsync(instanceId, callerId);
 
         var resp = await BuildPrivateInstanceJoinResponseAsync(instanceId);
         await RecordResponseAsync(resp);
@@ -537,7 +620,7 @@ public class GoToController(
         {
             var lowered = value.ToLowerInvariant();
             var room = await db.Rooms.AsNoTracking()
-                .Where(r => r.Accessibility == 2
+                .Where(r => r.State == 0 && r.Accessibility == 2
                             && (r.Name.ToLower().Contains(lowered)
                                 || r.TagsCsv.ToLower().Contains(lowered)))
                 .OrderByDescending(r => r.HotScore)
@@ -547,7 +630,7 @@ public class GoToController(
 
         var resp = await BuildResponseAsync(roomName);
         // Funnel private rooms into their single per-subroom instance.
-        await ApplyNewInstanceAsync(resp, subRoomId: 0, createPrivateInstance: false, joinMode: 0);
+        await ApplyNewInstanceAsync(resp, await EnterAsync(resp), createPrivateInstance: false, joinMode: 0);
         await RecordResponseAsync(resp);
         return Ok(resp);
     }
@@ -656,7 +739,7 @@ public class GoToController(
                 inviteId, callerId);
             return Ok(new MatchmakingResponseDto
             {
-                ErrorCode = 40, // RoomInviteExpired
+                ErrorCode = (int)MatchmakingError.RoomInviteExpired,
                 RoomInstance = new RoomInstanceDto(),
             });
         }
@@ -689,9 +772,12 @@ public class GoToController(
         //   matchmaking path so the recipient lands in the same room
         //   (different instance is fine — public rooms aren't pinned
         //   to one Photon match).
-        var isPrivate = await privateInstances.GetAsync(roomInstanceId.Value) is not null;
+        //   LIVE instance: somebody is still in the one the invite is for,
+        //   an event's or a public room's: into that same one.
+        var isKnown = await privateInstances.GetAsync(roomInstanceId.Value) is not null
+            || await events.FindInstanceAsync(roomInstanceId.Value) is { } live && (live.Room.EventId > 0 || !live.Room.IsPrivate);
         MatchmakingResponseDto resp;
-        if (isPrivate)
+        if (isKnown)
         {
             resp = await BuildPrivateInstanceJoinResponseAsync(roomInstanceId.Value);
         }
@@ -716,7 +802,7 @@ public class GoToController(
                 resp = await BuildResponseAsync(roomName);
                 // Private rooms pin to their single per-subroom instance so
                 // the invitee lands with the inviter, not in a parallel copy.
-                await ApplyNewInstanceAsync(resp, subRoomId: 0, createPrivateInstance: false, joinMode: 0);
+                await ApplyNewInstanceAsync(resp, await EnterAsync(resp), createPrivateInstance: false, joinMode: 0);
             }
         }
         else
@@ -737,6 +823,9 @@ public class GoToController(
     private async Task<MatchmakingResponseDto> BuildPrivateInstanceJoinResponseAsync(long roomInstanceId)
     {
         var inst = await privateInstances.GetAsync(roomInstanceId);
+        if (inst is null && await events.FindInstanceAsync(roomInstanceId) is { } live
+            && (live.Room.EventId > 0 || !live.Room.IsPrivate))
+            return await JoinLiveAsync(live.Room, live.PlayerIds);
         if (inst is null)
         {
             logger.LogWarning(
@@ -756,15 +845,10 @@ public class GoToController(
             logger.LogWarning(
                 "[goto-instance] {Id} → caller {Caller} is not on the invite list (owner={Owner}); rejecting",
                 roomInstanceId, callerId, inst.OwnerPlayerId);
-            // MatchmakingErrorCode 26 = RoomInstanceIsPrivate — the
-            // dedicated "you're not invited" error from the
-            // RecNet.Matchmaking+MatchmakingErrorCode enum (verified in
-            // Cpp2IL_CS/.../Matchmaking.cs line 166). Surfaces a clearer
-            // "this is a private match" message on the watch than
-            // 9 = RoomNotJoinable does.
+            // The dedicated "you're not invited" error.
             return new MatchmakingResponseDto
             {
-                ErrorCode = 26,
+                ErrorCode = (int)MatchmakingError.RoomInstanceIsPrivate,
                 RoomInstance = new RoomInstanceDto(),
             };
         }
@@ -863,7 +947,14 @@ public class GoToController(
         {
             resp = await BuildResponseAsync("DormRoom");
         }
-        else if (theirRoom.IsPrivate)
+        // An event says itself who may come, unless somebody closed this
+        // instance of it (roominstance/{id}/markprivate).
+        else if (theirRoom.EventId > 0 && await privateInstances.GetAsync(theirRoom.RoomInstanceId) is null)
+        {
+            var players = (await events.FindInstanceAsync(theirRoom.RoomInstanceId))?.PlayerIds ?? [playerId];
+            resp = await JoinLiveAsync(theirRoom, players);
+        }
+        else if (theirRoom.IsPrivate || await privateInstances.GetAsync(theirRoom.RoomInstanceId) is not null)
         {
             // RoomInstanceId IS the registry key for private matches —
             // generated by PrivateInstanceService.Register. Caller must
@@ -886,7 +977,7 @@ public class GoToController(
                         SystemNotificationService.MessageType.RequestGameInvite, fromPlayerId: requester);
                 return Ok(new MatchmakingResponseDto
                 {
-                    ErrorCode = 26, // RoomInstanceIsPrivate
+                    ErrorCode = (int)MatchmakingError.RoomInstanceIsPrivate,
                     RoomInstance = new RoomInstanceDto(),
                 });
             }
@@ -913,8 +1004,6 @@ public class GoToController(
         await RecordResponseAsync(resp);
         return Ok(resp);
     }
-
-    private ActionResult No(MatchmakingError why) => Ok(new MatchmakingResponseDto { ErrorCode = (int)why, RoomInstance = null });
 
     private static RoomInstanceDto CloneRoomInstance(RoomInstanceDto room) => new()
     {
@@ -949,10 +1038,9 @@ public class GoToController(
     private async Task RecordResponseAsync(MatchmakingResponseDto response, string? clientJoinData = null)
     {
         if (response.RoomInstance is null) return;
-        if (this.CurrentPlayerId() is { } visitor
-            && await entry.CheckAsync(response.RoomInstance.RoomId, visitor) is not MatchmakingError.Success and var why)
+        if (await RefusalAsync(response.RoomInstance.RoomId) is not MatchmakingError.Success and var why)
         {
-            logger.LogInformation("[goto] refused player={Player} room={Room}: {Why}", visitor, response.RoomInstance.RoomId, why);
+            logger.LogInformation("[goto] refused player={Player} room={Room}: {Why}", this.CurrentPlayerId(), response.RoomInstance.RoomId, why);
             response.ErrorCode = (int)why;
             response.RoomInstance = null;
             return;
@@ -1017,89 +1105,6 @@ public class GoToController(
         // cached tuple so the save's own push gets deduplicated → no
         // event → spinner wedges forever. Let the save's push be the
         // first one for any (room, subRoom).
-    }
-
-    /// <summary>Party-follow. When the leader's /goto carries
-    /// <c>AdditionalPlayerIds</c> (party members the watch wants to bring
-    /// along — added as repeated form fields by RecNet.Matchmaking,
-    /// Matchmaking.txt:5798-5806), drop a GameInviteV2 (Type 6) into each
-    /// member's inbox pointing at the leader's freshly-built RoomInstance.
-    /// Mirrors <see cref="MessagesController.SendInvite"/>: registers each
-    /// member on the private instance (so /goto/instance|invite accepts
-    /// them) and pushes a MessageReceived notification carrying
-    /// {inviteId,name,roomInstanceId} so their watch's GameInviteController
-    /// follows via /goto/invite/{inviteId}. Without this the leader travels
-    /// alone and the party silently stays behind — the reported bug. We
-    /// notify ONLY the members, not the leader (unlike SendInvite's
-    /// both-sides chat sync): the leader doesn't want an invite to the room
-    /// they're already entering.</summary>
-    private async Task NotifyAdditionalPlayersAsync(
-        List<long>? additionalPlayerIds, MatchmakingResponseDto resp)
-    {
-        if (additionalPlayerIds is null || additionalPlayerIds.Count == 0) return;
-        if (resp.RoomInstance is null) return;
-        if (this.CurrentPlayerId() is not long leaderId) return;
-
-        var targets = additionalPlayerIds
-            .Where(id => id > 0 && id != leaderId)
-            .Distinct()
-            .ToList();
-        if (targets.Count == 0) return;
-
-        var instance = resp.RoomInstance;
-        var roomName = !string.IsNullOrWhiteSpace(instance.Name) ? instance.Name : "Room";
-
-        foreach (var target in targets)
-        {
-            // Type 6 = RecNet.Message.MessageType.GameInviteV2 — the watch's
-            // GameInviteController turns this into goto/invite/{inviteId}.
-            // First save allocates the Id that BECOMES the inviteId; the
-            // second backfills the JSON Body once we know it (EF identity
-            // columns only populate on SaveChanges).
-            var entry = new MessageEntity
-            {
-                SenderPlayerId = leaderId,
-                RecipientPlayerId = target,
-                Body = string.Empty,
-                Type = 6,
-                RoomId = instance.RoomId,
-            };
-            db.Messages.Add(entry);
-            await db.SaveChangesAsync();
-
-            // Private instances gate joins on the invitee list; register the
-            // member so /goto/instance|invite lets them in. Public rooms have
-            // no registered instance — GoToInvite falls back to the message's
-            // RoomId, so no registration is needed there.
-            if (instance.IsPrivate)
-                await privateInstances.InviteAsync(instance.RoomInstanceId, target, messageId: entry.Id);
-
-            // roomInstanceId MUST be a JSON STRING — LitJson NREs on a >int32
-            // long in the dict cast and aborts the whole Message.Deserialize
-            // (see the detailed note in MessagesController.SendInvite).
-            entry.Body = System.Text.Json.JsonSerializer.Serialize(new
-            {
-                inviteId = entry.Id,
-                name = roomName,
-                roomInstanceId = instance.RoomInstanceId.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            });
-            await db.SaveChangesAsync();
-
-            var dto = new MessagesController.MessageDto(
-                Id: entry.Id,
-                FromPlayerId: entry.SenderPlayerId,
-                SentTime: entry.SentAt,
-                Type: entry.Type,
-                Data: entry.Body,
-                RoomId: entry.RoomId,
-                PlayerEventId: null);
-            await notifications.NotifyAsync(target, PushNotificationId.MessageReceived, dto);
-        }
-
-        logger.LogInformation(
-            "[goto-party] leader={Leader} room={Room}/\"{Name}\" instance={Instance} isPrivate={Priv} → invited {Count} member(s): {Members}",
-            leaderId, instance.RoomId, roomName, instance.RoomInstanceId,
-            instance.IsPrivate, targets.Count, string.Join(",", targets));
     }
 
     private static bool ShouldDeferPresenceCommit(RoomInstanceDto? currentRoom, RoomInstanceDto targetRoom) =>
@@ -1193,10 +1198,11 @@ public class GoToController(
             // With everyone sharing ONE instance, access control matters
             // more than it did when strangers forked into parallel copies:
             // an uninvited join would land IN the owner's session. Allow
-            // the creator, accepted role holders (co-owner/mod/host), and
-            // instance invitees; everyone else gets the same "room not
+            // the creator, accepted role holders (co-owner/mod/host),
+            // instance invitees and members of the club whose clubhouse it
+            // is; everyone else gets the same "room not
             // found" the browse filters imply (private rooms are invisible,
-            // so admitting the room exists would leak more than a 4 does).
+            // so admitting the room exists would leak more).
             var caller = this.CurrentPlayerId();
             var allowed = caller is long callerPid
                 && (callerPid == room.CreatorPlayerId
@@ -1204,13 +1210,16 @@ public class GoToController(
                     || await db.RoomRoles.AsNoTracking().AnyAsync(rr =>
                         rr.RoomId == resp.RoomInstance.RoomId
                         && rr.PlayerId == callerPid
-                        && rr.Accepted));
+                        && rr.Accepted)
+                    // "All club members can enter it, even if it's a private
+                    // room", says the page where a clubhouse is chosen.
+                    || await clubs.IsClubhouseForAsync(resp.RoomInstance.RoomId, callerPid));
             if (!allowed)
             {
                 logger.LogWarning(
                     "[goto-privateroom] denied player={Player} room={Room} sub={Sub} — not creator/role/invitee",
                     caller, resp.RoomInstance.RoomId, subRoomId);
-                resp.ErrorCode = 4; // RoomDoesNotExist — don't leak private rooms
+                resp.ErrorCode = (int)MatchmakingError.NoSuchRoom; // don't leak private rooms
                 resp.RoomInstance = null;
                 return;
             }
@@ -1711,6 +1720,7 @@ public class RoomInstanceDto
             DataBlob       = string.Empty,
             SubRoomUnityAssetId = room.SubRoomUnityAssetId,
             EventId        = room.EventId,
+            RoomInstanceType = room.RoomInstanceType,
             Name           = room.Name,
         };
     }

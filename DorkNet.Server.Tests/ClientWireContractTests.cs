@@ -41,7 +41,7 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
     private const int Shards = 6;
 
     private sealed record Param(string Name, string Type, bool List, string[]? Enum);
-    private sealed record Response(string Kind, string? Type, string? Reader, bool Envelope);
+    private sealed record Response(string Kind, string? Type, string? Reader, bool Envelope, string[]? Nothing);
     private sealed record Request(string[] Verbs, string Path, string Source, Param[] Params, string Body, Response Response);
 
     private static readonly JsonSerializerOptions Web = new(JsonSerializerDefaults.Web);
@@ -58,7 +58,43 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
     /// <summary>Keys a reader accepts that we leave out on purpose. The room blob is
     /// decided per instance and per sub-room; a room-level answer overrides those and
     /// broke dorms (see <see cref="ClientDtoParityTests"/>).</summary>
-    private static readonly HashSet<string> LeftOut = ["GLEGPFFPDBE.DataBlob", "GLEGPFFPDBE.DataBlobHash"];
+    private static readonly HashSet<string> LeftOut =
+    [
+        "GLEGPFFPDBE.DataBlob", "GLEGPFFPDBE.DataBlobHash",
+        // Services this server has no account with, so no key to send.
+        "NNAGOPNGJFE.RudderStackKey", "NNAGOPNGJFE.UseRudderStack", "NNAGOPNGJFE.StatSigKey",
+        // Crash reports are not collected.
+        "CHKOLCGMCKJ.FilterType", "CHKOLCGMCKJ.LogLineCount", "CHKOLCGMCKJ.CaptureNativeCrashes",
+        "CHKOLCGMCKJ.ANRThresholdMs", "CHKOLCGMCKJ.MessageCount", "CHKOLCGMCKJ.MessageRegex",
+        "CHKOLCGMCKJ.VersionRegex",
+        // The client has its own values for these.
+        "CDEDNEPPPND.StorefrontConfig", "CDEDNEPPPND.RoomKeyConfig", "CDEDNEPPPND.RoomCurrencyConfig",
+    ];
+
+    /// <summary>Requests whose rows the contract extractor can't type, because the
+    /// game puts them together for many ids at once.</summary>
+    private static readonly Dictionary<string, string> RowReaders = new()
+    {
+        ["account/bulk"] = "AEGCKMKICFG",
+        ["api/customAvatarItems/v1/bulk"] = "ANNOJCNMHIG",
+        ["api/images/v5/bulk"] = "BLADEIPEPOH",
+        ["api/inventions/v1/featured"] = "IOEPPCKGBFL",
+        ["api/inventions/v1/featureddormskins"] = "IOEPPCKGBFL",
+        ["api/inventions/v1/fromcreators"] = "IOEPPCKGBFL",
+        ["api/inventions/v1/toptoday"] = "IOEPPCKGBFL",
+        ["api/inventions/v2/batch"] = "IOEPPCKGBFL",
+        ["api/playerReputation/v2/bulk"] = "GFMOBMCIOJI",
+        ["api/players/v2/progression/bulk"] = "FIFFMMLKKCJ",
+        ["api/relationships/v2/get"] = "FNIDAIDJBBO",
+        ["api/roomconsumables/v1/roomConsumable/room/{1}"] = "FCIBLPCOODP",
+        ["api/roomconsumables/v1/roomConsumable/room/{1}/me"] = "CICEHLNDLDE",
+        ["api/roomcurrencies/v1/getPurchaseOffersBatch"] = "LKBGCOELLIN",
+        ["api/roomkeys/v1/owns/bulk"] = "KHFKIJEGPDG",
+        ["api/ugcPurchasables/v1/items/bulk"] = "KFPHOKPEMOF",
+        ["api/ugcPurchasables/v1/items/room/{1}"] = "KFPHOKPEMOF",
+        ["player"] = "HHJLCKPJOIA",
+        ["playersettings"] = "IDBLMMAGACO",
+    };
 
     [Fact]
     public async Task Every_client_request_gets_an_answer_the_client_can_read()
@@ -115,11 +151,16 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
         if (status is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.MethodNotAllowed
             or HttpStatusCode.UnsupportedMediaType)
             return $"{(int)status}: {Excerpt(body)}";
+        // To some requests 404 is an answer: there is none.
+        if (status == HttpStatusCode.NotFound && request.Response.Nothing is { } nothing && nothing.Contains("404")) return null;
         if ((int)status >= 300) return $"{(int)status}: refused, so the response was not checked";
 
         if (CdnPaths.Contains(request.Path)) return body.Length > 0 ? null : "empty file";
         var expected = request.Response;
+        if (request.Verbs is ["GET", ..] or ["POST"] && RowReaders.TryGetValue(request.Path, out var rows))
+            expected = expected with { Kind = "array", Type = "rows", Reader = rows };
         if (expected.Kind == "any" && !expected.Envelope) return null;
+        if (body.Trim() is "" or "null" && expected.Nothing?.Contains("blank") == true) return null;
         JsonElement root;
         try { root = JsonDocument.Parse(body).RootElement; }
         catch (JsonException) { return $"expected {expected.Kind}, got a body that is not JSON: '{Excerpt(body)}'"; }
@@ -227,6 +268,7 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
         public ChatMessageEntity Message = null!;
         public MessageEntity Mail = null!;
         public PlayerInventoryEntity Stack = null!;
+        public StoreItemEntity Food = null!;
         public GiftPackageEntity Gift = null!;
         public RoomDataBlobEntity Save = null!, SaveMeta = null!, InventionBlob = null!;
         public string AssetId = "";
@@ -325,6 +367,9 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
             db.RoomConsumableOwnership.Add(new RoomConsumableOwnershipEntity { PlayerId = w.Me, RoomConsumableId = w.Consumable.Id, Count = 3 });
             w.Item = await db.StoreItems.FirstAsync(i => i.IsActive && i.CurrencyType == 2);
             db.Add(w.Mail = new MessageEntity { SenderPlayerId = w.Other, RecipientPlayerId = w.Me, Body = "hi" });
+            w.Food = await db.StoreItems.FirstAsync(i => i.IsActive && i.Slug.StartsWith("consumable-foodconsumable-"));
+            db.AddRange(new FreeGiftStockEntity { PlayerId = w.Me, ItemSlug = w.Food.Slug, Quantity = 3 },
+                new FreeGiftStockEntity { PlayerId = w.Other, ItemSlug = w.Food.Slug, Quantity = 3 });
             db.Add(w.Stack = new PlayerInventoryEntity { PlayerId = w.Me, ItemSlug = $"consumable-{tag}", Quantity = 3 });
             db.Add(w.Gift = new GiftPackageEntity { RecipientPlayerId = w.Me, CurrencyType = 2, Currency = 5 });
             db.Add(w.TestPass = new TestPassEntity { Id = (uint)w.Room.Id, Name = "Pass" });
@@ -411,7 +456,8 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
                 "roominstance" => InstanceId,
                 "invite" => Mail.Id,
                 "roles" => Other,
-                "permissions" when p.StartsWith("club") => ClubService.MembershipTypeModerator,
+                "permissions" when p.StartsWith("club") => nameof(DorkNet.Server.Binding.WireClubMembership.Moderator),
+                "receives" => "GameplayInvites",
                 "testcase" => TestCase.Id,
                 "testpass" => TestPass.Id,
                 "xpboosts" => XpBoost,
@@ -515,7 +561,7 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
             {
                 "api/AppIntegrity/v1/iospaymentqueuefailed" => new { Identifier = "app", Error = "error", Genuine = true, GenuineCheckAvailable = true },
                 "api/AppIntegrity/v1/iosproducts" => new { Identifier = "app", Genuine = true, GenuineCheckAvailable = true, Products = new[] { new { ProductId = "p", Name = "n", Price = "1" } } },
-                "api/challenge/v2/updateProgress" => new { ChallengeMapId = "1", ChallengeId = "1", Config = "{}", Complete = "False" },
+                "api/challenge/v2/updateProgress" => new { ChallengeMapId = $"{WeeklyChallengeCatalog.WeekOf(DateTime.UtcNow)}", ChallengeId = $"{WeeklyChallengeCatalog.WeekOf(DateTime.UtcNow)}0", Config = "{}", Complete = "False" },
                 "api/checklist/v1/complete" => new { ItemIndex = 0 },
                 "api/consumables/v1/consume" => new { Stack.Id, DeltaCount = 1 },
                 "api/consumables/v1/updateActive" => new { Stack.Id, IsActive = true },
@@ -564,14 +610,14 @@ public abstract class ClientWireContractTests(DorkNetServerFactory factory, ITes
                 "api/royale/v2/matchcomplete" => new { Rank = 1, NumEliminations = 2, SecondsAlive = 60, WalkGame = false, CustomGame = false, ChestsOpened = 1, ShieldPotionsConsumed = 0, HealthPotionsConsumed = 0, SecondsInAir = 5 },
                 "api/sanitize/v1" => new { Value = "hello", ReplacementChar = 42, Context = 0, Intent = 0, ruleset = 0 },
                 "api/sanitize/v1/isPure" => new { Value = "hello", Context = "Room Name", Intent = 0, ruleset = 0 },
-                "api/storefronts/v1/buyForFreeGiftButton" => new { PurchasableItemId = Item.Id, CouponConsumablePlayerMappingId = (long?)null, RequestedPrice = Item.Price, CreatorPlayerId = Other, Count = 1 },
+                "api/storefronts/v1/buyForFreeGiftButton" => new { PurchasableItemId = Food.Id, CouponConsumablePlayerMappingId = (long?)null, RequestedPrice = Food.Price, CreatorPlayerId = Other, Count = 1 },
                 "api/storefronts/v1/objectives" => new[] { new { objectiveType = 1, completionPercentage = 1.0f, roomId = Room.Id } },
                 "api/storefronts/v2/balance" => new { CurrencyType = 1, BalanceAdds = new[] { new { Multiplier = 1, BalanceAddType = 0 } } },
                 "api/storefronts/v2/buyItem" or "api/storefronts/v2/buyElite" or "api/storefronts/v2/buyTier" =>
                     new { StorefrontType = 1, CurrencyType = 2, PurchasableItemId = Item.Id, RequestedPrice = Item.Price, CouponConsumablePlayerMappingId = (long?)null, Gift = (object?)null },
                 "api/testcasemanagement/v1/testcase/{x}/comment" => "looks good",
                 "api/testcasemanagement/v1/testcase/{x}/status" => 1,
-                "api/ugcPurchasables/v1/items/bulk" => new { RoomId = Room.Id, Ids = new[] { Consumable.PublicId } },
+                "api/ugcPurchasables/v1/items/bulk" => new { RoomId = Room.Id, Ids = new[] { new { itemType = 1, itemId = Consumable.PublicId } } },
                 "leaderboard/CheckAndSetStat" => new { StatChannel = 0, StatValue = 5, CurrentStatValue = 1, RoomId = Room.Id },
                 "leaderboard/GetPlayerRank" => new { PlayerId = Me, StatChannel = 0, RoomId = Room.Id, FilterType = 0, SortAscending = false },
                 "leaderboard/GetNearbyScores" => new { PlayerId = Me, StatChannel = 0, RoomId = Room.Id, FilterType = 0, SortAscending = false, WindowSize = 5 },

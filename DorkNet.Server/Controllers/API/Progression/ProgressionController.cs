@@ -21,16 +21,25 @@ namespace DorkNet.Server.Controllers.API.ProgressionApi;
 public class ProgressionController(
     DorkNetDbContext db,
     LevelService level,
-    ServerSettingsService serverSettings) : ControllerBase
+    WeeklyChallengeService weeklyChallenges,
+    StoreService store) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
     private long? MeOrNull => this.CurrentPlayerId();
     private const int RecCenterTokens = 2;
+    private const string ChecklistKeyPrefix = "checklist:";
+
+    /// <summary>The objective group the client files the new-player
+    /// challenges under.</summary>
+    private const int ChecklistObjectiveGroup = 3;
+
+    /// <summary>The objective group of the daily challenges.</summary>
+    private const int DailyObjectiveGroup = 0;
 
     // ── Challenges ───────────────────────────────────────────────────────
 
     /// <summary>GET <c>api/challenge/v{1,2}/getCurrent</c> — returns
-    /// the active daily-challenge map (NOT a flat challenge object).
+    /// this week's challenges (NOT a flat challenge object).
     /// Verified against
     /// <c>Cpp2IL_ISIL/.../RecNet/Challenges.txt:105-184</c>
     /// (<c>GetCurrentChallenges</c> hits this URL and parses as
@@ -38,7 +47,8 @@ public class ProgressionController(
     /// <c>RecNet/ChallengeMap.txt:540-616</c>:
     ///
     ///   <c>ChallengeMapId</c> (int, required), <c>CompletedRequired</c>
-    ///   (bool, required), <c>StartAt</c>/<c>EndAt</c>/<c>ServerTime</c>
+    ///   (bool, required; whether THIS player finished as many as the reward
+    ///   asks for, the page then says "Challenges complete!"), <c>StartAt</c>/<c>EndAt</c>/<c>ServerTime</c>
     ///   (DateTime, required), <c>Challenges</c> (List&lt;RecNetChallenge&gt;,
     ///   required), <c>Gift</c> (ChallengeGift, required),
     ///   <c>ChallengeThemeString</c> (string, optional).
@@ -54,124 +64,78 @@ public class ProgressionController(
     [HttpGet("api/challenge/v2/getCurrent")]
     public async Task<IActionResult> CurrentChallenge()
     {
-        var pid = MeOrNull;
         var now = DateTime.UtcNow;
-        var start = now.Date.AddDays(-(int)now.DayOfWeek);
-        var mapId = CurrentChallengeMapId();
-
-        var weekly = await serverSettings.GetWeeklyChallengesAsync();
-        var challengeDefs = weekly.Challenges;
-        var keys = challengeDefs.Select(c => ChallengeProgressKey(mapId, c.Index)).ToArray();
-        var rows = pid is long me
-            ? await db.ObjectiveProgress
-                .Where(o => o.PlayerId == me && keys.Contains(o.Key))
-                .ToDictionaryAsync(o => o.Key, o => o.IsCompleted)
-            : new Dictionary<string, bool>();
-
-        bool Done(int idx) => rows.TryGetValue(keys[idx], out var v) && v;
+        var week = await weeklyChallenges.GetAsync(MeOrNull, WeeklyChallengeCatalog.WeekOf(now));
+        var start = WeeklyChallengeCatalog.StartOf(week.Id);
+        var reward = week.Reward;
+        var item = week.Item is null ? null : StoreService.BoxWith(week.Item, 0);
 
         return Ok(new
         {
-            ChallengeMapId = mapId,
-            CompletedRequired = weekly.CompletedRequired,
+            ChallengeMapId = week.Id,
+            CompletedRequired = week.EnoughDone,
             StartAt = start,
             EndAt = start.AddDays(7),
             ServerTime = now,
-            // 2020.12 ChallengeMap.Deserialize (FNEEJMCEPOL.PPGFHEDFBEA) reads
-            // FallbackGiftName as a required key. Missing → KeyNotFoundException
-            // → "Received malformed RecNet response" → blocks the weekly-challenge
-            // promise chain at boot.
-            FallbackGiftName = string.Empty,
+            // Required, also when empty. The page shows it as "If you own the
+            // reward, you'll get a {0} instead."
+            FallbackGiftName = week.Item is not null && reward.Tokens > 0 ? $"gift of {reward.Tokens} tokens" : string.Empty,
             ChallengeThemeString = "Weekly",
-            Challenges = challengeDefs.Select(c => new
+            Challenges = week.Challenges.Select(c => new
             {
-                ChallengeId = ChallengeId(mapId, c.Index),
-                c.Name,
+                ChallengeId = c.Id,
+                c.Template.Name,
                 c.Config,
-                c.Description,
-                c.Tooltip,
-                Complete = Done(c.Index),
+                // This is the text on the page; the name isn't shown.
+                Description = c.Template.Description.Length > 0 ? c.Template.Description : c.Template.Name,
+                c.Template.Tooltip,
+                c.Complete,
             }),
             Gift = new
             {
-                GiftDropId = weekly.Reward.GiftDropId != 0 ? weekly.Reward.GiftDropId : mapId,
-                weekly.Reward.AvatarItemDesc,
-                weekly.Reward.ConsumableItemDesc,
-                weekly.Reward.EquipmentPrefabName,
-                weekly.Reward.EquipmentModificationGuid,
-                weekly.Reward.Xp,
-                weekly.Reward.Level,
-                weekly.Reward.GiftContext,
-                weekly.Reward.GiftRarity,
+                GiftDropId = week.Item is { } drop ? (int)(drop.Id & 0x7fffffff)
+                    : reward.GiftDropId != 0 ? reward.GiftDropId : week.Id,
+                AvatarItemDesc = item?.AvatarItemDescOrHairDyeDesc ?? reward.AvatarItemDesc,
+                reward.ConsumableItemDesc,
+                reward.EquipmentPrefabName,
+                reward.EquipmentModificationGuid,
+                reward.Xp,
+                reward.Level,
+                reward.GiftContext,
+                reward.GiftRarity,
             },
         });
     }
 
     public sealed class UpdateChallengeRequest
     {
-        public int Id { get; set; }
         public int ChallengeMapId { get; set; }
         public int ChallengeId { get; set; }
-        public int Progress { get; set; }
+
+        /// <summary>The challenge as the client got it, with what it has
+        /// counted since.</summary>
         public string? Config { get; set; }
-        public bool? Complete { get; set; }
+        public bool Complete { get; set; }
     }
 
+    /// <summary>POST <c>api/challenge/v2/updateProgress</c> — sent each time a
+    /// weekly challenge counted something. The client ignores the answer.</summary>
     [HttpPost("api/challenge/v1/updateProgress")]
     [HttpPost("api/challenge/v2/updateProgress")]
     [Authorize]
-    public async Task<IActionResult> UpdateChallengeProgress([FromForm] UpdateChallengeRequest formReq)
+    public async Task<IActionResult> UpdateChallengeProgress(
+        [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] UpdateChallengeRequest? req)
     {
-        var pid = Me;
-        var req = await ReadChallengeRequestAsync(formReq);
-        var mapId = req.ChallengeMapId != 0 ? req.ChallengeMapId : CurrentChallengeMapId();
-        var challengeId = req.ChallengeId != 0 ? req.ChallengeId : req.Id;
-        var weekly = await serverSettings.GetWeeklyChallengesAsync();
-        var challengeCount = Math.Max(1, weekly.Challenges.Count);
-        var index = ChallengeIndex(mapId, challengeId, challengeCount);
-
-        var key = ChallengeProgressKey(mapId, index);
-        var row = await db.ObjectiveProgress.FirstOrDefaultAsync(o => o.PlayerId == pid && o.Key == key);
-        if (row is null)
-        {
-            row = new ObjectiveProgressEntity { PlayerId = pid, Key = key };
-            db.ObjectiveProgress.Add(row);
-        }
-        var shouldComplete = req.Complete ?? true;
-        if (shouldComplete && !row.IsCompleted)
-        {
-            row.IsCompleted = true;
-            row.ClearedAt = DateTime.UtcNow;
-        }
-        await db.SaveChangesAsync();
-
-        var weeklyRewarded = false;
-        var allKeys = weekly.Challenges
-            .Select(c => c.Index)
-            .Select(i => ChallengeProgressKey(mapId, i))
-            .ToArray();
-        var completeCount = await db.ObjectiveProgress
-            .CountAsync(o => o.PlayerId == pid && allKeys.Contains(o.Key) && o.IsCompleted);
-        if (completeCount >= allKeys.Length)
-        {
-            weeklyRewarded = await GrantRewardOnceAsync(
-                pid,
-                $"weekly-challenge:{mapId}",
-                xp: weekly.Reward.Xp,
-                tokens: weekly.Reward.Tokens,
-                reason: $"weekly_challenge:{mapId}");
-        }
-
+        if (req is null) return BadRequest();
+        var week = await weeklyChallenges.UpdateAsync(Me, req.ChallengeMapId, req.ChallengeId, req.Config, req.Complete);
+        if (week is null) return NotFound();
+        var challenge = week.Challenges.First(c => c.Id == req.ChallengeId);
         return Ok(new
         {
-            ChallengeMapId = mapId,
-            ChallengeId = challengeId,
-            Config = req.Config ?? string.Empty,
-            Complete = row.IsCompleted,
-            Progress = Math.Max(req.Progress, row.IsCompleted ? 10 : 0),
-            IsCompleted = row.IsCompleted,
-            ClearedAt = row.ClearedAt,
-            Rewarded = weeklyRewarded,
+            ChallengeMapId = week.Id,
+            ChallengeId = challenge.Id,
+            challenge.Config,
+            challenge.Complete,
         });
     }
 
@@ -185,27 +149,19 @@ public class ProgressionController(
     /// CreditAmount(int)</c>. All four keys are required
     /// (<c>Util.GetKey</c>, not <c>OrDefault</c>).
     ///
-    /// Completion state is tracked separately by the client via
-    /// <see cref="ObjectiveProgress"/> rows it cross-references — we
-    /// don't put a per-item "done" flag on the wire; the client
-    /// matches by Order. Returning an empty list ([]) is also valid
+    /// There is no per-item "done" flag here: the client looks each item up
+    /// by Order in <see cref="MyObjectiveProgress"/>. Returning an empty list ([]) is also valid
     /// per the deserialiser (List wrapper accepts empty).</summary>
     [HttpGet("api/checklist/v1/current")]
     [HttpGet("api/checklist/v2/current")]
-    public IActionResult CurrentChecklist()
-    {
-        // Default NUX checklist for a brand-new account. Each row
-        // maps an in-game step to an ObjectiveType enum value
-        // (decompiled from ProgressionManager.cs).
-        return Ok(new[]
+    public IActionResult CurrentChecklist() =>
+        Ok(NewPlayerChallengeCatalog.All.Select(c => new
         {
-            new { Order = 0, Objective = 38 /* SaveOutfitSlot */,    Count = 1, CreditAmount = 25 },
-            new { Order = 1, Objective = 32 /* VisitACustomRoom */,   Count = 1, CreditAmount = 25 },
-            new { Order = 2, Objective = 2  /* AddAFriend */,          Count = 1, CreditAmount = 25 },
-            new { Order = 3, Objective = 30 /* GoToRecCenter */,       Count = 1, CreditAmount = 25 },
-            new { Order = 4, Objective = 6  /* CheerAPlayer */,        Count = 1, CreditAmount = 25 },
-        });
-    }
+            c.Order,
+            c.Objective,
+            Count = 1,
+            CreditAmount = NewPlayerChallengeCatalog.Tokens,
+        }));
 
     public sealed class CompleteChecklistRequest
     {
@@ -219,47 +175,48 @@ public class ProgressionController(
     public async Task<IActionResult> CompleteChecklist([FromBody] CompleteChecklistRequest req)
     {
         var pid = Me;
-        var id = req.ItemIndex != 0 ? req.ItemIndex : req.Id;
-        var key = $"checklist:{id}";
-        var row = await db.ObjectiveProgress.FirstOrDefaultAsync(o => o.PlayerId == pid && o.Key == key);
-        if (row is null)
-        {
-            row = new ObjectiveProgressEntity { PlayerId = pid, Key = key };
-            db.ObjectiveProgress.Add(row);
-        }
-        row.IsCompleted = true;
-        row.ClearedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
+        if (NewPlayerChallengeCatalog.Find(req.ItemIndex != 0 ? req.ItemIndex : req.Id) is not { } challenge)
+            return NotFound();
+        if ((await DoneChallengesAsync(pid)).Contains(challenge.Order))
+            return NoContent();
+        var row = await db.ObjectiveRowAsync(pid, $"{ChecklistKeyPrefix}{challenge.Order}");
+        // Done and its box together: without the box it could never be asked for again.
+        await using var tx = await db.Database.BeginTransactionAsync();
+        // Of two reports at once only one finds it unfinished, and pays.
+        if (await db.ObjectiveProgress.Where(o => o.Id == row.Id && !o.IsCompleted)
+                .ExecuteUpdateAsync(o => o.SetProperty(r => r.IsCompleted, true).SetProperty(r => r.ClearedAt, DateTime.UtcNow)) == 0)
+            return NoContent();
 
         // The client opens what comes back as a gift box (reader FKANCKLCCDI)
         // and api/avatar/v2/gifts/consume pays out what is in it.
-        var paidKey = $"reward:checklist:{id}";
-        if (await db.ObjectiveProgress.AnyAsync(o => o.PlayerId == pid && o.Key == paidKey))
-            return NoContent();
-        db.ObjectiveProgress.Add(new ObjectiveProgressEntity
-        {
-            PlayerId = pid,
-            Key = paidKey,
-            IsCompleted = true,
-            ClearedAt = DateTime.UtcNow,
-        });
-        var gift = new GiftPackageEntity
-        {
-            RecipientPlayerId = pid,
-            CurrencyType = RecCenterTokens,
-            Currency = 25,
-            Xp = 25,
-            Message = "Checklist reward",
-            Platform = -1,
-            PackageVariant = "Standard",
-            PackageMaterial = string.Empty,
-            IsValid = true,
-            SupportsCurrentPlatform = true,
-        };
+        var item = challenge.Reward is { } reward
+            ? (await store.PickRewardItemsAsync(1, Random.Shared.Next(), pid, reward)).FirstOrDefault()
+            : null;
+        var gift = item is null
+            ? new GiftPackageEntity
+            {
+                RecipientPlayerId = pid,
+                CurrencyType = RecCenterTokens,
+                Currency = NewPlayerChallengeCatalog.Tokens,
+                Platform = -1,
+                PackageVariant = "Standard",
+            }
+            : StoreService.BoxWith(item, pid);
+        gift.Xp = NewPlayerChallengeCatalog.Xp;
+        gift.Message = "Challenge complete!";
         db.GiftPackages.Add(gift);
         await db.SaveChangesAsync();
+        await tx.CommitAsync();
         return Ok(global::DorkNet.Server.Controllers.API.Avatar.V2.AvatarGiftsController.ToWire(gift));
     }
+
+    /// <summary>The Order of every new-player challenge this player finished.</summary>
+    private async Task<HashSet<int>> DoneChallengesAsync(long playerId) =>
+        (await db.ObjectiveProgress
+            .Where(o => o.PlayerId == playerId && o.IsCompleted && o.Key.StartsWith(ChecklistKeyPrefix))
+            .Select(o => o.Key).ToListAsync())
+        .Select(key => int.TryParse(key[ChecklistKeyPrefix.Length..], out var order) ? NewPlayerChallengeCatalog.Find(order)?.Order : null)
+        .OfType<int>().ToHashSet();
 
     // ── Objectives bulk-complete (real persistence) ──────────────────────
 
@@ -271,6 +228,9 @@ public class ProgressionController(
     {
         public int Group { get; set; }
         public int Index { get; set; }
+
+        /// <summary>How many so far, not a fraction: 2 for two goals out of
+        /// three (<c>PlayerObjectiveTracker.GetObjectiveProgress</c>).</summary>
         public float Progress { get; set; }
         public bool IsCompleted { get; set; }
     }
@@ -287,29 +247,23 @@ public class ProgressionController(
     {
         var pid = Me;
         var key = $"obj:{req.Group}:{req.Index}";
-        var row = await db.ObjectiveProgress.FirstOrDefaultAsync(o => o.PlayerId == pid && o.Key == key);
-        if (row is null)
-        {
-            row = new ObjectiveProgressEntity { PlayerId = pid, Key = key };
-            db.ObjectiveProgress.Add(row);
-        }
-        if (req.IsCompleted || req.Progress >= 1f)
-        {
-            row.IsCompleted = true;
-            row.ClearedAt ??= DateTime.UtcNow;
-        }
+        // Of two reports at once the later one sees what the first one saved.
+        await using var tx = await db.BeginForPlayerAsync(pid);
+        var row = await db.ObjectiveRowAsync(pid, key);
+        row.Progress = Math.Max(row.Progress, float.IsFinite(req.Progress) ? Math.Clamp(req.Progress, 0f, 100_000f) : 0f);
+        if (req.IsCompleted && !row.IsCompleted)
+            (row.IsCompleted, row.ClearedAt) = (true, DateTime.UtcNow);
         await db.SaveChangesAsync();
-        var rewardKey = $"obj:{req.Group}:{req.Index}";
-        var isRewarded = await IsRewardedAsync(pid, rewardKey);
+        await tx.CommitAsync();
         return Ok(new
         {
             // 2020.12 NMEKJOABIFC.PPGFHEDFBEA: HasClaimedReward (not IsRewarded).
             req.Index,
             req.Group,
-            Progress = row.IsCompleted ? 1f : req.Progress,
-            VisualProgress = row.IsCompleted ? 1f : req.Progress,
-            IsCompleted = row.IsCompleted,
-            HasClaimedReward = isRewarded,
+            row.Progress,
+            VisualProgress = row.Progress,
+            row.IsCompleted,
+            HasClaimedReward = await IsRewardedAsync(pid, key),
         });
     }
 
@@ -347,7 +301,13 @@ public class ProgressionController(
     /// objectives checklist. Returns
     /// <c>{Objectives: [...], ObjectiveGroups: [...]}</c> per
     /// <c>Objectives.MyProgress.Deserialize</c> (RVA 0x14510A0).
-    /// Empty lists are acceptable; both keys must be present.</summary>
+    /// Empty lists are acceptable; both keys must be present.
+    ///
+    /// A finished new-player challenge is listed here too, as group
+    /// <see cref="ChecklistObjectiveGroup"/> with the challenge's Order as
+    /// its Index: <c>checklist/current</c> has no done flag, and the client
+    /// ticks a challenge only from this list
+    /// (<c>BABPDANKFPO..ctor</c> → <c>MPFKMJBHKIM.GHNHFNJJJPD(3, Order)</c>).</summary>
     [HttpGet("api/objectives/v1/myprogress")]
     [HttpGet("api/players/v2/objectives")]
     public async Task<IActionResult> MyObjectiveProgress()
@@ -365,11 +325,16 @@ public class ProgressionController(
             .Select(o => o.Key["reward:".Length..])
             .ToHashSet(StringComparer.Ordinal);
 
+        var challenges = await DoneChallengesAsync(me);
+
         var objectives = rows
             .Where(o => o.Key.StartsWith("obj:"))
-            .Select(o =>
+            .Select(o => (Row: o, At: ParseObjectiveKey(o.Key)))
+            // The client keeps the first row it reads for an objective.
+            .Where(o => o.At.Group != ChecklistObjectiveGroup || !challenges.Contains(o.At.Index))
+            .Select(x =>
             {
-                var (grp, idx) = ParseObjectiveKey(o.Key);
+                var (o, (grp, idx)) = x;
                 // 2020.12 NMEKJOABIFC.PPGFHEDFBEA reads Index, Group, Progress,
                 // VisualProgress, IsCompleted, HasClaimedReward (NOT IsRewarded).
                 // Missing HasClaimedReward → KeyNotFoundException → "Couldn't
@@ -378,12 +343,21 @@ public class ProgressionController(
                 {
                     Index = idx,
                     Group = grp,
-                    Progress = o.IsCompleted ? 1f : 0f,
-                    VisualProgress = o.IsCompleted ? 1f : 0f,
+                    Progress = CountOf(o),
+                    VisualProgress = CountOf(o),
                     IsCompleted = o.IsCompleted,
                     HasClaimedReward = rewardKeys.Contains(o.Key),
                 };
-            });
+            })
+            .Concat(challenges.Order().Select(order => new
+            {
+                Index = order,
+                Group = ChecklistObjectiveGroup,
+                Progress = 1f,
+                VisualProgress = 1f,
+                IsCompleted = true,
+                HasClaimedReward = true, // checklist/complete pays right away
+            }));
 
         var groups = rows
             .Where(o => o.Key.StartsWith("group:"))
@@ -397,42 +371,38 @@ public class ProgressionController(
             });
 
         return Ok(new { Objectives = objectives, ObjectiveGroups = groups });
+
+        // Rows from before the count was kept only say that it was finished.
+        static float CountOf(ObjectiveProgressEntity o) => o.IsCompleted ? Math.Max(o.Progress, 1f) : o.Progress;
     }
 
-    /// <summary>POST <c>api/objectives/v1/cleargroup</c> — flips a
-    /// group's <c>IsCompleted</c> flag, used by the checklist's
-    /// "claim group reward" button. Response is a single
-    /// <c>ObjectiveGroupProgress</c> with Group/IsCompleted/ClearedAt
-    /// required keys; <c>RequiresCompleteOnServer</c> is optional.</summary>
+    /// <summary>POST <c>api/objectives/v1/cleargroup</c> — a new day: the
+    /// client starts a group over when its <c>ClearedAt</c> is on another day
+    /// of the player's own calendar than today
+    /// (<c>PlayerObjectiveTracker.ClearStaleProgress</c>). Nothing was earned
+    /// by that. Response is a single <c>ObjectiveGroupProgress</c> with
+    /// Group/IsCompleted/ClearedAt required keys;
+    /// <c>RequiresCompleteOnServer</c> is optional.</summary>
     [HttpPost("api/objectives/v1/cleargroup")]
-    public async Task<IActionResult> ClearGroup([FromForm(Name = "group")] int? group)
+    [Authorize]
+    public async Task<IActionResult> ClearGroup(
+        [ModelBinder(typeof(DorkNet.Server.Binding.FormOrJsonModelBinder))] CompleteGroupBody? body)
     {
-        var pid = this.CurrentPlayerId();
-        var key = $"group:{group ?? 0}";
-        var now = DateTime.UtcNow;
-
-        if (pid is long me)
-        {
-            var row = await db.ObjectiveProgress
-                .FirstOrDefaultAsync(o => o.PlayerId == me && o.Key == key);
-            if (row is null)
-            {
-                row = new ObjectiveProgressEntity { PlayerId = me, Key = key };
-                db.ObjectiveProgress.Add(row);
-            }
-            row.IsCompleted = true;
-            row.ClearedAt = now;
-            await db.SaveChangesAsync();
-            await GrantObjectiveGroupRewardAsync(me, group ?? 0);
-        }
+        var pid = Me;
+        var group = body?.Group ?? DailyObjectiveGroup;
+        var row = await db.ObjectiveRowAsync(pid, $"group:{group}");
+        (row.IsCompleted, row.ClearedAt) = (false, DateTime.UtcNow);
+        await db.SaveChangesAsync();
+        var prefix = $"obj:{group}:";
+        await db.ObjectiveProgress.Where(o => o.PlayerId == pid && o.Key.StartsWith(prefix)).ExecuteDeleteAsync();
 
         return Ok(new
         {
-            Group = group ?? 0,
-            IsCompleted = true,
-            ClearedAt = now.ToString("o"),
+            Group = group,
+            IsCompleted = false,
+            ClearedAt = row.ClearedAt!.Value.ToString("o"),
             RequiresCompleteOnServer = false,
-            IsRewarded = true,
+            IsRewarded = false,
         });
     }
 
@@ -442,9 +412,8 @@ public class ProgressionController(
     /// <c>ACJLCBNBJDK.EIFPPIPOIHB(List&lt;PIHHFPDKFAG&gt;)</c>; body is a
     /// JSON array of <c>{objectiveType: int, additionalXp: int,
     /// inParty: bool}</c>). Grants XP + RecCenter tokens via
-    /// <see cref="RewardForObjectiveType"/> and dedupes per UTC day
-    /// through <see cref="GrantRewardOnceAsync"/>, so a re-submission of
-    /// the same objective on the same day is a no-op. Returns the
+    /// <see cref="RewardForObjectiveType"/>, each once a day
+    /// (<see cref="DailyPayouts"/>), so a re-submission is a no-op. Returns the
     /// granted XP / currency + post-grant balance so the watch UI can
     /// refresh without a follow-up GET.</summary>
     [HttpPost("api/players/v1/objectives")]
@@ -455,16 +424,20 @@ public class ProgressionController(
         var pid = Me;
         var grantedXp = 0;
         var grantedTokens = 0;
+        await using var tx = await db.BeginForPlayerAsync(pid);
+        var day = await db.DayKeyAsync(pid);
         foreach (var record in records ?? new())
         {
             var (xp, tokens, reason) = RewardForObjectiveType(record.ObjectiveType, record.AdditionalXp);
             if (xp <= 0 && tokens <= 0) continue;
-            if (await GrantRewardOnceAsync(pid, $"{reason}:{DateTime.UtcNow:yyyyMMdd}", xp, tokens, reason))
+            if (await db.PaidTwiceTodayAsync(pid, reason)) continue;
+            if (await GrantRewardOnceAsync(pid, $"{reason}:{day}", xp, tokens, reason))
             {
                 grantedXp += xp;
                 grantedTokens += tokens;
             }
         }
+        await tx.CommitAsync();
 
         var balance = await level.GetBalanceAsync(pid, RecCenterTokens);
         return Ok(new
@@ -494,39 +467,6 @@ public class ProgressionController(
         var grp = int.TryParse(rest[..colon], out var g) ? g : -1;
         var idx = int.TryParse(rest[(colon + 1)..], out var i) ? i : -1;
         return (grp, idx);
-    }
-
-    private static int CurrentChallengeMapId() =>
-        (int)((DateTime.UtcNow - new DateTime(2020, 1, 1)).Days / 7 % 52 + 1);
-
-    private static string ChallengeProgressKey(int mapId, int index) => $"challenge:{mapId}:{index}";
-
-    private static int ChallengeId(int mapId, int index) => mapId * 10 + index;
-
-    private static int ChallengeIndex(int mapId, int challengeId, int challengeCount)
-    {
-        if (challengeId >= mapId * 10 && challengeId < mapId * 10 + 10)
-            return Math.Clamp(challengeId - mapId * 10, 0, challengeCount - 1);
-
-        return Math.Clamp(Math.Abs(challengeId % 10), 0, challengeCount - 1);
-    }
-
-    private async Task<UpdateChallengeRequest> ReadChallengeRequestAsync(UpdateChallengeRequest formReq)
-    {
-        if (Request.HasFormContentType || formReq.Id != 0 || formReq.ChallengeId != 0 || formReq.ChallengeMapId != 0)
-            return formReq;
-
-        try
-        {
-            var body = await System.Text.Json.JsonSerializer.DeserializeAsync<UpdateChallengeRequest>(
-                Request.Body,
-                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-            return body ?? formReq;
-        }
-        catch
-        {
-            return formReq;
-        }
     }
 
     private async Task<bool> GrantObjectiveGroupRewardAsync(long playerId, int group)

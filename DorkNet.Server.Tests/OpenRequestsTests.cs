@@ -33,11 +33,13 @@ public sealed class OpenRequestsTests(DorkNetServerFactory factory) : IClassFixt
         // Links with their own signature or code, opened by a browser or a video player.
         "PlexVideo.Get", "PlexVideo.Subtitles", "Link.ActionLinkGet", "Link.ActionLinkConsume", "Link.DataLinkGet",
         // Public photos and the website.
-        "Images.ServeImageFromApiHost", "Root.GetImage", "Photos.Feed", "Photos.FeedQuery", "Photos.Get",
+        "Images.ServeImageFromApiHost", "Root.GetImage", "Statsig.Initialize", "Statsig.LogEvents", "Photos.Feed", "Photos.FeedQuery", "Photos.Get",
         "Photos.ByPlayer", "Photos.OfPlayer", "Photos.InRoom", "Downloads.GetManifest", "Downloads.GetFile",
         "PublicSite.Feed", "PublicSite.GetPhoto", "PublicSite.GetPhotosOfPlayer", "PublicSite.GetPlayer",
         "PublicSite.GetPlayerPhotos", "PublicSite.GetPlayerRooms", "PublicSite.JoinPendingDevices",
         "PublicSite.JoinRedeem", "PublicSite.SearchPlayers", "PublicSite.SearchRooms", "PublicSite.Stats",
+        "PublicSite.BanAppeal",
+        "PublicSite.Shared",
     ];
 
     [Fact]

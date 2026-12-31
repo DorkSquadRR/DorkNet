@@ -552,6 +552,8 @@ public class MatchController(
         var rows = new List<RoomInstanceRow>();
         foreach (var (inst, playerIds) in live)
         {
+            // Who may come to a private event is up to the event, not the room.
+            if (inst.IsPrivate && inst.EventId > 0 && !playerIds.Contains(pid)) continue;
             privateRows.TryGetValue(inst.RoomInstanceId, out var privateRow);
             if (inst.IsPrivate && !CanSeePrivateInstance(
                     pid, callerHasRole, playerIds, privateRow, invitedTo.Contains(inst.RoomInstanceId)))

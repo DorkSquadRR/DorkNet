@@ -10,6 +10,18 @@
   standalone server and for service-slice containers, after schema
   bootstrap completes and before `RoomService.SeedAsync()`.
 
+## Id counters on Postgres
+
+Some rows are written with a fixed id (the built-in rooms 1-130, imported
+playlists, restored rows). Postgres does not move its id counter for those, so
+later inserts would run into them. On every boot, before the seeders add rows and
+again after them, `DatabaseBootstrap.SyncIdCountersAsync` moves each counter past
+the highest id in its table, never backwards; new rooms start at 1000.
+
+Never work out an id as "highest + 1": the counter does not know about it and
+two requests can pick the same one. Leave the id empty, or for a room whose id is
+needed before it is saved use `RoomService.TakeRoomIdAsync`.
+
 ## What changed in the consolidation
 
 Before this pass, the codebase had two parallel schema-management

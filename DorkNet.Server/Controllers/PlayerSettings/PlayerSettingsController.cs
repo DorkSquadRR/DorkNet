@@ -43,12 +43,33 @@ public class PlayerSettingsController(DorkNetDbContext db, ILogger<PlayerSetting
         return Ok(new SettingDto { Key = key, Value = value });
     }
 
+    /// <summary>DELETE <c>/playersettings</c>: what the client sends instead of
+    /// the PUT when a setting becomes empty (form <c>key</c> and <c>value</c>,
+    /// JGLMDIIBGDK, AFJCDLHDOAO_NestedType_MLLIMOMHBGN.txt:492). It looks at the
+    /// status only, and after a failure it sends the same again without a pause.
+    /// So a setting that isn't stored is a success too.</summary>
+    [HttpDelete("/playersettings")]
+    public async Task<IActionResult> DeleteMine()
+    {
+        var (key, _) = await ReadSettingKeyValueAsync();
+        key = key?.Trim();
+        if (string.IsNullOrEmpty(key))
+            return BadRequest(new PlayerSettingsResult { Success = false, Error = "missing_key" });
+
+        var me = CurrentPlayerId;
+        await db.PlayerSettings.Where(s => s.PlayerId == me && s.Key == key).ExecuteDeleteAsync();
+        return Ok(new SettingDto { Key = key });
+    }
+
     /// <summary>GET <c>/settings/partyinvite</c>: how long a party invite link
     /// stays usable. The client reads one key off an object
     /// (DICKGMODLGI, DLDKCILCKNA.txt:6479). It is server configuration, not a
     /// player preference: the client only ever GETs it.</summary>
     [HttpGet("/settings/partyinvite")]
-    public IActionResult GetPartyInvite() => Ok(new { InviteLinkLifetimeInMinutes = 60 });
+    public IActionResult GetPartyInvite() => Ok(new
+    {
+        InviteLinkLifetimeInMinutes = (int)DorkNet.Server.Services.ChatMembers.PartyInviteLifetime.TotalMinutes,
+    });
 
     [HttpGet("/settings/v1/{accountId:long}")]
     public async Task<ActionResult<Dictionary<string, string>>> Get(long accountId)

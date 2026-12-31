@@ -250,6 +250,9 @@ public class InGameModerationController(
         var p = await db.Players.FirstOrDefaultAsync(x => x.Id == target);
         if (p is null) return Ok(new { success = false, error = "no_such_player" });
         p.BannedUntil = until ?? DateTime.UtcNow.AddYears(99);
+        p.BannedAt = DateTime.UtcNow;
+        p.BanCategory = reason;
+        p.BanReason = displayReason?.Trim() is { Length: > 0 } text ? ModerationBlocks.Short(text) : null;
         await db.SaveChangesAsync();
 
         logger.LogInformation(
@@ -261,8 +264,8 @@ public class InGameModerationController(
         // for it (RecNet.Runtime/FPIBGPIAOBI.txt:310, :323, :335 register only
         // 22, "ModerationUnkick" and 23), so that push landed nowhere. Not a
         // ModerationKick either: a kick only sends the player to their dorm
-        // and they kept playing until their next login. The ban check refuses
-        // that next login.
+        // and they kept playing until their next login. Coming back only gets
+        // them into the dorm, with the ban screen (ModerationBlocks).
         await notifications.LogoutAsync(target, NotificationService.LogoutReason.Banned);
         return Ok(new { success = true, error = "" });
     }

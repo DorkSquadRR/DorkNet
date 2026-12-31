@@ -162,7 +162,8 @@ public class MatchPlayerController(
         // an HTTP 401 mid-heartbeat.
         var playerId = TryGetCurrentPlayerId();
         var room = await GetPresenceRoomForResponseAsync(playerId);
-        if (room is not null && await entry.ActiveBans(room.RoomId).AnyAsync(b => b.BannedPlayerId == playerId))
+        if (room is not null && (await entry.ActiveBans(room.RoomId).AnyAsync(b => b.BannedPlayerId == playerId)
+                                 || await IsBannedOutsideDormAsync(playerId, room.RoomId)))
         {
             // The kick that comes with a ban is lost when the live connection
             // is down at that moment. The dorm in this answer does the same:
@@ -186,11 +187,17 @@ public class MatchPlayerController(
             // preference so a value set via /player/statusvisibility or
             // /player/vrmovementmode survives the next heartbeat.
             StatusVisibility = await GetPlayerPrefIntAsync(playerId, PrefStatusVisibility, 0),
-            DeviceClass = 0,
+            DeviceClass = await GetPlayerPrefIntAsync(playerId, PlayerDevice.ClassKey, 0),
             VrMovementMode = await GetPlayerPrefIntAsync(playerId, PrefVrMovementMode, 0),
             RoomInstance = room,
         });
     }
+
+    /// <summary>A player who is banned from the whole server may only be in
+    /// their own dorm (<see cref="Auth.BanCheckMiddleware"/>).</summary>
+    private async Task<bool> IsBannedOutsideDormAsync(long playerId, long roomId) =>
+        await db.Players.AnyAsync(p => p.Id == playerId && p.BannedUntil > DateTime.UtcNow)
+        && !await db.Rooms.AnyAsync(r => r.Id == roomId && r.IsDormRoom && r.CreatorPlayerId == playerId);
 
     [HttpPut("/player/statusvisibility")]
     [Consumes("application/x-www-form-urlencoded", "multipart/form-data")]
@@ -211,7 +218,7 @@ public class MatchPlayerController(
         {
             PlayerId = playerId,
             StatusVisibility = value ?? await GetPlayerPrefIntAsync(playerId, PrefStatusVisibility, 0),
-            DeviceClass = 0,
+            DeviceClass = await GetPlayerPrefIntAsync(playerId, PlayerDevice.ClassKey, 0),
             VrMovementMode = await GetPlayerPrefIntAsync(playerId, PrefVrMovementMode, 0),
             RoomInstance = room,
         });
@@ -228,7 +235,7 @@ public class MatchPlayerController(
         {
             PlayerId = playerId,
             StatusVisibility = await GetPlayerPrefIntAsync(playerId, PrefStatusVisibility, 0),
-            DeviceClass = 0,
+            DeviceClass = await GetPlayerPrefIntAsync(playerId, PlayerDevice.ClassKey, 0),
             VrMovementMode = value ?? await GetPlayerPrefIntAsync(playerId, PrefVrMovementMode, 0),
             RoomInstance = room,
         });
@@ -240,7 +247,7 @@ public class MatchPlayerController(
     // next heartbeat and never survived a restart. They live in PlayerSettings
     // (no schema change needed) and are read back wherever presence is built.
     private const string PrefStatusVisibility = PresenceBroadcastService.StatusVisibilityPrefKey;
-    private const string PrefVrMovementMode   = "pref:vrMovementMode";
+    private const string PrefVrMovementMode   = PlayerDevice.MovementKey;
     private const string PrefAvoidJuniors     = "pref:avoidJuniors";
 
     private async Task SetPlayerPrefAsync(long playerId, string key, string value)

@@ -7,14 +7,34 @@ namespace DorkNet.Server.Services;
 
 /// <summary>Who may enter a room, whichever way they come: from the menu, a
 /// portal, an invite, an event, a club or by following a friend. The game asks
-/// the same question before it lights up a Join button (IPNCAIGNFHM.EMJHMLDGIJJ
-/// for Rooms) but only there, so the server has to ask it as well.</summary>
+/// the same questions before it lights up a Join button (IPNCAIGNFHM.EMJHMLDGIJJ
+/// for Rooms) but only there, so the server has to ask them as well.</summary>
 public sealed class RoomEntryService(DorkNetDbContext db)
 {
-    public async Task<MatchmakingError> CheckAsync(long roomId, long playerId)
+    public async Task<MatchmakingError> CheckAsync(long roomId, long playerId, bool bypassMovementMode = false)
     {
-        var banned = await ActiveBans(roomId).AnyAsync(b => b.BannedPlayerId == playerId);
-        return banned ? MatchmakingError.BannedFromRoom : MatchmakingError.Success;
+        var room = await db.Rooms.AsNoTracking().FirstOrDefaultAsync(r => r.Id == roomId);
+        if (room is null || room.CreatorPlayerId == playerId) return MatchmakingError.Success;
+
+        if (await ActiveBans(roomId).AnyAsync(b => b.BannedPlayerId == playerId))
+            return MatchmakingError.BannedFromRoom;
+
+        // The rest is what the owner wants for guests, not for the people who
+        // build the room.
+        var roles = await db.RoomRoles.AsNoTracking()
+            .Where(r => r.RoomId == roomId && r.PlayerId == playerId).ToListAsync();
+        if (RoomRoleRules.AcceptedRank(room, roles, playerId) >= RoomRoleRules.WireCoOwner) return MatchmakingError.Success;
+
+        if (!room.AllowsJuniors && await db.Players.AnyAsync(p => p.Id == playerId && p.IsJunior))
+            return MatchmakingError.JuniorNotAllowed;
+
+        var looks = await PlayerDevice.GetAsync(db, playerId);
+        if (looks.IsScreen)
+            return room.SupportsScreens ? MatchmakingError.Success : MatchmakingError.DeviceClassNotSupportedByRoomOwner;
+        if (!looks.IsVr) return MatchmakingError.Success;
+        if (!room.SupportsWalkVR && !room.SupportsTeleportVR) return MatchmakingError.DeviceClassNotSupportedByRoomOwner;
+        var moves = looks.VrMovementMode == PlayerDevice.Teleport ? room.SupportsTeleportVR : room.SupportsWalkVR;
+        return moves || bypassMovementMode ? MatchmakingError.Success : MatchmakingError.MovementModeNotSupportedByRoomOwner;
     }
 
     /// <summary>The same for the session requests of older builds, which name

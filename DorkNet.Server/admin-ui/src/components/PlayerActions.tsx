@@ -194,6 +194,7 @@ function BanDialog({ targets, ...rest }: DialogProps) {
   const [length, setLength] = useState<number>(7);
   const [custom, setCustom] = useState('14');
   const [reason, setReason] = useState('');
+  const [message, setMessage] = useState('');
   const [close, setClose] = useState(true);
   const closeReports = useCloseReports();
   const allowed = useMemo(() => targets.filter(t => !t.isAdmin), [targets]);
@@ -214,7 +215,7 @@ function BanDialog({ targets, ...rest }: DialogProps) {
       ready={valid}
       skipped={admins === 0 ? null : allowed.length === 0 ? "Admins can't be banned. Remove the admin role first." : `${plural(admins, 'admin')} left out: admins can't be banned.`}
       run={async t => {
-        await post(`/players/${t.id}/ban`, { DurationDays: days, Reason: reason.trim() });
+        await post(`/players/${t.id}/ban`, { DurationDays: days, Reason: reason.trim(), PlayerMessage: message.trim() });
         if (close) await closeReports(t, 'Banned the player');
       }}
     >
@@ -237,6 +238,10 @@ function BanDialog({ targets, ...rest }: DialogProps) {
       <label className="block">
         <span className="label mb-1 block">Why (for other admins)</span>
         <input value={reason} onChange={e => setReason(e.target.value)} placeholder="Cheating in Paintball" className="input" data-autofocus />
+      </label>
+      <label className="block">
+        <span className="label mb-1 block">What the player reads in the game (optional)</span>
+        <input value={message} onChange={e => setMessage(e.target.value)} maxLength={1000} placeholder="Cheating" className="input" />
       </label>
       <CloseReports targets={allowed} value={close} onChange={setClose} />
     </EachDialog>

@@ -36,12 +36,24 @@ namespace DorkNet.Server.Binding;
 /// </summary>
 public sealed class FormOrJsonModelBinder : IModelBinder
 {
-    // Enums arrive as names or numbers depending on how the call site built its body.
+    // Enums arrive as names or numbers depending on how the call site built its body,
+    // and a body made of a Dictionary<string, string> has its numbers and booleans as
+    // text (api/challenge/v2/updateProgress).
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
-        Converters = { new JsonStringEnumConverter() },
+        NumberHandling = JsonNumberHandling.AllowReadingFromString,
+        Converters = { new JsonStringEnumConverter(), new TextOrBool() },
     };
+
+    private sealed class TextOrBool : JsonConverter<bool>
+    {
+        public override bool Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) =>
+            reader.TokenType != JsonTokenType.String ? reader.GetBoolean()
+            : bool.TryParse(reader.GetString(), out var value) ? value : throw new JsonException();
+
+        public override void Write(Utf8JsonWriter writer, bool value, JsonSerializerOptions options) => writer.WriteBooleanValue(value);
+    }
 
     public async Task BindModelAsync(ModelBindingContext bindingContext)
     {

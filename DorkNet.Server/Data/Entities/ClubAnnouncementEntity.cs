@@ -32,6 +32,14 @@ public class ClubAnnouncementEntity
     [MaxLength(256)]
     public string ImageName { get; set; } = string.Empty;
 
+    /// <summary>What the announcement's button leads to, kept as the client
+    /// wrote it: the JSON text <c>{"Type":3,"JsonData":"{\"InventionId\":1}"}</c>.
+    /// Empty when there is no button. Wire field <c>Meta</c>.</summary>
+    [MaxLength(MetaMax)]
+    public string Meta { get; set; } = string.Empty;
+
+    public const int MetaMax = 2000;
+
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 }

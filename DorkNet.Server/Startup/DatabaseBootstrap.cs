@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using System.Data;
 using DorkNet.Server.Data;
+using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
 using Serilog;
 
@@ -166,6 +167,15 @@ public static class DatabaseBootstrap
         await EnsureAvatarColumnsAsync(db);
         await EnsureMarch2023TablesAsync(db);
         await EnsureClient2023WireColumnsAsync(db);
+        await MarkOutfitPicturesAsync(db);
+        await StoreService.CountOldItemsInUsesAsync(db);
+        await DropAnsweredFriendRequestsAsync(db);
+        await PlayerEventService.MoveSettingsAsync(db);
+        await ModerationBlocks.MoveSettingsAsync(db);
+
+        // Before anything below adds a row: a database from an older version
+        // may have counters that are behind, and then the server didn't start.
+        await SyncIdCountersAsync(db);
 
         // Coach system account at Player.Id=1. The RR-Original room seeder
         // below assigns CreatorPlayerId=1 to every canonical room
@@ -231,6 +241,10 @@ public static class DatabaseBootstrap
         await playlistService.SeedCuratedAsync();
         var clubService = scope.ServiceProvider.GetRequiredService<ClubService>();
         await clubService.SeedDefaultsAsync();
+        await clubService.EnsureCreatorClubsAsync();
+        await clubService.RepairVisibilityAsync();
+        await roomService.CountOldFavoritesAsync();
+        await scope.ServiceProvider.GetRequiredService<ReputationService>().RepairCategoriesAsync();
         var storeService = scope.ServiceProvider.GetRequiredService<StoreService>();
         await storeService.SeedAsync();
         await storeService.RepairWardrobesAsync();
@@ -241,11 +255,62 @@ public static class DatabaseBootstrap
         // survive restarts.
         var charadesService = scope.ServiceProvider.GetRequiredService<CharadesWordListService>();
         await charadesService.SeedAsync();
+        await SyncIdCountersAsync(db); // some of the rows above brought their own id
 
         // Tell the /healthz probe migrations are done. Coolify's rolling
         // deploy holds traffic at the LB until this flips and /healthz
         // returns 200.
         Controllers.Health.HealthController.MigrationsComplete = true;
+    }
+
+    /// <summary>Moves every id counter of Postgres past the ids that exist.
+    /// Rows written with an id of their own (built-in rooms are 100 and up,
+    /// restored backups) don't move it, and once it gets there inserting fails
+    /// on the primary key. For rooms that was every new room, so also every new
+    /// player's dorm, from the 100th on until the counter was past the
+    /// built-in ones. Never moves a counter back: a table whose counter is
+    /// behind is closed to other replicas' inserts while it is read again and
+    /// moved. SQLite keeps up by itself and only gets the start for new rooms,
+    /// 1000, since the ids below belong to the built-in ones.</summary>
+    public static async Task SyncIdCountersAsync(DorkNetDbContext db)
+    {
+        if (db.Database.IsSqlite())
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                """
+                UPDATE sqlite_sequence SET seq = 1000 WHERE name = 'Rooms' AND seq < 1000;
+                INSERT INTO sqlite_sequence (name, seq) SELECT 'Rooms', 1000 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'Rooms');
+                """);
+            return;
+        }
+        if (!db.Database.IsNpgsql()) return;
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            DO $$
+            DECLARE c record; highest bigint; given bigint;
+            BEGIN
+                FOR c IN
+                    SELECT n.nspname AS ns, t.relname AS tab, a.attname AS col, s.oid::regclass AS seq
+                    FROM pg_class s
+                    JOIN pg_depend d ON d.objid = s.oid AND d.classid = 'pg_class'::regclass AND d.deptype IN ('a', 'i')
+                    JOIN pg_class t ON t.oid = d.refobjid
+                    JOIN pg_namespace n ON n.oid = t.relnamespace
+                    JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+                    WHERE s.relkind = 'S' AND n.nspname = current_schema()
+                LOOP
+                    EXECUTE format('SELECT COALESCE(MAX(%I), 0) FROM %I.%I', c.col, c.ns, c.tab) INTO highest;
+                    IF c.tab = 'Rooms' THEN highest := GREATEST(highest, 1000); END IF;
+                    EXECUTE format('SELECT CASE WHEN is_called THEN last_value ELSE last_value - 1 END FROM %s', c.seq) INTO given;
+                    CONTINUE WHEN highest <= given;
+                    -- Changes nothing, but waits for whoever holds a number that isn't
+                    -- saved yet, and nobody gets a new one until this is done. Locking
+                    -- the table wouldn't stop a number taken before its row (rooms).
+                    EXECUTE format('ALTER SEQUENCE %s NO CYCLE', c.seq);
+                    EXECUTE format('SELECT setval(%L, GREATEST(%s, (SELECT COALESCE(MAX(%I), 0) FROM %I.%I), last_value)) FROM %s',
+                        c.seq, highest, c.col, c.ns, c.tab, c.seq);
+                END LOOP;
+            END $$;
+            """);
     }
 
     private static async Task ConfigureSqliteForLocalConcurrencyAsync(DorkNetDbContext db)
@@ -833,6 +898,9 @@ public static class DatabaseBootstrap
                 @"ALTER TABLE ""GiftPackages"" ADD COLUMN IF NOT EXISTS ""RequestId"" uuid NULL;");
             await db.Database.ExecuteSqlRawAsync(
                 @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_GiftPackages_RecipientPlayerId_RequestId"" ON ""GiftPackages"" (""RecipientPlayerId"", ""RequestId"");");
+            // Some colours have a full id of 147 characters.
+            await db.Database.ExecuteSqlRawAsync(
+                @"ALTER TABLE ""GiftPackages"" ALTER COLUMN ""AvatarItemDescOrHairDyeDesc"" TYPE character varying(256);");
             return;
         }
 
@@ -916,6 +984,8 @@ public static class DatabaseBootstrap
                 @"ALTER TABLE ""ServerSettings"" ADD COLUMN IF NOT EXISTS ""YouTubeDisabled"" boolean NOT NULL DEFAULT false;");
             await db.Database.ExecuteSqlRawAsync(
                 @"ALTER TABLE ""ServerSettings"" ADD COLUMN IF NOT EXISTS ""CircuitsV2LimitsJson"" text NOT NULL DEFAULT '';");
+            await db.Database.ExecuteSqlRawAsync(
+                @"ALTER TABLE ""ServerSettings"" ADD COLUMN IF NOT EXISTS ""SplitTestsJson"" text NOT NULL DEFAULT '';");
             return;
         }
 
@@ -1050,6 +1120,18 @@ public static class DatabaseBootstrap
             // ignore the duplicate-column error; any other schema problem
             // will surface when EF reads ServerSettings.
         }
+
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync(
+                @"ALTER TABLE ""ServerSettings"" ADD COLUMN ""SplitTestsJson"" TEXT NOT NULL DEFAULT '';");
+        }
+        catch
+        {
+            // SQLite has no ADD COLUMN IF NOT EXISTS. If it already exists,
+            // ignore the duplicate-column error; any other schema problem
+            // will surface when EF reads ServerSettings.
+        }
     }
 
     private static async Task EnsureInventorySchemaAsync(DorkNetDbContext db)
@@ -1058,8 +1140,20 @@ public static class DatabaseBootstrap
         if (provider.Contains("Npgsql", StringComparison.OrdinalIgnoreCase))
         {
             await db.Database.ExecuteSqlRawAsync(
-                @"ALTER TABLE ""PlayerInventory"" ALTER COLUMN ""ItemSlug"" TYPE character varying(128);");
+                @"ALTER TABLE ""PlayerInventory"" ALTER COLUMN ""ItemSlug"" TYPE character varying(128);
+                  ALTER TABLE ""PlayerInventory"" ADD COLUMN IF NOT EXISTS ""Bottle"" integer NOT NULL DEFAULT 0;
+                  CREATE UNIQUE INDEX IF NOT EXISTS ""IX_PlayerInventory_PlayerId_ItemSlug_Bottle"" ON ""PlayerInventory"" (""PlayerId"", ""ItemSlug"", ""Bottle"");
+                  DROP INDEX IF EXISTS ""IX_PlayerInventory_PlayerId_ItemSlug"";");
+            return;
         }
+
+        try
+        {
+            await db.Database.ExecuteSqlRawAsync(@"ALTER TABLE ""PlayerInventory"" ADD COLUMN ""Bottle"" INTEGER NOT NULL DEFAULT 0;");
+        }
+        catch { } // already there
+        await db.Database.ExecuteSqlRawAsync(@"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_PlayerInventory_PlayerId_ItemSlug_Bottle"" ON ""PlayerInventory"" (""PlayerId"", ""ItemSlug"", ""Bottle"");");
+        await db.Database.ExecuteSqlRawAsync(@"DROP INDEX IF EXISTS ""IX_PlayerInventory_PlayerId_ItemSlug"";");
     }
 
     private static async Task EnsureLeaderboardSchemaAsync(DorkNetDbContext db)
@@ -1265,6 +1359,14 @@ public static class DatabaseBootstrap
                 @"ALTER TABLE ""Players"" ADD COLUMN IF NOT EXISTS ""PersonalPronouns"" integer NOT NULL DEFAULT 0;",
                 @"ALTER TABLE ""Players"" ADD COLUMN IF NOT EXISTS ""IdentityFlags"" integer NOT NULL DEFAULT 0;",
                 @"ALTER TABLE ""Players"" ADD COLUMN IF NOT EXISTS ""CanUsePlex"" boolean NOT NULL DEFAULT false;",
+                @"ALTER TABLE ""Players"" ADD COLUMN IF NOT EXISTS ""RequirePassword"" boolean NOT NULL DEFAULT false;",
+                @"ALTER TABLE ""Players"" ADD COLUMN IF NOT EXISTS ""DeletionRequestedAt"" timestamp with time zone NULL;",
+                @"ALTER TABLE ""PlayerDevices"" ADD COLUMN IF NOT EXISTS ""PlatformId"" character varying(128) NOT NULL DEFAULT '';",
+                @"ALTER TABLE ""Players"" ADD COLUMN IF NOT EXISTS ""BannedAt"" timestamp with time zone NULL;",
+                @"ALTER TABLE ""Players"" ADD COLUMN IF NOT EXISTS ""BanReason"" character varying(1000) NULL;",
+                @"ALTER TABLE ""Players"" ADD COLUMN IF NOT EXISTS ""BanCategory"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""Photos"" ADD COLUMN IF NOT EXISTS ""SavedImageType"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""ClubAnnouncements"" ADD COLUMN IF NOT EXISTS ""Meta"" character varying(2000) NOT NULL DEFAULT '';",
                 // Fields the client sends that had nowhere to go.
                 @"ALTER TABLE ""Rooms"" ADD COLUMN IF NOT EXISTS ""DisableRoomComments"" boolean NOT NULL DEFAULT false;",
                 @"ALTER TABLE ""Rooms"" ADD COLUMN IF NOT EXISTS ""EncryptVoiceChat"" boolean NOT NULL DEFAULT false;",
@@ -1276,6 +1378,23 @@ public static class DatabaseBootstrap
                 @"ALTER TABLE ""PushTokens"" ADD COLUMN IF NOT EXISTS ""UtcOffsetMinutes"" integer NOT NULL DEFAULT 0;",
                 @"ALTER TABLE ""PushTokens"" ADD COLUMN IF NOT EXISTS ""RegionCode"" character varying(16) NOT NULL DEFAULT '';",
                 @"ALTER TABLE ""ChatMessages"" ADD COLUMN IF NOT EXISTS ""Type"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""ChatMessages"" ADD COLUMN IF NOT EXISTS ""Version"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""SubRoomId"" bigint NULL;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""ClubId"" bigint NULL;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""ImageName"" character varying(128) NOT NULL DEFAULT '';",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""Accessibility"" integer NOT NULL DEFAULT 1;",
+                @"ALTER TABLE ""ObjectiveProgress"" ADD COLUMN IF NOT EXISTS ""Progress"" real NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""IsMultiInstance"" boolean NOT NULL DEFAULT false;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""SupportMultiInstanceRoomChat"" boolean NOT NULL DEFAULT false;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""DefaultBroadcastPermissions"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""CanRequestBroadcastPermissions"" integer NOT NULL DEFAULT 0;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""BroadcastingRoomInstanceId"" bigint NULL;",
+                @"ALTER TABLE ""PlayerEvents"" ADD COLUMN IF NOT EXISTS ""TagsCsv"" character varying(512) NOT NULL DEFAULT '';",
+                @"ALTER TABLE ""Messages"" ADD COLUMN IF NOT EXISTS ""PlayerEventId"" bigint NULL;",
+                @"CREATE INDEX IF NOT EXISTS ""IX_PlayerEvents_ClubId"" ON ""PlayerEvents"" (""ClubId"");",
+                // The old one had no invention in it: one invention cheered, and no other could be.
+                @"DROP INDEX IF EXISTS ""IX_Cheers_FromPlayerId_TargetPlayerId_TargetRoomId_TargetPhoto~"";",
+                @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Cheers_OncePerTarget"" ON ""Cheers"" (""FromPlayerId"", ""TargetPlayerId"", ""TargetRoomId"", ""TargetPhotoId"", ""TargetInventionId"", ""Type"");",
                 @"ALTER TABLE ""Inventions"" ADD COLUMN IF NOT EXISTS ""Accessibility"" integer NULL;",
                 @"ALTER TABLE ""ClubMemberships"" ADD COLUMN IF NOT EXISTS ""InvitedByPlayerId"" bigint NULL;",
                 @"ALTER TABLE ""RoomDataBlobs"" ADD COLUMN IF NOT EXISTS ""Description"" character varying(512) NOT NULL DEFAULT '';",
@@ -1383,6 +1502,14 @@ public static class DatabaseBootstrap
             @"ALTER TABLE ""Players"" ADD COLUMN ""PersonalPronouns"" INTEGER NOT NULL DEFAULT 0;",
             @"ALTER TABLE ""Players"" ADD COLUMN ""IdentityFlags"" INTEGER NOT NULL DEFAULT 0;",
             @"ALTER TABLE ""Players"" ADD COLUMN ""CanUsePlex"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""Players"" ADD COLUMN ""RequirePassword"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""Players"" ADD COLUMN ""DeletionRequestedAt"" TEXT NULL;",
+            @"ALTER TABLE ""PlayerDevices"" ADD COLUMN ""PlatformId"" TEXT NOT NULL DEFAULT '';",
+            @"ALTER TABLE ""Players"" ADD COLUMN ""BannedAt"" TEXT NULL;",
+            @"ALTER TABLE ""Players"" ADD COLUMN ""BanReason"" TEXT NULL;",
+            @"ALTER TABLE ""Players"" ADD COLUMN ""BanCategory"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""Photos"" ADD COLUMN ""SavedImageType"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""ClubAnnouncements"" ADD COLUMN ""Meta"" TEXT NOT NULL DEFAULT '';",
             @"ALTER TABLE ""Rooms"" ADD COLUMN ""DisableRoomComments"" INTEGER NOT NULL DEFAULT 0;",
             @"ALTER TABLE ""Rooms"" ADD COLUMN ""EncryptVoiceChat"" INTEGER NOT NULL DEFAULT 0;",
             @"ALTER TABLE ""RoomScenes"" ADD COLUMN ""Accessibility"" INTEGER NULL;",
@@ -1393,6 +1520,23 @@ public static class DatabaseBootstrap
             @"ALTER TABLE ""PushTokens"" ADD COLUMN ""UtcOffsetMinutes"" INTEGER NOT NULL DEFAULT 0;",
             @"ALTER TABLE ""PushTokens"" ADD COLUMN ""RegionCode"" TEXT NOT NULL DEFAULT '';",
             @"ALTER TABLE ""ChatMessages"" ADD COLUMN ""Type"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""ChatMessages"" ADD COLUMN ""Version"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""SubRoomId"" INTEGER NULL;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""ClubId"" INTEGER NULL;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""ImageName"" TEXT NOT NULL DEFAULT '';",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""Accessibility"" INTEGER NOT NULL DEFAULT 1;",
+            @"ALTER TABLE ""ObjectiveProgress"" ADD COLUMN ""Progress"" REAL NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""IsMultiInstance"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""SupportMultiInstanceRoomChat"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""DefaultBroadcastPermissions"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""CanRequestBroadcastPermissions"" INTEGER NOT NULL DEFAULT 0;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""BroadcastingRoomInstanceId"" INTEGER NULL;",
+            @"ALTER TABLE ""PlayerEvents"" ADD COLUMN ""TagsCsv"" TEXT NOT NULL DEFAULT '';",
+            @"ALTER TABLE ""Messages"" ADD COLUMN ""PlayerEventId"" INTEGER NULL;",
+            @"CREATE INDEX IF NOT EXISTS ""IX_PlayerEvents_ClubId"" ON ""PlayerEvents"" (""ClubId"");",
+            // The old one had no invention in it: one invention cheered, and no other could be.
+            @"DROP INDEX IF EXISTS ""IX_Cheers_FromPlayerId_TargetPlayerId_TargetRoomId_TargetPhotoId_Type"";",
+            @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_Cheers_OncePerTarget"" ON ""Cheers"" (""FromPlayerId"", ""TargetPlayerId"", ""TargetRoomId"", ""TargetPhotoId"", ""TargetInventionId"", ""Type"");",
             @"ALTER TABLE ""Inventions"" ADD COLUMN ""Accessibility"" INTEGER NULL;",
             @"ALTER TABLE ""ClubMemberships"" ADD COLUMN ""InvitedByPlayerId"" INTEGER NULL;",
             @"ALTER TABLE ""RoomDataBlobs"" ADD COLUMN ""Description"" TEXT NOT NULL DEFAULT '';",
@@ -1488,6 +1632,23 @@ public static class DatabaseBootstrap
         }
     }
 
+    /// <summary>The picture the game takes of a saved outfit was kept without
+    /// saying so. A player's album would show it among the photos.</summary>
+    public static Task MarkOutfitPicturesAsync(DorkNetDbContext db) => db.Database.ExecuteSqlRawAsync(
+        """
+        UPDATE "Photos" SET "SavedImageType" = 2
+        WHERE "SavedImageType" = 0 AND EXISTS (
+            SELECT 1 FROM "Avatars" a
+            WHERE a."PlayerId" = "Photos"."UploaderPlayerId" AND a."SavedOutfitsJson" LIKE '%' || "Photos"."BlobName" || '%');
+        """);
+
+    /// <summary>Friend requests used to stay among the messages after they were
+    /// answered, and the game kept counting them as new.</summary>
+    public static Task DropAnsweredFriendRequestsAsync(DorkNetDbContext db) => db.Messages
+        .Where(m => m.Type == SystemNotificationService.MessageType.FriendInvite && !db.Relationships.Any(r =>
+            r.RequesterId == m.SenderPlayerId && r.TargetId == m.RecipientPlayerId && r.Status == RelationshipStatus.PendingSent))
+        .ExecuteDeleteAsync();
+
     private static async Task EnsureMarch2023TablesAsync(DorkNetDbContext db)
     {
         var provider = db.Database.ProviderName ?? string.Empty;
@@ -1530,6 +1691,29 @@ public static class DatabaseBootstrap
                 """,
                 @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_CustomAvatarItemOwnership_PlayerId_CustomAvatarItemId"" ON ""CustomAvatarItemOwnership"" (""PlayerId"", ""CustomAvatarItemId"");",
                 @"CREATE INDEX IF NOT EXISTS ""IX_CustomAvatarItemOwnership_CustomAvatarItemId"" ON ""CustomAvatarItemOwnership"" (""CustomAvatarItemId"");",
+                """
+                CREATE TABLE IF NOT EXISTS "FreeGiftStock" (
+                    "Id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                    "PlayerId" bigint NOT NULL,
+                    "ItemSlug" character varying(128) NOT NULL,
+                    "Quantity" integer NOT NULL DEFAULT 0,
+                    "AddedAt" timestamp with time zone NOT NULL DEFAULT now()
+                );
+                """,
+                @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_FreeGiftStock_PlayerId_ItemSlug"" ON ""FreeGiftStock"" (""PlayerId"", ""ItemSlug"");",
+                """
+                CREATE TABLE IF NOT EXISTS "PlayerWarnings" (
+                    "Id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
+                    "PlayerId" bigint NOT NULL,
+                    "ModeratorId" bigint NOT NULL,
+                    "ReportCategory" integer NOT NULL DEFAULT 0,
+                    "DisplayReason" character varying(1000) NOT NULL DEFAULT '',
+                    "ModeratorNote" character varying(1000) NOT NULL DEFAULT '',
+                    "CreatedAt" timestamp with time zone NOT NULL DEFAULT now(),
+                    "AcknowledgedAt" timestamp with time zone NULL
+                );
+                """,
+                @"CREATE INDEX IF NOT EXISTS ""IX_PlayerWarnings_PlayerId"" ON ""PlayerWarnings"" (""PlayerId"");",
                 """
                 CREATE TABLE IF NOT EXISTS "ItemWishlists" (
                     "Id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
@@ -1696,6 +1880,29 @@ public static class DatabaseBootstrap
             """,
             @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_CustomAvatarItemOwnership_PlayerId_CustomAvatarItemId"" ON ""CustomAvatarItemOwnership"" (""PlayerId"", ""CustomAvatarItemId"");",
             @"CREATE INDEX IF NOT EXISTS ""IX_CustomAvatarItemOwnership_CustomAvatarItemId"" ON ""CustomAvatarItemOwnership"" (""CustomAvatarItemId"");",
+            """
+            CREATE TABLE IF NOT EXISTS "FreeGiftStock" (
+                "Id" INTEGER NOT NULL CONSTRAINT "PK_FreeGiftStock" PRIMARY KEY AUTOINCREMENT,
+                "PlayerId" INTEGER NOT NULL,
+                "ItemSlug" TEXT NOT NULL,
+                "Quantity" INTEGER NOT NULL DEFAULT 0,
+                "AddedAt" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            """,
+            @"CREATE UNIQUE INDEX IF NOT EXISTS ""IX_FreeGiftStock_PlayerId_ItemSlug"" ON ""FreeGiftStock"" (""PlayerId"", ""ItemSlug"");",
+            """
+            CREATE TABLE IF NOT EXISTS "PlayerWarnings" (
+                "Id" INTEGER NOT NULL CONSTRAINT "PK_PlayerWarnings" PRIMARY KEY AUTOINCREMENT,
+                "PlayerId" INTEGER NOT NULL,
+                "ModeratorId" INTEGER NOT NULL,
+                "ReportCategory" INTEGER NOT NULL DEFAULT 0,
+                "DisplayReason" TEXT NOT NULL DEFAULT '',
+                "ModeratorNote" TEXT NOT NULL DEFAULT '',
+                "CreatedAt" TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                "AcknowledgedAt" TEXT NULL
+            );
+            """,
+            @"CREATE INDEX IF NOT EXISTS ""IX_PlayerWarnings_PlayerId"" ON ""PlayerWarnings"" (""PlayerId"");",
             """
             CREATE TABLE IF NOT EXISTS "ItemWishlists" (
                 "Id" INTEGER NOT NULL CONSTRAINT "PK_ItemWishlists" PRIMARY KEY AUTOINCREMENT,

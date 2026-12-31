@@ -3,9 +3,11 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Models.Notification;
 using DorkNet.Server.Auth;
+using DorkNet.Server.Binding;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
+using static DorkNet.Server.Services.ChatMembers;
 using System.Text.Json;
 
 namespace DorkNet.Server.Controllers.Chat;
@@ -34,18 +36,23 @@ public class ChatController(
     // ThreadNotFound=2, MembershipNotFound=3, PlayerAlreadyOnThread=4,
     // CannotMessagePlayer=5, InvalidCharacters=6, RecentlyLeftThread=7,
     // ThreadTooLarge=8.
+    /// <summary>Sender of the lines nobody typed ("Player X started a chat").
+    /// The game shows a message from this id, and only this one, with its
+    /// system design (RecNet.Runtime <c>RecNet/ChatMessage.txt</c>, 147).</summary>
+    private const long SystemSenderId = -5;
+
+    /// <summary>Two requests for the same new thread arrive together; only one
+    /// of them may write its first line.</summary>
+    private static readonly SemaphoreSlim OpeningGate = new(1, 1);
+
     private const int ChatSuccess = 0;
     private const int ChatInvalidArguments = 1;
     private const int ChatThreadNotFound = 2;
     private const int ChatMembershipNotFound = 3;
     private const int ChatPlayerAlreadyOnThread = 4;
+    private const int ChatRecentlyLeftThread = 7;
 
-    /// <summary>Bit markers on <c>ClubMembershipEntity.Permissions</c>:
-    /// 128 = pending invite/request, 256 = banned. Both mean "not on the
-    /// roster" — same test <c>ClubService.MembershipTypeFromPerms</c>
-    /// applies.</summary>
-    private const int ClubPendingFlag = 128;
-    private const int ClubBannedFlag = 256;
+    private IQueryable<ClubMembershipEntity> ClubChatMembers => db.InClubChats();
 
     private long Me => this.RequireCurrentPlayerId();
 
@@ -82,10 +89,8 @@ public class ChatController(
         //      filter on the thread list is always empty. Only clubs
         //      whose channel has been used are listed, so browsing the
         //      inbox never materialises empty threads.
-        var myClubKeys = (await db.ClubMemberships
-            .Where(m => m.PlayerId == Me &&
-                        (m.Permissions & ClubPendingFlag) == 0 &&
-                        (m.Permissions & ClubBannedFlag) == 0)
+        var myClubKeys = (await ClubChatMembers
+            .Where(m => m.PlayerId == Me)
             .Select(m => m.ClubId)
             .ToListAsync())
             .Select(ClubKey)
@@ -93,7 +98,7 @@ public class ChatController(
         var activeClubKeys = myClubKeys.Count == 0
             ? new List<string>()
             : await db.ChatMessages
-                .Where(c => myClubKeys.Contains(c.ThreadKey))
+                .Where(c => myClubKeys.Contains(c.ThreadKey) && c.SenderPlayerId != SystemSenderId)
                 .Select(c => c.ThreadKey)
                 .Distinct()
                 .ToListAsync();
@@ -107,14 +112,22 @@ public class ChatController(
             .ToList();
         if (keys.Count == 0) return Ok(Array.Empty<object>());
 
-        var latest = await db.ChatMessages
-            .Where(c => keys.Contains(c.ThreadKey))
+        var latest = await ReadableMessages
+            .Where(c => keys.Contains(c.ThreadKey)
+                && (!c.ThreadKey.StartsWith("group:") || db.ChatThreadMembers.Any(m =>
+                    m.ThreadKey == c.ThreadKey && m.PlayerId == Me && m.JoinedAt <= c.SentAt)))
             .GroupBy(c => c.ThreadKey)
             .Select(g => g.OrderByDescending(c => c.SentAt).First())
             .Take(take)
             .ToListAsync();
 
         var threadMeta = await EnsureThreadRowsAsync(keys);
+        // Somebody opened a chat with me and never wrote anything: only the
+        // person who opened it sees it.
+        latest.RemoveAll(c => c.SenderPlayerId == SystemSenderId
+            && c.ThreadKey.StartsWith("dm:") && threadMeta[c.ThreadKey].CreatorPlayerId != Me);
+        var left = await LeftChatsAsync();
+        latest.RemoveAll(c => left.TryGetValue(c.ThreadKey, out var upTo) && c.Id <= upTo);
         var myMembership = await db.ChatThreadMembers
             .Where(m => m.PlayerId == Me && keys.Contains(m.ThreadKey))
             .ToDictionaryAsync(m => m.ThreadKey, m => m);
@@ -151,8 +164,7 @@ public class ChatController(
         // Thread ids are plain counting numbers, so without this check anybody
         // could read anybody's conversations.
         if (!await IsThreadMemberAsync(key)) return NotFound();
-        var rows = await db.ChatMessages
-            .Where(c => c.ThreadKey == key)
+        var rows = await (await VisibleMessagesAsync(key))
             .OrderByDescending(c => c.SentAt)
             .Take(take)
             .ToListAsync();
@@ -170,6 +182,7 @@ public class ChatController(
             if (!exists) return NotFound();
         }
         var meta = (await EnsureThreadRowsAsync(new[] { key }))[key];
+        if (rows.Count == 0) rows.Add(await OpeningLineAsync(meta, meta.CreatorPlayerId));
         var member = await db.ChatThreadMembers
             .FirstOrDefaultAsync(m => m.ThreadKey == key && m.PlayerId == Me);
         var participants = await LoadParticipantsAsync(new[] { key });
@@ -214,10 +227,7 @@ public class ChatController(
         // Only roster members see the club channel. Non-members get an
         // empty array rather than a 403 — the client deserialises the
         // body as a list before it ever looks at the status code.
-        var onRoster = await db.ClubMemberships.AnyAsync(m =>
-            m.ClubId == clubId && m.PlayerId == Me &&
-            (m.Permissions & ClubPendingFlag) == 0 &&
-            (m.Permissions & ClubBannedFlag) == 0);
+        var onRoster = await ClubChatMembers.AnyAsync(m => m.ClubId == clubId && m.PlayerId == Me);
         if (!onRoster) return Ok(Array.Empty<object>());
 
         var key = ClubKey(clubId);
@@ -231,11 +241,12 @@ public class ChatController(
             await db.SaveChangesAsync();
         }
 
-        var rows = await db.ChatMessages
+        var rows = await ReadableMessages
             .Where(c => c.ThreadKey == key)
             .OrderByDescending(c => c.SentAt)
             .Take(take)
             .ToListAsync();
+        if (rows.Count == 0) rows.Add(await OpeningLineAsync(meta, club.CreatorPlayerId));
         var member = await db.ChatThreadMembers
             .FirstOrDefaultAsync(m => m.ThreadKey == key && m.PlayerId == Me);
         var participants = await LoadParticipantsAsync(new[] { key });
@@ -269,7 +280,7 @@ public class ChatController(
         var key = await ResolveThreadKeyAsync(chatThreadId);
         var thread = await db.ChatThreads.FirstOrDefaultAsync(t => t.ThreadKey == key);
         if (thread is null || !await IsThreadMemberAsync(key)) return Ok(Array.Empty<object>());
-        var q = db.ChatMessages.Where(c => c.ThreadKey == key);
+        var q = await VisibleMessagesAsync(key);
         var before = beforeMessageId ?? referenceMessageId;
         if (before is long b)
             q = q.Where(c => c.Id < b);
@@ -303,14 +314,16 @@ public class ChatController(
         var keys = memberKeyToLastRead.Keys.Concat(dmKeys).Distinct().ToList();
         if (keys.Count == 0) return Ok(0);
 
-        var perThreadMax = await db.ChatMessages
-            .Where(c => keys.Contains(c.ThreadKey) && c.SenderPlayerId != Me)
+        var perThreadMax = await ReadableMessages
+            .Where(c => keys.Contains(c.ThreadKey) && c.SenderPlayerId != Me && c.SenderPlayerId != SystemSenderId)
             .GroupBy(c => c.ThreadKey)
             .Select(g => new { Key = g.Key, MaxId = g.Max(c => c.Id) })
             .ToListAsync();
 
+        var left = await LeftChatsAsync();
         var unread = perThreadMax.Count(t =>
         {
+            if (left.TryGetValue(t.Key, out var upTo) && t.MaxId <= upTo) return false;
             memberKeyToLastRead.TryGetValue(t.Key, out var lastRead);
             return lastRead is null || t.MaxId > lastRead.Value;
         });
@@ -353,6 +366,7 @@ public class ChatController(
         };
         db.ChatMessages.Add(entry);
         await db.SaveChangesAsync();
+        await UpdateLastRead(key, latestOnly: false, entry.Id); // nobody has their own words still to read
 
         // Notify every participant — INCLUDING the sender. The 2020
         // watch's chat send path doesn't update its local thread cache
@@ -468,9 +482,8 @@ public class ChatController(
 
     /// <summary>Remove the caller from the thread's membership. They
     /// stop receiving new messages and the thread drops off their
-    /// inbox. DMs can't be left — there are only two participants and
-    /// removing one effectively ends the conversation; the watch
-    /// surfaces a "delete chat" option for DMs instead.</summary>
+    /// inbox. A chat between two has no membership to give up: it leaves the
+    /// caller's list and comes back when either of them writes again.</summary>
     // The 2023-03-21 client POSTs this; DELETE-only returned 405 and leaving a
     // group chat was impossible on that build.
     [HttpPost("/thread/{chatThreadId}/leave")]
@@ -478,12 +491,19 @@ public class ChatController(
     public async Task<IActionResult> Leave(string chatThreadId)
     {
         chatThreadId = await ResolveThreadKeyAsync(chatThreadId);
-        // DMs can't be left, and neither can club chats — club channel
-        // membership is the club roster, so "leaving" is leaving the
-        // club. Deleting the row here would only discard the caller's
-        // last-read pointer.
-        if (chatThreadId.StartsWith("dm:") || ClubIdFromKey(chatThreadId) != 0)
+        // Club chats can't be left — club channel membership is the club
+        // roster, so "leaving" is leaving the club. Deleting the row here
+        // would only discard the caller's last-read pointer.
+        if (ClubIdFromKey(chatThreadId) != 0)
             return Ok(ChatInvalidArguments);
+        if (chatThreadId.StartsWith("dm:"))
+        {
+            if (!IsDmParticipant(chatThreadId, Me)) return Ok(ChatMembershipNotFound);
+            var lastId = await db.ChatMessages.Where(c => c.ThreadKey == chatThreadId)
+                .MaxAsync(c => (long?)c.Id) ?? 0;
+            await SetSettingAsync(LeftPrefix + chatThreadId, $"{lastId}");
+            return Ok(ChatSuccess);
+        }
         var removed = await db.ChatThreadMembers
             .Where(m => m.ThreadKey == chatThreadId && m.PlayerId == Me)
             .ExecuteDeleteAsync();
@@ -493,13 +513,14 @@ public class ChatController(
             // the handler only reads ChatThreadId and SenderPlayerId (the
             // player who left) and drops them from that thread's members.
             // Sent to the remaining members, whose member lists otherwise
-            // stayed stale, and to the leaver's own other sessions.
+            // stayed stale. Not to the leaver: their game drops the chat by
+            // itself and trips over one that is already gone.
             var thread = await EnsureThreadRowAsync(chatThreadId);
             var left = new ChatMessageEntity { ThreadKey = chatThreadId, SenderPlayerId = Me, Body = string.Empty };
-            var recipients = await ThreadRecipientsAsync(chatThreadId);
-            recipients.Add(Me);
-            foreach (var rid in recipients.Distinct())
+            foreach (var rid in await ThreadRecipientsAsync(chatThreadId))
                 await notifications.NotifyTypedAsync(rid, "PlayerLeftChat", ToWireMessage(left, thread.Id));
+            await TellThreadAsync(thread, $"Player <@U{Me}> left");
+            await SetSettingAsync(LeftGroupPrefix + chatThreadId, $"{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}");
         }
         return Ok(removed > 0 ? ChatSuccess : ChatMembershipNotFound);
     }
@@ -528,6 +549,12 @@ public class ChatController(
     /// that client a 405 (and a 415 even if it had used PUT). The
     /// response is consumed by an <c>Action&lt;MGGNHLHPHOF&gt;</c>
     /// (instr 162) — a BARE integer body, not a wrapper object.</summary>
+    /// <summary>Messages nobody took back or took down. The client doesn't look
+    /// at the moderation state itself.</summary>
+    private IQueryable<ChatMessageEntity> ReadableMessages => db.ChatMessages.Where(c =>
+        c.ModerationState == (int)WireChatModerationState.Active
+        || c.ModerationState == (int)WireChatModerationState.Moderation_Closed);
+
     /// <summary>PUT <c>thread/message/{messageId}/moderate</c> — a moderator
     /// actions one message.
     ///
@@ -550,13 +577,13 @@ public class ChatController(
         var raw = Request.HasFormContentType
             ? (await Request.ReadFormAsync())["moderationState"].FirstOrDefault()
             : Request.Query["moderationState"].FirstOrDefault();
-        if (DorkNet.Server.Binding.WireEnum.Parse<DorkNet.Server.Binding.WireChatModerationState>(raw) is not int state)
+        if (WireEnum.Parse<WireChatModerationState>(raw) is not int state)
             return Ok(ChatInvalidArguments);
 
-        // The message author can retract their own message; anyone else needs
-        // moderator standing on the club whose thread it belongs to.
-        var isAuthor = message.SenderPlayerId == Me;
-        if (!isAuthor)
+        // The message author can only take their own message back, not undo
+        // what a moderator did to it; everything else needs moderator standing
+        // on the club whose thread it belongs to.
+        if (message.SenderPlayerId != Me || state != (int)WireChatModerationState.MarkedForDelete)
         {
             var clubId = ClubIdFromKey(message.ThreadKey);
             var allowed = false;
@@ -698,23 +725,7 @@ public class ChatController(
         });
     }
 
-    /// <summary>Is the caller a participant of this thread? DM keys
-    /// carry both ids, group chats use the membership table, club chats
-    /// use the club roster.</summary>
-    private async Task<bool> IsThreadMemberAsync(string key)
-    {
-        if (key.StartsWith("dm:")) return IsDmParticipant(key, Me);
-        var clubId = ClubIdFromKey(key);
-        if (clubId != 0)
-        {
-            return await db.ClubMemberships.AnyAsync(m =>
-                m.ClubId == clubId && m.PlayerId == Me &&
-                (m.Permissions & ClubPendingFlag) == 0 &&
-                (m.Permissions & ClubBannedFlag) == 0);
-        }
-        return await db.ChatThreadMembers
-            .AnyAsync(m => m.ThreadKey == key && m.PlayerId == Me);
-    }
+    private Task<bool> IsThreadMemberAsync(string key) => db.IsInChatAsync(key, Me);
 
     public sealed record CreateGroupChatRequest(List<long> MemberIds, string? Name);
 
@@ -756,7 +767,8 @@ public class ChatController(
         var playerIds = members.Select(x => (int)x).ToList();
         return Ok(new Dictionary<string, object?>
         {
-            ["chatThread"] = ToWireThread(thread, null, playerIds),
+            ["chatThread"] = ToWireThread(thread, null, playerIds,
+                latestMessage: await OpeningLineAsync(thread, Me)),
             ["chatResult"] = ChatSuccess,
         });
     }
@@ -781,12 +793,15 @@ public class ChatController(
             int.TryParse(Request.Form["messageCount"], out var mc) ? mc : 50,
             1, 200);
         var key = await ResolveOrCreateThreadAsync(ids);
-        var rows = await db.ChatMessages
-            .Where(c => c.ThreadKey == key)
+        await db.PlayerSettings
+            .Where(s => s.PlayerId == Me && s.Key == LeftPrefix + key)
+            .ExecuteDeleteAsync();
+        var rows = await (await VisibleMessagesAsync(key))
             .OrderByDescending(c => c.SentAt)
             .Take(count)
             .ToListAsync();
         var meta = await EnsureThreadRowAsync(key);
+        if (rows.Count == 0) rows.Add(await OpeningLineAsync(meta, Me));
         var participants = ids.Concat(new[] { Me }).Distinct().Select(x => (int)x).ToList();
         var favorites = await LoadFavoritesAsync(new[] { key });
         return Ok(ToWireThread(meta, null, participants,
@@ -808,7 +823,7 @@ public class ChatController(
         var (ids, contents) = ParseIdsAndContents(Request.Form);
         if (ids.Count == 0) return BadRequest(new { error = "missing_ids" });
 
-        var (type, text) = ParseChatContents(contents);
+        var (type, version, text) = ParseChatContents(contents);
         if (string.IsNullOrWhiteSpace(text)) return BadRequest(new { error = "empty_body" });
         if (text.Length > 2000) text = text[..2000];
 
@@ -820,9 +835,11 @@ public class ChatController(
             SenderPlayerId = Me,
             Body = text,
             Type = type,
+            Version = version,
         };
         db.ChatMessages.Add(entry);
         await db.SaveChangesAsync();
+        await UpdateLastRead(key, latestOnly: false, entry.Id); // nobody has their own words still to read
 
         // Notify every participant, sender INCLUDED — see SendMessageJson
         // above for the rationale; the 2020 watch's chat send path needs
@@ -856,7 +873,7 @@ public class ChatController(
         var key = await ResolveThreadKeyAsync(chatThreadId);
         if (!await IsThreadMemberAsync(key))
             return Ok(new Dictionary<string, object?> { ["chatResult"] = ChatMembershipNotFound });
-        var (type, text) = ParseChatContents(Request.Form["messageContents"].ToString());
+        var (type, version, text) = ParseChatContents(Request.Form["messageContents"].ToString());
         if (string.IsNullOrWhiteSpace(text)) return Ok(new Dictionary<string, object?>
         {
             ["chatResult"] = ChatInvalidArguments,
@@ -870,9 +887,11 @@ public class ChatController(
             SenderPlayerId = Me,
             Body = text,
             Type = type,
+            Version = version,
         };
         db.ChatMessages.Add(entry);
         await db.SaveChangesAsync();
+        await UpdateLastRead(key, latestOnly: false, entry.Id); // nobody has their own words still to read
 
         var recipients = await ThreadRecipientsAsync(key);
         // Include the sender so the form-POST send path also refreshes
@@ -974,9 +993,9 @@ public class ChatController(
     /// <summary>Pull the <c>Data</c> field out of the watch's
     /// <c>messageContents</c> JSON: <c>{"Type":0,"Version":1,"Data":"hi"}</c>.
     /// Returns null/empty when the body isn't well-formed.</summary>
-    private static (int Type, string Data) ParseChatContents(string? messageContents)
+    private static (int Type, int Version, string Data) ParseChatContents(string? messageContents)
     {
-        if (string.IsNullOrWhiteSpace(messageContents)) return (0, string.Empty);
+        if (string.IsNullOrWhiteSpace(messageContents)) return (0, 0, string.Empty);
         try
         {
             using var doc = System.Text.Json.JsonDocument.Parse(messageContents);
@@ -985,30 +1004,41 @@ public class ChatController(
             {
                 // Text 0, PartyInvite 1, Photo 2. Losing it turned a shared
                 // photo into a text message holding an image name.
-                var type = doc.RootElement.TryGetProperty("Type", out var t)
-                           && t.ValueKind == System.Text.Json.JsonValueKind.Number
-                           && t.TryGetInt32(out var n) ? n : 0;
-                return (type, data.GetString() ?? string.Empty);
+                return (Number("Type"), Number("Version"), data.GetString() ?? string.Empty);
+
+                int Number(string key) => doc.RootElement.TryGetProperty(key, out var t)
+                    && t.ValueKind == System.Text.Json.JsonValueKind.Number
+                    && t.TryGetInt32(out var n) ? n : 0;
             }
         }
         catch (System.Text.Json.JsonException)
         {
             // Not JSON: treated like a body without Data, below.
         }
-        return (0, string.Empty);
+        return (0, 0, string.Empty);
     }
 
-    /// <summary>Add a player to an existing group chat. Idempotent —
-    /// re-adding an existing member is a no-op.</summary>
+    /// <summary>Add a player to a chat. Idempotent — re-adding an existing
+    /// member is a no-op. A chat between two becomes a group chat with the same
+    /// id, as the game goes on showing the thread it added somebody to.</summary>
     [HttpPost("/thread/{chatThreadId}/member/{playerId:long}")]
     public async Task<IActionResult> AddMember(string chatThreadId, long playerId)
     {
         chatThreadId = await ResolveThreadKeyAsync(chatThreadId);
-        if (!chatThreadId.StartsWith("group:"))
+        if (ClubIdFromKey(chatThreadId) != 0 || !await db.Players.AnyAsync(p => p.Id == playerId))
             return Ok(ChatInvalidArguments);
-        var iAmMember = await db.ChatThreadMembers
-            .AnyAsync(m => m.ThreadKey == chatThreadId && m.PlayerId == Me);
-        if (!iAmMember) return Ok(ChatMembershipNotFound);
+        if (!await IsThreadMemberAsync(chatThreadId)) return Ok(ChatMembershipNotFound);
+        if (chatThreadId.StartsWith("dm:"))
+        {
+            if (IsDmParticipant(chatThreadId, playerId)) return Ok(ChatPlayerAlreadyOnThread);
+            chatThreadId = await TurnIntoGroupAsync(chatThreadId);
+        }
+        var leftAt = await db.PlayerSettings.AsNoTracking()
+            .Where(s => s.PlayerId == playerId && s.Key == LeftGroupPrefix + chatThreadId)
+            .Select(s => s.Value)
+            .FirstOrDefaultAsync();
+        if (long.TryParse(leftAt, out var at) && DateTimeOffset.UtcNow.ToUnixTimeSeconds() - at < 24 * 3600)
+            return Ok(ChatRecentlyLeftThread);
         var exists = await db.ChatThreadMembers
             .AnyAsync(m => m.ThreadKey == chatThreadId && m.PlayerId == playerId);
         if (exists) return Ok(ChatPlayerAlreadyOnThread);
@@ -1020,8 +1050,117 @@ public class ChatController(
                 PlayerId = playerId,
             });
             await db.SaveChangesAsync();
+            // The game has no push for "somebody joined"; the line is what
+            // brings the chat to the new member and tells the others.
+            await TellThreadAsync(await EnsureThreadRowAsync(chatThreadId), $"Player <@U{playerId}> joined");
         }
         return Ok(ChatSuccess);
+    }
+
+    private async Task<string> TurnIntoGroupAsync(string dmKey)
+    {
+        var thread = await EnsureThreadRowAsync(dmKey);
+        TryParseDmKey(dmKey, out var one, out var other);
+        var key = $"group:{Guid.NewGuid():N}";
+
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var members = await db.ChatThreadMembers.Where(m => m.ThreadKey == dmKey).ToListAsync();
+        foreach (var id in new[] { one, other })
+        {
+            var member = members.FirstOrDefault(m => m.PlayerId == id);
+            if (member is null) db.ChatThreadMembers.Add(member = new ChatThreadMemberEntity { PlayerId = id });
+            member.ThreadKey = key;
+            // Both have read along from the start.
+            member.JoinedAt = DateTime.UnixEpoch;
+        }
+        thread.ThreadKey = key;
+        await db.SaveChangesAsync();
+        await db.ChatMessages.Where(c => c.ThreadKey == dmKey)
+            .ExecuteUpdateAsync(u => u.SetProperty(c => c.ThreadKey, key));
+        await db.PlayerSettings.Where(s => s.Key == FavoritePrefix + dmKey)
+            .ExecuteUpdateAsync(u => u.SetProperty(s => s.Key, FavoritePrefix + key));
+        await db.PlayerSettings.Where(s => s.Key == LeftPrefix + dmKey).ExecuteDeleteAsync();
+        await tx.CommitAsync();
+        return key;
+    }
+
+    /// <summary>What the caller may read of a chat. Somebody added later reads
+    /// from there on, not what the others wrote among themselves.</summary>
+    private async Task<IQueryable<ChatMessageEntity>> VisibleMessagesAsync(string key)
+    {
+        var messages = ReadableMessages.Where(c => c.ThreadKey == key);
+        if (!key.StartsWith("group:")) return messages;
+        var joined = await db.ChatThreadMembers
+            .Where(m => m.ThreadKey == key && m.PlayerId == Me)
+            .Select(m => m.JoinedAt)
+            .FirstOrDefaultAsync();
+        return messages.Where(c => c.SentAt >= joined);
+    }
+
+    /// <summary>PlayerSettings key for a chat between two that the caller left;
+    /// the value is the newest message at that moment.</summary>
+    private const string LeftPrefix = "chat.left:";
+
+    /// <summary>PlayerSettings key for a group chat the player left; the value
+    /// is when. "You will not be able to be invited back to this chat for 24
+    /// hours", says the game.</summary>
+    private const string LeftGroupPrefix = "chat.leftGroup:";
+
+    private async Task SetSettingAsync(string key, string value)
+    {
+        var row = await db.PlayerSettings.FirstOrDefaultAsync(s => s.PlayerId == Me && s.Key == key);
+        if (row is null) db.PlayerSettings.Add(new PlayerSettingEntity { PlayerId = Me, Key = key, Value = value });
+        else row.Value = value;
+        await db.SaveChangesAsync();
+    }
+
+    private async Task<Dictionary<string, long>> LeftChatsAsync() =>
+        (await db.PlayerSettings.AsNoTracking()
+            .Where(s => s.PlayerId == Me && s.Key.StartsWith(LeftPrefix))
+            .Select(s => new { s.Key, s.Value })
+            .ToListAsync())
+        .ToDictionary(s => s.Key[LeftPrefix.Length..], s => long.TryParse(s.Value, out var id) ? id : 0);
+
+    /// <summary>First line of a chat nobody has written in yet. The game cannot
+    /// show a chat without any message: it asks for what came before the first
+    /// one (<c>DLDKCILCKNA.FLGDEFNDNJN</c> reads index 0) and stays on its
+    /// loading picture.</summary>
+    private async Task<ChatMessageEntity> OpeningLineAsync(ChatThreadEntity thread, long startedBy)
+    {
+        await OpeningGate.WaitAsync();
+        try
+        {
+            var latest = await (await VisibleMessagesAsync(thread.ThreadKey))
+                .OrderByDescending(c => c.SentAt)
+                .FirstOrDefaultAsync();
+            return latest ?? await AddSystemLineAsync(thread, $"Player <@U{startedBy}> started a chat");
+        }
+        finally
+        {
+            OpeningGate.Release();
+        }
+    }
+
+    private async Task<ChatMessageEntity> AddSystemLineAsync(ChatThreadEntity thread, string text)
+    {
+        var line = new ChatMessageEntity
+        {
+            ThreadKey = thread.ThreadKey,
+            SenderPlayerId = SystemSenderId,
+            Body = text,
+            Version = 1,
+        };
+        db.ChatMessages.Add(line);
+        await db.SaveChangesAsync();
+        return line;
+    }
+
+    private async Task TellThreadAsync(ChatThreadEntity thread, string text)
+    {
+        var line = await AddSystemLineAsync(thread, text);
+        var recipients = (await LoadParticipantsAsync(new[] { thread.ThreadKey }))[thread.ThreadKey];
+        foreach (var rid in recipients)
+            await notifications.NotifyAsync(rid, PushNotificationId.ChatMessageReceived, ToWireMessage(line, thread.Id));
     }
 
     private async Task<string> ResolveThreadKeyAsync(string idOrKey)
@@ -1098,10 +1237,8 @@ public class ChatController(
         if (clubIds.Count > 0)
         {
             var ids = clubIds.Select(x => x.ClubId).Distinct().ToList();
-            var roster = await db.ClubMemberships
-                .Where(m => ids.Contains(m.ClubId) &&
-                            (m.Permissions & ClubPendingFlag) == 0 &&
-                            (m.Permissions & ClubBannedFlag) == 0)
+            var roster = await ClubChatMembers
+                .Where(m => ids.Contains(m.ClubId))
                 .Select(m => new { m.ClubId, m.PlayerId })
                 .ToListAsync();
             foreach (var x in clubIds)
@@ -1162,10 +1299,8 @@ public class ChatController(
         var clubId = ClubIdFromKey(key);
         if (clubId != 0)
         {
-            return await db.ClubMemberships
-                .Where(m => m.ClubId == clubId && m.PlayerId != Me &&
-                            (m.Permissions & ClubPendingFlag) == 0 &&
-                            (m.Permissions & ClubBannedFlag) == 0)
+            return await ClubChatMembers
+                .Where(m => m.ClubId == clubId && m.PlayerId != Me)
                 .Select(m => m.PlayerId)
                 .Distinct()
                 .ToListAsync();
@@ -1183,7 +1318,8 @@ public class ChatController(
     /// watch's DTO, so they were missing here; both are emitted now.
     /// <c>LatestMessage</c> is emitted alongside <c>Messages</c> because
     /// the thread-list card binds the preview off it even when the full
-    /// message array is present.</summary>
+    /// message array is present. <c>ClubId</c> is null outside of clubs: the
+    /// client takes any number, 0 too, for a club chat and asks for that club.</summary>
     private static Dictionary<string, object?> ToWireThread(
         ChatThreadEntity thread,
         ChatThreadMemberEntity? member,
@@ -1200,7 +1336,7 @@ public class ChatController(
             ["snoozedUntil"] = member?.SnoozeUntil,
             ["playerIds"] = playerIds,
             ["isFavorited"] = isFavorited,
-            ["clubId"] = ClubIdFromKey(thread.ThreadKey),
+            ["clubId"] = ClubIdFromKey(thread.ThreadKey) is var club and not 0 ? club : null,
         };
 
         // latestMessage is ALWAYS present, null when the thread has nothing in
@@ -1234,13 +1370,7 @@ public class ChatController(
     /// thread per club — the 2023 client's club chat tab is a single
     /// channel, and <c>GET thread/club/{id}</c> returns it wrapped in a
     /// one-element array.</summary>
-    private static string ClubKey(long clubId) => $"club:{clubId}";
-
-    /// <summary>Inverse of <see cref="ClubKey"/>; 0 for non-club
-    /// threads, which is what the client's <c>ClubId</c> field carries
-    /// for DMs and group chats.</summary>
-    private static long ClubIdFromKey(string key) =>
-        key.StartsWith("club:") && long.TryParse(key.AsSpan(5), out var id) ? id : 0;
+    private static string ClubKey(long clubId) => ClubService.ChatKey(clubId);
 
     private static Dictionary<string, object?> ToWireMessage(ChatMessageEntity c, long chatThreadId) => new()
     {
@@ -1248,10 +1378,13 @@ public class ChatController(
         ["chatThreadId"] = chatThreadId,
         ["senderPlayerId"] = (int)c.SenderPlayerId,
         ["timeSent"] = c.SentAt,
+        ["moderationState"] = c.ModerationState,
         ["contents"] = JsonSerializer.Serialize(new
         {
             c.Type,
-            Version = 1,
+            // Read as another version than it was packed in, the client shows
+            // the packing ("<=>") and no links.
+            Version = c.Version > 0 ? c.Version : c.Type == 0 && c.Body.Contains("<=>") ? 2 : 1,
             Data = c.Body,
         }),
     };
@@ -1261,16 +1394,4 @@ public class ChatController(
         ["chatMessage"] = ToWireMessage(c, chatThreadId),
         ["chatResult"] = ChatSuccess,
     };
-
-    private static bool TryParseDmKey(string key, out long a, out long b)
-    {
-        a = b = 0;
-        var parts = key.Split(':');
-        return parts.Length == 3 && parts[0] == "dm" &&
-               long.TryParse(parts[1], out a) &&
-               long.TryParse(parts[2], out b);
-    }
-
-    private static bool IsDmParticipant(string key, long playerId) =>
-        TryParseDmKey(key, out var a, out var b) && (a == playerId || b == playerId);
 }

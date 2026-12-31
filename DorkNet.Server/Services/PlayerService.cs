@@ -454,12 +454,12 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
     }
 
     /// <summary>One device can have several accounts; the one that was used
-    /// last is the one it gets back.</summary>
+    /// last is the one it gets back. Not one that wants its password.</summary>
     private Task<PlayerEntity?> LastUsedOnDevice(string deviceId) =>
         db.Players
             .Include(p => p.Avatar)
-            .Where(p => p.DeviceId == deviceId
-                    || db.PlayerDevices.Any(d => d.PlayerId == p.Id && d.DeviceId == deviceId))
+            .Where(p => (p.DeviceId == deviceId
+                    || db.PlayerDevices.Any(d => d.PlayerId == p.Id && d.DeviceId == deviceId)) && !(p.RequirePassword && p.PasswordHash != null))
             // Not LastSeenAt: that also moves when they play on another device.
             .OrderByDescending(p => db.PlayerDevices
                 .Where(d => d.PlayerId == p.Id && d.DeviceId == deviceId)
@@ -508,12 +508,12 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
             existing.LastPlatform = platform;
             if (!string.IsNullOrEmpty(platformId)) existing.LastPlatformId = platformId;
             await db.SaveChangesAsync();
-            await DeviceUsedAsync(existing.Id, deviceId);
+            await DeviceUsedAsync(existing.Id, deviceId, platform, platformId);
             return existing;
         }
 
         var name = string.IsNullOrWhiteSpace(displayName)
-            ? GenerateUsername()
+            ? await GenerateUsernameAsync()
             : await EnsureUniqueUsernameAsync(displayName);
 
         // First-account-on-fresh-DB gets admin so there's always a root
@@ -523,7 +523,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
 
         var player = new PlayerEntity
         {
-            Id = RandomNumberGenerator.GetInt32(100_000, 9_999_999),
+            Id = await UnusedIdAsync(),
             DeviceId = deviceId,
             // Audit trail — pinned to the creating deviceId and never
             // reassigned, even if `DeviceId` later rotates.
@@ -570,6 +570,16 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
         return player;
     }
 
+    /// <summary>A random number no account has. With a few thousand of them a
+    /// draw does hit a taken one now and then, which failed the sign-up.</summary>
+    private async Task<long> UnusedIdAsync()
+    {
+        long id;
+        do id = RandomNumberGenerator.GetInt32(100_000, 9_999_999);
+        while (await db.Players.AsNoTracking().AnyAsync(p => p.Id == id));
+        return id;
+    }
+
     /// <summary>
     /// Always creates a new account row, regardless of whether one
     /// already exists for the given <paramref name="deviceId"/>. Used
@@ -598,7 +608,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
             : deviceId;
 
         var name = string.IsNullOrWhiteSpace(displayName)
-            ? GenerateUsername()
+            ? await GenerateUsernameAsync()
             : await EnsureUniqueUsernameAsync(displayName);
 
         // First-account-on-fresh-DB still gets admin — same logic as
@@ -609,7 +619,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
 
         var player = new PlayerEntity
         {
-            Id = RandomNumberGenerator.GetInt32(100_000, 9_999_999),
+            Id = await UnusedIdAsync(),
             DeviceId = effectiveDeviceId,
             CreatedFromDeviceId = effectiveDeviceId,
             LastPlatform = platform,
@@ -666,6 +676,11 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
     public async Task<PlayerEntity?> GetByIdAsync(long id) =>
         await db.Players.Include(p => p.Avatar).FirstOrDefaultAsync(p => p.Id == id);
 
+    /// <summary>Whether the account opens only with its password. One
+    /// without a password can't ask for it.</summary>
+    public static bool NeedsPassword(PlayerEntity player) =>
+        player.RequirePassword && player.PasswordHash is not null;
+
     /// <summary>Whether a remembered account may open without its password.
     /// An account number is public, so the request has to come from a device
     /// the account was used on before. A platform id is no secret either; it
@@ -673,6 +688,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
     /// which would otherwise be lost with the old device.</summary>
     public async Task<bool> MayOpenRememberedAsync(PlayerEntity player, string? platformId, string? deviceId)
     {
+        if (NeedsPassword(player)) return false;
         if (!string.IsNullOrWhiteSpace(deviceId)
             && (player.DeviceId == deviceId
                 || await db.PlayerDevices.AnyAsync(d => d.PlayerId == player.Id && d.DeviceId == deviceId)))
@@ -689,7 +705,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
 
     /// <summary>The account was opened on this device by someone who proved
     /// that it is theirs, so from now on it opens there by itself.</summary>
-    public async Task RememberDeviceAsync(long playerId, string? deviceId, int platform)
+    public async Task RememberDeviceAsync(long playerId, string? deviceId, int platform, string? platformId)
     {
         if (string.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 128) return;
         var known = await db.PlayerDevices.FirstOrDefaultAsync(d => d.PlayerId == playerId && d.DeviceId == deviceId);
@@ -699,6 +715,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
             db.PlayerDevices.Add(known);
         }
         known.Platform = platform.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!IsPlaceholderPlatformId(platformId)) known.PlatformId = platformId!;
         known.LastSeen = DateTime.UtcNow;
         await db.SaveChangesAsync();
     }
@@ -712,6 +729,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
             PlayerId = player.Id,
             DeviceId = player.DeviceId,
             Platform = player.LastPlatform.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            PlatformId = IsPlaceholderPlatformId(player.LastPlatformId) ? string.Empty : player.LastPlatformId,
             FirstSeen = player.CreatedAt,
             LastSeen = player.LastSeenAt,
         });
@@ -736,9 +754,29 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
 
     /// <summary>The account was opened again on a device that may be known.
     /// Never adds one: that could undo an "Unlink" that runs meanwhile.</summary>
-    public Task DeviceUsedAsync(long playerId, string? deviceId) =>
-        db.PlayerDevices.Where(d => d.PlayerId == playerId && d.DeviceId == deviceId)
-            .ExecuteUpdateAsync(s => s.SetProperty(d => d.LastSeen, DateTime.UtcNow));
+    public async Task DeviceUsedAsync(long playerId, string? deviceId, int platform, string? platformId)
+    {
+        var device = db.PlayerDevices.Where(d => d.PlayerId == playerId && d.DeviceId == deviceId);
+        if (IsPlaceholderPlatformId(platformId))
+        {
+            await device.ExecuteUpdateAsync(s => s.SetProperty(d => d.LastSeen, DateTime.UtcNow));
+            return;
+        }
+        var platformText = platform.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        await device.ExecuteUpdateAsync(s => s
+            .SetProperty(d => d.LastSeen, DateTime.UtcNow)
+            .SetProperty(d => d.Platform, platformText)
+            .SetProperty(d => d.PlatformId, platformId!));
+    }
+
+    /// <summary>The player's devices that knew the platform account by its old
+    /// id know it by the new one.</summary>
+    public async Task MoveDevicesToPlatformIdAsync(long playerId, string oldId, string newId)
+    {
+        if (IsPlaceholderPlatformId(oldId) || IsPlaceholderPlatformId(newId)) return;
+        await db.PlayerDevices.Where(d => d.PlayerId == playerId && d.PlatformId == oldId)
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.PlatformId, newId));
+    }
 
     /// <summary>Forget where the account was used: it leaves the list of
     /// remembered accounts and opens only with its password. False, and nothing
@@ -774,8 +812,9 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
     }
 
     /// <summary>
-    /// Returns every account that has ever logged in with the given platform
-    /// + platformId combination, most-recent-first. Backs the
+    /// Returns every account that was last used with the given platform
+    /// + platformId combination, or that is remembered on a device with it
+    /// (an account played on two PCs stays listed on both), most-recent-first. Backs the
     /// <c>auth.rec.net/cachedlogin/forplatformid/{platform}/{platformId}</c>
     /// "remembered logins" prompt the client shows on its account-selection
     /// screen.
@@ -788,8 +827,11 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
     {
         if (IsPlaceholderPlatformId(platformId))
             return [];
+        var platformText = platform.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return await db.Players
-            .Where(p => p.LastPlatform == platform && p.LastPlatformId == platformId)
+            .Where(p => (p.LastPlatform == platform && p.LastPlatformId == platformId)
+                || db.PlayerDevices.Any(d => d.PlayerId == p.Id
+                    && d.PlatformId == platformId && d.Platform == platformText))
             .OrderByDescending(p => p.LastSeenAt)
             .Take(take)
             .ToListAsync();
@@ -828,15 +870,33 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
     /// changes as username changes for older builds; we keep them in sync
     /// unless the caller is explicitly editing one or the other.
     /// </summary>
-    public async Task<bool> UpdateUsernameAsync(long id, string username)
+    /// <summary>The longest @name the game's own field takes.</summary>
+    public const int LongestUsername = 50;
+
+    /// <summary>Gives the player the @name they asked for, or says in words
+    /// why not (the game shows them to the player). Nothing is changed in
+    /// that case: a taken name must never turn into another one behind the
+    /// player's back. The display name is its own thing and only comes along
+    /// while the player has never chosen one.</summary>
+    public async Task<string?> UpdateUsernameAsync(long id, string username)
     {
         var player = await db.Players.FindAsync(id);
-        if (player is null) return false;
-        var unique = await EnsureUniqueUsernameAsync(username, exceptId: id);
-        player.Username = unique;
-        player.DisplayName = unique;
+        if (player is null) return "This account doesn't exist.";
+
+        var name = username.Trim();
+        if (name == player.Username) return null;
+        if (name.Length is < 2 or > LongestUsername)
+            return $"An @name has 2 to {LongestUsername} characters.";
+        if (!name.All(c => char.IsLetterOrDigit(c) || c is '_' or '-' or '.'))
+            return "An @name can only have letters, numbers, dots, dashes and underscores.";
+        var lower = name.ToLowerInvariant();
+        if (await db.Players.AnyAsync(p => p.Id != id && p.Username.ToLower() == lower))
+            return $"@{name} is already taken.";
+
+        if (player.DisplayName == player.Username) player.DisplayName = name;
+        player.Username = name;
         await db.SaveChangesAsync();
-        return true;
+        return null;
     }
 
     public async Task<bool> UpdateDisplayNameAsync(long id, string displayName)
@@ -875,8 +935,20 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
         CreatedAt = e.CreatedAt,
     };
 
-    private static string GenerateUsername() =>
-        $"Player_{RandomNumberGenerator.GetInt32(1000, 99999)}";
+    private Task<string> GenerateUsernameAsync() =>
+        FreeUsernameAsync(name => db.Players.AnyAsync(p => p.Username == name));
+
+    /// <summary>A name for a player who hasn't picked one: "Player_" and a
+    /// number nobody has. The numbers get longer when the short ones run out.</summary>
+    public static async Task<string> FreeUsernameAsync(Func<string, Task<bool>> isTaken)
+    {
+        for (var below = 100_000; ; below = Math.Min(below, 100_000_000) * 10)
+            for (var i = 0; i < 5; i++)
+            {
+                var name = $"Player_{RandomNumberGenerator.GetInt32(1000, below)}";
+                if (!await isTaken(name)) return name;
+            }
+    }
 
     /// <summary>
     /// Append a numeric suffix until the username is unique. Skips the
@@ -885,7 +957,7 @@ public class PlayerService(DorkNetDbContext db, RoomService rooms, ILogger<Playe
     private async Task<string> EnsureUniqueUsernameAsync(string requested, long? exceptId = null)
     {
         var name = requested.Trim();
-        if (name.Length == 0) name = GenerateUsername();
+        if (name.Length == 0) return await GenerateUsernameAsync();
         var taken = await db.Players.AnyAsync(p => p.Username == name && p.Id != exceptId);
         if (!taken) return name;
 

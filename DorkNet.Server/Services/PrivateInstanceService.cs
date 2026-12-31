@@ -209,6 +209,7 @@ public class PrivateInstanceService(DorkNetDbContext db)
             if (existing.PhotonRegion != photonRegion)   { existing.PhotonRegion = photonRegion;   changed = true; }
             if (existing.Name != baseName)               { existing.Name = baseName;               changed = true; }
             if (existing.OwnerPlayerId != ownerPlayerId) { existing.OwnerPlayerId = ownerPlayerId; changed = true; }
+            if (existing.MaxCapacity != maxCapacity)     { existing.MaxCapacity = maxCapacity;     changed = true; }
             if (changed) await db.SaveChangesAsync();
             return ToRecord(existing);
         }

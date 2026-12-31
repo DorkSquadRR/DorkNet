@@ -22,10 +22,9 @@ namespace DorkNet.Server.Controllers.API.Avatar.V2;
 /// - <c>POST v2/gifts/generate</c> rolls a random unlocked-avatar
 ///   item and stamps a <see cref="GiftPackageEntity"/> for caller —
 ///   used by drop tiles and "free daily" prompts.
-/// - <c>POST v2/gifts/consume/{id}</c> marks consumed and appends
-///   the <see cref="GiftPackageEntity.AvatarItemDescOrHairDyeDesc"/>
-///   to the player's <see cref="AvatarEntity.InventoryJson"/> so it
-///   shows up in their backpack on next load.
+/// - <c>POST v2/gifts/consume/{id}</c> opens the box: only now does the
+///   player get what is in it, and only once. A box from the store works
+///   the same way.
 /// </summary>
 [ApiController]
 [Authorize]
@@ -34,8 +33,8 @@ public class AvatarGiftsController(
     NotificationService notifications,
     LevelService level,
     StoreService store,
-    QuestRewardService questRewards,
     GameRewardLimit limit,
+    QuestRewardService questRewards,
     PlayerPresenceService presence) : ControllerBase
 {
     [HttpGet("api/avatar/v2/gifts")]
@@ -78,7 +77,7 @@ public class AvatarGiftsController(
     /// server first tries the quest's configured item pool, keyed by the
     /// RRO room the player is in (the request carries no quest id). If
     /// that room has no pool — or for non-game free-gift tiles — it falls
-    /// back to a random wardrobe item. The rolled item is stamped as a
+    /// back to a random item the player doesn't have yet. The rolled item is stamped as a
     /// gift package; opening the box (<c>gifts/consume</c>) grants it.</summary>
     // The 2023 client posts the gift-chest generate to v3 (GET gifts is
     // already fanned across v2/v3/v4, but generate only routed v2 — the v3
@@ -96,14 +95,15 @@ public class AvatarGiftsController(
         var pid = this.RequireCurrentPlayerId();
         if (!limit.Allows(pid)) return StatusCode(StatusCodes.Status429TooManyRequests);
         var isGameGift = req?.IsGameGift ?? false;
-        var rng = new Random();
 
         // Quest chest: pick from this room's configured reward pool.
         if (isGameGift && presence.GetRoom(pid) is { RoomId: > 0 } room
-            && await questRewards.PickForRoomAsync(room.RoomId, rng.Next()) is { } questItem)
+            && await questRewards.PickForRoomAsync(room.RoomId, Random.Shared.Next()) is { } questItem)
         {
-            var gift = BuildGiftFromItem(pid, questItem, req?.GiftContext ?? 0, rng);
-            gift.SourceStoreItemId = questItem.Id;
+            var gift = StoreService.BoxWith(questItem, pid);
+            gift.GiftContext = req?.GiftContext ?? 0;
+            gift.GiftRarity = StoreService.RarityOf(questItem.Slug, questItem.Category);
+            gift.Message = $"You earned {questItem.DisplayName}!";
             ApplyMessage(gift, req?.Message);
             db.GiftPackages.Add(gift);
             await db.SaveChangesAsync();
@@ -111,8 +111,8 @@ public class AvatarGiftsController(
             return Ok(ToWire(gift));
         }
 
-        var randomGift = await RandomWardrobeGiftAsync(db, pid, req?.GiftContext ?? 0, rng);
-        if (randomGift is null) return StatusCode(503, "no wardrobe items in catalogue");
+        var randomGift = await store.RandomBoxAsync(pid, req?.GiftContext ?? 0);
+        if (randomGift is null) return StatusCode(503, "no items in catalogue");
         ApplyMessage(randomGift, req?.Message);
         db.GiftPackages.Add(randomGift);
         await db.SaveChangesAsync();
@@ -122,81 +122,6 @@ public class AvatarGiftsController(
             PushNotificationId.GiftPackageReceived, ToWire(randomGift));
         return Ok(ToWire(randomGift));
     }
-
-    /// <summary>An unsaved gift box holding a random wardrobe StoreItem (Slug
-    /// "wardrobe-{guid}"); null when the catalogue has none.</summary>
-    public static async Task<GiftPackageEntity?> RandomWardrobeGiftAsync(
-        DorkNetDbContext db, long recipient, int giftContext, Random rng)
-    {
-        var pool = db.StoreItems.Where(s => s.IsActive && s.Slug.StartsWith("wardrobe-"));
-        var count = await pool.CountAsync();
-        if (count == 0) return null;
-        var pick = await pool.OrderBy(s => s.Id).Skip(rng.Next(count))
-            .Select(s => new { s.Slug, s.DisplayName }).FirstAsync();
-
-        return new GiftPackageEntity
-        {
-            RecipientPlayerId = recipient,
-            FromPlayerId = null,
-            AvatarItemType = 0, // Outfit
-            // Bare GUIDs crash AvatarItem.FromRecNetString — append `,,,`
-            // so the watch's parse-and-iterate doesn't blow up in
-            // GiftManager.DequeueGift. See AvatarItemsController.cs:31-40
-            // for the canonical wire-format note.
-            AvatarItemDescOrHairDyeDesc = pick.Slug["wardrobe-".Length..] + ",,,",
-            CurrencyType = 0, // Invalid (no currency in this gift)
-            GiftContext = giftContext,
-            GiftRarity = RollRarity(rng),
-            Message = $"Enjoy your new {pick.DisplayName}!",
-            Platform = -1,
-            PackageVariant = "Standard",
-            PackageMaterial = string.Empty,
-            IsValid = true,
-            SupportsCurrentPlatform = true,
-        };
-    }
-
-    /// <summary>Build a gift package for a specific store item, filling
-    /// the wire payload that matches its kind (avatar item vs equipment
-    /// vs consumable) so <c>gifts/consume</c> grants the right thing.</summary>
-    private static GiftPackageEntity BuildGiftFromItem(long pid, GiftPackageItem item, int giftContext, Random rng)
-    {
-        var gift = new GiftPackageEntity
-        {
-            RecipientPlayerId = pid,
-            FromPlayerId = null,
-            CurrencyType = 0,
-            GiftContext = giftContext,
-            GiftRarity = RollRarity(rng),
-            Message = $"You earned {item.DisplayName}!",
-            Platform = -1,
-            PackageVariant = "Standard",
-            PackageMaterial = string.Empty,
-            IsValid = true,
-            SupportsCurrentPlatform = true,
-        };
-
-        if (StoreService.TryGetAvatarItemPayload(item.Slug, out var avatarItemType, out var avatarItemDesc))
-        {
-            gift.AvatarItemType = avatarItemType;
-            gift.AvatarItemDescOrHairDyeDesc = avatarItemDesc;
-        }
-        else if (StoreService.TryGetEquipmentPayload(item.Slug, out var prefab, out var modGuid, out _))
-        {
-            gift.EquipmentPrefabName = prefab;
-            gift.EquipmentModificationGuid = modGuid;
-        }
-        else if (StoreService.TryGetConsumableItemDesc(item.Slug, out var consumableDesc))
-        {
-            gift.ConsumableItemDesc = consumableDesc;
-        }
-        return gift;
-    }
-
-    private static GiftPackageEntity BuildGiftFromItem(long pid, StoreItemEntity item, int giftContext, Random rng) =>
-        BuildGiftFromItem(pid, new GiftPackageItem(item.Slug, item.DisplayName), giftContext, rng);
-
-    private readonly record struct GiftPackageItem(string Slug, string DisplayName);
 
     [HttpPost("api/avatar/v2/gifts/consume/{id:long}")]
     public Task<IActionResult> ConsumeViaPath(long id) => ConsumeImpl(id);
@@ -259,93 +184,34 @@ public class AvatarGiftsController(
         return await ConsumeImpl(id);
     }
 
+    /// <summary>Opening the box is what gives the player its contents. Only
+    /// the request that marks it opened hands them out, so a repeated or
+    /// simultaneous one gives nothing twice.</summary>
     private async Task<IActionResult> ConsumeImpl(long id)
     {
         var pid = this.RequireCurrentPlayerId();
-        var gift = await db.GiftPackages.FirstOrDefaultAsync(g => g.Id == id);
+        var gift = await db.GiftPackages.AsNoTracking().FirstOrDefaultAsync(g => g.Id == id);
         if (gift is null) return NotFound();
         if (gift.RecipientPlayerId != pid) return Forbid();
 
-        // Opened once, together with what is in it: a second request, also
-        // one at the same moment, gives nothing, and after a failure the box
-        // is still closed.
-        await using var tx = await db.Database.BeginTransactionAsync();
+        await using var tx = await db.BeginForPlayerAsync(pid);
         var now = DateTime.UtcNow;
         var opened = await db.GiftPackages.Where(g => g.Id == id && !g.Consumed)
             .ExecuteUpdateAsync(s => s.SetProperty(g => g.Consumed, true).SetProperty(g => g.ConsumedAt, now));
         gift.Consumed = true;
         if (opened == 0) return Ok(ToWire(gift));
-        gift.ConsumedAt = now;
 
-        // Quest-reward chest: grant the exact backing store item (handles
-        // avatar / equipment / consumable uniformly, idempotently). The
-        // per-kind wire-derivation below is skipped for these — the wire
-        // fields are still populated for the client to render the box.
-        if (gift.SourceStoreItemId > 0)
+        if (!GivenWhenBought(gift))
         {
-            await store.GrantItemAsync(pid, gift.SourceStoreItemId);
-            await db.SaveChangesAsync();
-            await tx.CommitAsync();
-            return Ok(ToWire(gift));
+            if (gift.SourceStoreItemId <= 0 || !(await store.GrantItemAsync(pid, gift.SourceStoreItemId)).Success)
+                await store.GiveContentsAsync(gift);
+            // CurrencyType 0 means there is no currency in this gift.
+            if (gift.CurrencyType > 0 && gift.Currency > 0)
+                await level.GrantCurrencyAsync(pid, gift.CurrencyType, gift.Currency, $"gift_consumed:{gift.Id}");
+            if (gift.Xp > 0)
+                await level.AwardXpAsync(pid, gift.Xp, $"gift_consumed:{gift.Id}");
+            await level.GiveLevelsAsync(pid, gift.Level);
         }
-
-        if (!string.IsNullOrEmpty(gift.AvatarItemDescOrHairDyeDesc))
-        {
-            await store.GiveClothesOrDyeAsync(pid, gift.AvatarItemDescOrHairDyeDesc);
-        }
-
-        if (!string.IsNullOrWhiteSpace(gift.EquipmentPrefabName) ||
-            !string.IsNullOrWhiteSpace(gift.EquipmentModificationGuid))
-        {
-            var itemSlug = !string.IsNullOrWhiteSpace(gift.EquipmentModificationGuid)
-                ? StoreService.EquipmentSkinSlug(gift.EquipmentPrefabName, gift.EquipmentModificationGuid)
-                : gift.EquipmentPrefabName;
-            if (!string.IsNullOrWhiteSpace(itemSlug))
-            {
-                var row = await db.PlayerInventory
-                    .FirstOrDefaultAsync(p => p.PlayerId == pid && p.ItemSlug == itemSlug);
-                if (row is null)
-                {
-                    db.PlayerInventory.Add(new PlayerInventoryEntity
-                    {
-                        PlayerId = pid,
-                        ItemSlug = itemSlug,
-                        Quantity = 1,
-                    });
-                }
-                else
-                {
-                    row.Quantity = Math.Max(row.Quantity, 1);
-                }
-            }
-        }
-
-        // Apply currency / XP / level rewards bundled with the gift.
-        // The previous implementation only handled the avatar item path,
-        // so token gifts from the admin SPA marked themselves consumed
-        // but never moved the player's wallet — the player tapped the
-        // gift, the box played its animation, and the balance stayed
-        // unchanged. CurrencyType is the canonical RecNet enum
-        // (1 = Tokens, 2 = Coins; 0 means "no currency in this gift").
-        if (gift.CurrencyType > 0 && gift.Currency > 0)
-        {
-            await level.GrantCurrencyAsync(pid, gift.CurrencyType, gift.Currency,
-                $"gift_consumed:{gift.Id}");
-        }
-        if (gift.Xp > 0)
-        {
-            await level.AwardXpAsync(pid, gift.Xp, $"gift_consumed:{gift.Id}");
-        }
-        // Direct level grants bypass XP curves — same pattern
-        // /api/admin/v1/players/{id}/levelup uses. We don't surface
-        // that as a separate helper; bump the column inline.
-        if (gift.Level > 0)
-        {
-            var player = await db.Players.FirstOrDefaultAsync(p => p.Id == pid);
-            if (player is not null) player.Level += gift.Level;
-        }
-
-        await db.SaveChangesAsync();
         await tx.CommitAsync();
 
         // The wallet readout refreshes off the StorefrontBalanceUpdate that
@@ -358,16 +224,11 @@ public class AvatarGiftsController(
         return Ok(ToWire(gift));
     }
 
-    /// <summary>Weighted rarity roll — Common 65, Uncommon 25,
-    /// Rare 8, Epic 1.8, Legendary 0.2 percent.</summary>
-    private static int RollRarity(Random rng) => rng.NextDouble() switch
-    {
-        < 0.65 => 0,    // Common
-        < 0.90 => 10,   // Uncommon
-        < 0.98 => 20,   // Rare
-        < 0.998 => 30,  // Epic
-        _ => 50,        // Legendary
-    };
+    /// <summary>A box from a purchase made while the store still handed the item
+    /// out at once: it holds nothing the player doesn't have already. Those name
+    /// a currency without an amount and level 1, which no other gift does.</summary>
+    private static bool GivenWhenBought(GiftPackageEntity gift) =>
+        gift is { SourceStoreItemId: 0, CurrencyType: > 0, Currency: 0, Xp: 0, Level: 1, RequestId: null };
 
     // Wire shape verified against the 2020.12 watch's
     // NLEKGNENMCO+LOCNECLOHCA gift DTO deserializer (Cpp2IL ISIL
@@ -380,26 +241,20 @@ public class AvatarGiftsController(
     // surfaces as "Failed to download gifts: Malformed Response" from
     // BootSequence and BLOCKS LOGIN.
     /// <summary>The desc the client matches against api/avatar/v4/items in
-    /// OutfitManager.UnlockAvatarItemAndMarkNew after the gift box is
-    /// consumed. That endpoint emits outfit items as the 4-part "{guid},,,"
-    /// form (a bare guid crashes the client's AvatarItem parser), and the
-    /// match is an EXACT string compare — so an outfit gift whose desc has
-    /// fewer than 4 comma-parts (legacy rows stored the bare guid) makes
-    /// Find() miss and NRE, which strips the item on consume. Pad outfit
-    /// descs to 4 parts here so BOTH new and already-persisted gifts match.
-    /// Hair dyes (AvatarItemType 1) match by bare colour guid — leave them;
-    /// currency-only gifts have an empty desc.</summary>
-    private static string NormalizeAvatarWireDesc(GiftPackageEntity g)
-    {
-        var d = g.AvatarItemDescOrHairDyeDesc ?? string.Empty;
-        if (d.Length == 0 || g.AvatarItemType == 1) return d;
-        var parts = d.Split(',').Length;
-        return parts >= 4 ? d : d + new string(',', 4 - parts);
-    }
+    /// OutfitManager.UnlockAvatarItemAndMarkNew after the box is opened. The
+    /// match is an EXACT string compare: a desc that differs from the list,
+    /// by commas too, makes Find() miss and strips the item again. So this is
+    /// what that list says: a colour as it was dumped ("{guid},{combination}"
+    /// with or without more parts) and a plain item, which older rows saved as
+    /// its bare guid, as "{guid},,,". Hair dyes (AvatarItemType 1) match by
+    /// their bare colour; a box with only tokens has an empty desc.</summary>
+    private static string AvatarWireDesc(GiftPackageEntity g) =>
+        g.AvatarItemType == 1 ? g.AvatarItemDescOrHairDyeDesc ?? string.Empty
+        : StoreService.BoxedAvatarItemDesc(g.AvatarItemDescOrHairDyeDesc);
 
     public static object ToWire(GiftPackageEntity g)
     {
-        var avatarDesc = NormalizeAvatarWireDesc(g);
+        var avatarDesc = AvatarWireDesc(g);
         return new
         {
         g.Id,

@@ -3,14 +3,16 @@ using System.ComponentModel.DataAnnotations;
 namespace DorkNet.Server.Data.Entities;
 
 /// <summary>
-/// One row per (player, item) pair. Backs both the
+/// One row per (player, item) pair, or one per bottle of a potion
+/// (<see cref="Bottle"/>). Backs both the
 /// <c>/api/equipment/v2/getUnlocked</c> and
 /// <c>/api/consumables/v1/getUnlocked</c> endpoints — the type comes
 /// from the joined <see cref="StoreItemEntity.Category"/>.
 ///
 /// For equipment, <see cref="Quantity"/> is always 1 and
 /// <see cref="IsActive"/> tracks whether it's equipped. For
-/// consumables, <see cref="Quantity"/> is the stack size and
+/// consumables, <see cref="Quantity"/> is what is left of the stack (or
+/// of this bottle) in uses or seconds, the way the game counts, and
 /// <see cref="IsActive"/> tracks whether the player has it favourited /
 /// quick-equipped on the watch.
 /// </summary>
@@ -27,6 +29,12 @@ public class PlayerInventoryEntity
     public string ItemSlug { get; set; } = string.Empty;
 
     public int Quantity { get; set; } = 1;
+
+    /// <summary>0 for what is counted one by one (food, skins). An item the
+    /// game counts in uses (camera film 3, KO effect 100) has 1. One it counts
+    /// in seconds has a row for every bottle, numbered from 1.</summary>
+    public int Bottle { get; set; }
+
     public bool IsActive { get; set; } = false;
 
     public DateTime AcquiredAt { get; set; } = DateTime.UtcNow;

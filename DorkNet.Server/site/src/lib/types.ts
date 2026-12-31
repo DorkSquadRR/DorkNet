@@ -26,6 +26,20 @@ export interface SitePlayerDetail extends SitePlayerCard {
   publicRoomCount: number;
 }
 
+/** What a link copied in the game leads to (`share/{kind}/{id}`). */
+export interface SiteShared {
+  kind: 'item' | 'invention' | 'event' | 'friend' | 'meetup' | 'club' | 'room' | 'creator' | 'photo' | 'code';
+  name: string;
+  description: string | null;
+  imageUrl: string | null;
+  price: number | null;
+  byPlayerId: number | null;
+  byName: string | null;
+  roomName: string | null;
+  startsAt: string | null;
+  endsAt: string | null;
+}
+
 export interface SitePhotoPlayer {
   id: number;
   username: string;

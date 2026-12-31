@@ -360,6 +360,82 @@ public sealed class QuestRewardChestTests : IClassFixture<DorkNetServerFactory>
         Assert.Equal(6, (await db.PlayerInventory.SingleAsync(p => p.PlayerId == player.PlayerId && p.ItemSlug == food)).Quantity);
     }
 
+    /// <summary>The box at the end of a game holds clothes the player lacks,
+    /// also when that is one colour of something, and food once they have
+    /// everything. A colour used to arrive under a name the game has no item
+    /// for.</summary>
+    [Fact]
+    public async Task A_random_box_holds_something_the_player_lacks()
+    {
+        using var setup = ApiClient();
+        var player = await GameClientSessionFactory.CreateAsync(setup, _factory.ApexDomain);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+        var clothes = (await db.StoreItems.AsNoTracking().Where(i => i.IsActive && i.Slug.StartsWith("wardrobe-")).ToListAsync())
+            .Where(StoreService.IsRenderableGiftDrop).ToList();
+        var missing = clothes.First(i => i.Slug.StartsWith("wardrobe-colored-"));
+        var missingDesc = Desc(missing);
+        await db.Avatars.Where(a => a.PlayerId == player.PlayerId).ExecuteUpdateAsync(s => s.SetProperty(a => a.InventoryJson,
+            JsonSerializer.Serialize(clothes.Select(Desc).Where(d => d != missingDesc).Distinct())));
+
+        using var client = ApiClient(player);
+        var box = await GenerateAsync(client, 11000);
+        Assert.Equal(missingDesc, StoreService.InventoryAvatarItemDesc(box.GetProperty("AvatarItemDesc").GetString()!));
+        // The game looks the item up in its list by this exact text.
+        using (var list = await client.GetAsync("/api/avatar/v4/items"))
+            Assert.DoesNotContain($"\"{missingDesc}", await list.Content.ReadAsStringAsync());
+        // It waits in the box now, so the next one can't hold it again.
+        var next = await GenerateAsync(client, 11000);
+        Assert.NotEqual("", next.GetProperty("ConsumableItemDesc").GetString());
+
+        using (var opened = await client.PostAsync($"/api/avatar/v2/gifts/consume/{box.GetProperty("Id").GetInt64()}", null))
+            opened.EnsureSuccessStatusCode();
+        Assert.Contains(missingDesc, await WardrobeAsync(db, player.PlayerId));
+        using (var list = await client.GetAsync("/api/avatar/v4/items"))
+            Assert.Contains($"\"{box.GetProperty("AvatarItemDesc").GetString()}\"", await list.Content.ReadAsStringAsync());
+
+        static string Desc(StoreItemEntity item) =>
+            StoreService.TryGetAvatarItemPayload(item.Slug, out _, out var desc) ? StoreService.InventoryAvatarItemDesc(desc) : "";
+    }
+
+    [Fact]
+    public async Task A_box_for_food_holds_food()
+    {
+        using var setup = ApiClient();
+        var player = await GameClientSessionFactory.CreateAsync(setup, _factory.ApexDomain);
+        using var client = ApiClient(player);
+        var box = await GenerateAsync(client, 11006); // StuntRunner_TheMainEvent_Consumable
+        Assert.NotEqual("", box.GetProperty("ConsumableItemDesc").GetString());
+        Assert.Equal("", box.GetProperty("AvatarItemDesc").GetString());
+    }
+
+    /// <summary>A box saved while a colour was still named by its slug.</summary>
+    [Fact]
+    public async Task An_older_box_gives_the_colour_it_names()
+    {
+        using var setup = ApiClient();
+        var player = await GameClientSessionFactory.CreateAsync(setup, _factory.ApexDomain);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+        const string slug = "colored-8c9df7cc-2ccf-4d5b-8116-2d8d6c839012-contest";
+        Assert.True(StoreService.TryGetAvatarItemPayload($"wardrobe-{slug}", out _, out var desc));
+        var box = new GiftPackageEntity { RecipientPlayerId = player.PlayerId, AvatarItemDescOrHairDyeDesc = $"{slug},,,", IsValid = true };
+        db.GiftPackages.Add(box);
+        await db.SaveChangesAsync();
+        using var client = ApiClient(player);
+        using (var opened = await client.PostAsync($"/api/avatar/v2/gifts/consume/{box.Id}", null))
+            Assert.Contains($"\"{desc}\"", await opened.Content.ReadAsStringAsync());
+        Assert.Contains(StoreService.InventoryAvatarItemDesc(desc), await WardrobeAsync(db, player.PlayerId));
+    }
+
+    private static async Task<JsonElement> GenerateAsync(HttpClient client, int giftContext)
+    {
+        using var answer = await client.PostAsync("/api/avatar/v2/gifts/generate", new FormUrlEncodedContent(
+            new Dictionary<string, string> { ["GiftContext"] = $"{giftContext}", ["IsGameGift"] = "True" }));
+        answer.EnsureSuccessStatusCode();
+        return JsonDocument.Parse(await answer.Content.ReadAsStringAsync()).RootElement;
+    }
+
     /// <summary>The same for "Give item" on the admin site, which also takes
     /// clothes by their GUID.</summary>
     [Fact]

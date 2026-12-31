@@ -26,6 +26,7 @@ public sealed class OperationsWorker(
     private readonly SemaphoreSlim _saving = new(1, 1);
     private DateTime _sampled;
     private DateTime _pruned;
+    private DateTime _accounts;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -39,6 +40,7 @@ public sealed class OperationsWorker(
                 await TryAsync(SaveAsync, "save", stoppingToken);
                 await TryAsync(SampleAsync, "sample", stoppingToken);
                 await TryAsync(PruneAsync, "prune", stoppingToken);
+                await TryAsync(DeleteAccountsAsync, "account deletion", stoppingToken);
             }
         }
         catch (OperationCanceledException) { /* shutting down */ }
@@ -180,5 +182,15 @@ public sealed class OperationsWorker(
         await db.RequestFailures.Where(f => f.At < requests).ExecuteDeleteAsync(ct);
         await db.PlayerActivity.Where(a => a.At < activity).ExecuteDeleteAsync(ct);
         _pruned = now;
+    }
+
+    /// <summary>Accounts whose 30 days are over.</summary>
+    private async Task DeleteAccountsAsync(CancellationToken ct)
+    {
+        var now = DateTime.UtcNow;
+        if (now - _accounts < TimeSpan.FromHours(1)) return;
+        await using var scope = scopes.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<AccountDeletionService>().DeleteDueAsync(now, ct);
+        _accounts = now;
     }
 }

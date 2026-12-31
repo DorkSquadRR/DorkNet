@@ -42,6 +42,23 @@ the wire (`roomConsumable` vs `roomconsumable`); ASP.NET matches both.
 | POST | `{0}/v1/roomconsumable/{id}/purchase/currency` | buy one with a room currency |
 | POST | `{0}/v1/roomConsumable/{id}/consume` | spend one unit |
 
+## Who pays and who earns
+
+The same rules hold for consumables, room keys (`buyRoomKey`,
+`PurchaseRoomKeyWithCurrency`) and packs of a room currency
+(`roomCurrencies/v2/purchase`); the server keeps them in `RoomEarningsService`.
+
+- **Owners pay nothing.** For a player with role 30 (co-owner) or higher in the
+  room they are in, the client shows a price of 0 and "As an owner of this room,
+  you will not be charged for this purchase." (`MFDJOKOMILJ..ctor`), and sends 0
+  as the price it agreed to. The server accepts 0 from the room's creator and
+  accepted co-owners only; from anybody else it is a price that doesn't match.
+- **Tokens go to the owners.** `earningsDistribution` decides how: Equal
+  (0, the default) shares them between the creator and the co-owners, Custom (1)
+  uses the percentages, which must total 100. Tokens that can't be split, and the
+  share of somebody who is no longer an owner, go to the creator. Only the
+  creator can change it. Room currencies are not paid out to anybody.
+
 ## DTOs
 
 Consumable desc (`MOONCMIECPL`, formatter `HJPEABLEEKL`):
@@ -57,7 +74,7 @@ Consumable desc (`MOONCMIECPL`, formatter `HJPEABLEEKL`):
 }
 ```
 
-`CurrencyId` null = token-priced; otherwise a room-currency PublicId.
+`CurrencyId` null (or all zeros) = token-priced; otherwise a room-currency PublicId.
 The desc also has a client-side `CreatedAt` field but it is **not** a
 wire key.
 
@@ -146,7 +163,8 @@ since 2020:
 
 1. `GET api/storefronts/v3/giftdropstore/{id}` → `HOEGLKNEIOF`
    (formatter GNMDEJJAHCJ): `{ StorefrontType, StoreItems, NewUntil,
-   NextUpdate, SubscriberDiscountPercent }`. Each StoreItems row
+   NextUpdate, SubscriberDiscountPercent }`. Members pay that percentage
+   less, and everyone is a member (`Services/RecRoomPlus.cs`). Each StoreItems row
    (JCCCKDCHMLG, formatter POGBAGAHGIA) is
    `{ PurchasableItemId, Type (0=GiftDrop enum MDCCOLGHBMN), Prices:
    [{CurrencyType, Price, StorefrontSaleData}], SubscriberPrices,
@@ -184,12 +202,17 @@ Coverage: `DorkNet.Server.Tests/WatchShop2023Tests.cs`.
 
 The Shop's Consumables tab is fed by the same `giftdropstore` rows as
 Clothing; a row is a consumable when its `GiftDrop.ConsumableItemDesc`
-is set (bracketed literal item key, e.g. `[FoodConsumable_RootBeer]`)
-and it carries no avatar item (`AvatarItemDesc` empty, `AvatarItemType`
-null). Hair dyes are a hybrid — they set BOTH `ConsumableItemDesc` and
-an `AvatarItemDesc` colour guid.
+is set and it carries no avatar item (`AvatarItemDesc` empty,
+`AvatarItemType` null). `ConsumableItemDesc` is the consumable's **guid**
+(e.g. `JfnVXFmilU6ysv-VbTAe3A`): the client's lookup (`EDLDOHCMJNI`) is
+keyed by it, everywhere the field appears (shop, backpack, gifts, pushes).
+With the prefab name (`[FoodConsumable_RootBeer]`) the item has no
+category and no picture, so the Food filter stays empty.
 
-The catalog of literal item keys lives in the client's baked
+A permanent hair dye is not a consumable: `AvatarItemType` is 1,
+`AvatarItemDesc` is the hair colour's guid and `ConsumableItemDesc` is empty.
+
+The catalog of consumables lives in the client's baked
 `ConsumableCollectionRuntimeConfig` MonoBehaviour (in `resources.assets`,
 path_id 234695 for 2023.03.21). Each record is
 `[ desc "[Family_Name]" ][ guid 22ch ][ display name ][ int family ]
@@ -197,12 +220,99 @@ path_id 234695 for 2023.03.21). Each record is
 HeadPotion, VFX, HairDye, Coupon. Extracted (minus hair dyes, coupons,
 and promo-only bubbly variants) to `DorkNet.Server/Data/consumables.json`
 and seeded as `Category="consumable"` store rows;
-`StoreService.TryGetConsumableItemDesc` resolves a seeded slug to its
-literal desc so it flows through the gift-drop builder like a hair dye.
+`StoreService.TryGetConsumableItemDesc` resolves a seeded slug to its guid.
 
-The exact per-item render gate (`INJHHPOOMKB.EEJKFKPAPAH`) dispatches
-through a runtime service and could not be resolved statically — confirm
-the tab actually populates in-game after seeding.
+## Backpack: using food
+
+What the client does (`ConsumableManager`, `BackpackScreen`, 2023.03.21):
+
+1. It downloads `api/consumables/v2/getUnlocked` once, while starting. After
+   that the backpack only changes through pushes `70` (added) and `71`
+   (removed), so opening a box has to push `70` or the food is missing until the
+   next start. Food taken out of a gift box before the client has its stack
+   can't be picked up either (`ConsumableTool.KKPDMHKCMIG`).
+2. **"Use" sends no request.** `Button_ToggleActiveState` spawns the food in
+   front of the player and closes the watch. While it is out, its button is an
+   X that puts it away again ("Added to your backpack!").
+3. The food is used up when its pieces come out
+   (`SpawnerConsumableTool.FADEDALFGIL`). Only then does the client lower the
+   count by 1 and send `api/consumables/v1/consume`.
+4. `Count` is not always a number of items. Every item has a limit in the
+   client's own list (`ConsumableInfo.LimitType` / `LimitCount`, copied to
+   `Data/consumables.json`):
+
+   | Item | One of it is | `Count` means |
+   |---|---|---|
+   | food, sparklers | 1 use | how many |
+   | camera film | 3 uses | photos left |
+   | KO effect | 100 uses | KOs left |
+   | High Five and Ego potion | 120 seconds | seconds left **in this bottle** |
+
+   For uses the backpack shows the sum of `Count`; for seconds it shows the
+   number of entries (`ConsumableModel.get_Count`), so every bottle is its own
+   row (`PlayerInventory.Bottle`) with its own id. Drinking sends
+   `consumables/v1/updateActive`, then `consume` with up to 60 seconds at a time.
+5. It keeps a stack with 0 left until it gets `71`. `71` always removes the
+   whole stack, whatever `Count` says, so it is sent only for the last one.
+
+`IsTransferable` must be false for everything in the backpack: a pushed stack
+with true is filed with the things to give away
+(`ConsumableManager.PBCFOBKFPHK`).
+
+Coverage: `DorkNet.Server.Tests/BackpackAndChallenges2023Tests.cs`.
+
+## Purchases come in a gift box
+
+`buyItem` (and `buyPurchaseReminder`) takes the tokens and packs the item in a
+gift box, a `GiftPackages` row that names the store item (`SourceStoreItemId`).
+**The player gets the item when the box is opened**, not when they pay:
+
+1. The answer's `BalanceUpdates[0].Data` has the box, as `api/avatar/v2/gifts`
+   lists it. A purchase for somebody else has none; the box is on that player's
+   list and is pushed to them (31).
+2. The client puts the box in the room, or opens it right away when there is no
+   player to put it in front of (`MJPAMDOHGLI.JAIDLCPOIDH`). An unopened box
+   stays on the gift list, so it is there again after a restart.
+3. Opening it sends `api/avatar/v2/gifts/consume/`. The one request that marks
+   the box opened hands out the item, so a repeated one gives nothing twice.
+   Clothes: the client then downloads `api/avatar/v4/items` again and looks the
+   item up in it (`OutfitManager.UnlockAvatarItemAndMarkNew`). Food: push `70`.
+
+While the box is unopened the same item can't be bought again: `buyItem`
+answers 3, "You already own this". The client counts clothes, skins and hair
+dyes in unopened boxes as purchased as well
+(`IsAvatarItemAlreadyPurchased`, `IsAlreadyPurchased`,
+`IsHairDyeAlreadyPurchased`). Food can be bought again after opening the box,
+and a present of food is always possible.
+
+What was paid for stays in the box when the item is taken out of the store.
+Boxes from before this rule were for show, the item had been handed out while
+paying; `AvatarGiftsController.GivenWhenBought` recognises them.
+
+Coverage: `DorkNet.Server.Tests/StoreBoxTests.cs`.
+
+## Item names, prices and rarities
+
+`DorkNet.Server/Data/store_catalog.json` has the shop name, token price and
+rarity of every built-in item, by store slug. `tools/build-store-catalog.py`
+builds it from the store captures in RecFlare (see `NOTICE`): the 2023 side
+shops first, then the later general-store dump, which agrees with them.
+Rows marked `estimated` were never listed for tokens in those captures
+(quest rewards, most weapon skins, all gold skins); their price comes from
+the item's other colours or from similar items of the same rarity.
+
+Rows marked `free` are the clothes every player starts with. They aren't sold,
+and a tile for one from before is removed at the next start. The items and the
+number of colours per item match the game's own list of free clothes for 80 of
+its 99 items; the rest differ by a few newer colours.
+
+`equipment_skins.json` lists all 266 skins in the game's own
+`EquipmentWardrobeRuntimeConfig`.
+
+At every start `StoreService.SeedAsync` gives the built-in rows these names
+and prices, also in an existing database. A row an admin changed keeps its
+values, except that an old asset name ("Shirt 50sDress") is replaced once,
+together with the old price of 1 token.
 
 ## Related: unprefixed 2023 commerce probes
 

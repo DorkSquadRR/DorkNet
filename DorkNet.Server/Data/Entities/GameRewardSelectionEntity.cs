@@ -20,7 +20,6 @@ public class GameRewardSelectionEntity
     public long Offer2ItemId { get; set; }
     public long Offer3ItemId { get; set; }
 
-    /// <summary>Set once the chosen item has been granted to inventory, so
-    /// a replayed <c>/select</c> can't grant twice.</summary>
+    /// <summary>The chosen item, sent as a gift box when it was picked.</summary>
     public long GrantedItemId { get; set; }
 }

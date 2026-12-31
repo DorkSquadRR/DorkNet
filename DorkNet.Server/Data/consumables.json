@@ -5,7 +5,9 @@
     "consumable_desc": "[CameraFilterConsumable_BW]",
     "guid": "frOMH6WxDEG1fBqC4_83vg",
     "family": "CameraFilter",
-    "family_label": "Camera Film"
+    "family_label": "Camera Film",
+    "limit_type": "uses",
+    "limit_count": 3
   },
   {
     "slug": "consumable-camerafilterconsumable-dawn",
@@ -13,7 +15,9 @@
     "consumable_desc": "[CameraFilterConsumable_Dawn]",
     "guid": "m0bVLwWGj0GuIBSb6wCk6Q",
     "family": "CameraFilter",
-    "family_label": "Camera Film"
+    "family_label": "Camera Film",
+    "limit_type": "uses",
+    "limit_count": 3
   },
   {
     "slug": "consumable-camerafilterconsumable-dracula",
@@ -21,7 +25,9 @@
     "consumable_desc": "[CameraFilterConsumable_Dracula]",
     "guid": "oG7CdvW7p0-S8sVe9w5vRw",
     "family": "CameraFilter",
-    "family_label": "Camera Film"
+    "family_label": "Camera Film",
+    "limit_type": "uses",
+    "limit_count": 3
   },
   {
     "slug": "consumable-camerafilterconsumable-ghostbeard",
@@ -29,7 +35,9 @@
     "consumable_desc": "[CameraFilterConsumable_GhostBeard]",
     "guid": "1c0Djlp090uBDczEobYNQw",
     "family": "CameraFilter",
-    "family_label": "Camera Film"
+    "family_label": "Camera Film",
+    "limit_type": "uses",
+    "limit_count": 3
   },
   {
     "slug": "consumable-camerafilterconsumable-goblinking",
@@ -37,7 +45,9 @@
     "consumable_desc": "[CameraFilterConsumable_GoblinKing]",
     "guid": "6SyCoJCgo0Wd6qlPlnMOtg",
     "family": "CameraFilter",
-    "family_label": "Camera Film"
+    "family_label": "Camera Film",
+    "limit_type": "uses",
+    "limit_count": 3
   },
   {
     "slug": "consumable-camerafilterconsumable-jumbotron",
@@ -45,7 +55,9 @@
     "consumable_desc": "[CameraFilterConsumable_Jumbotron]",
     "guid": "Il4VmrnjDkqjmjzddqoIEw",
     "family": "CameraFilter",
-    "family_label": "Camera Film"
+    "family_label": "Camera Film",
+    "limit_type": "uses",
+    "limit_count": 3
   },
   {
     "slug": "consumable-camerafilterconsumable-sepia",
@@ -53,7 +65,9 @@
     "consumable_desc": "[CameraFilterConsumable_Sepia]",
     "guid": "A5M-yf9tgUihq1uab3v58g",
     "family": "CameraFilter",
-    "family_label": "Camera Film"
+    "family_label": "Camera Film",
+    "limit_type": "uses",
+    "limit_count": 3
   },
   {
     "slug": "consumable-camerafilterconsumable-witch",
@@ -61,7 +75,9 @@
     "consumable_desc": "[CameraFilterConsumable_Witch]",
     "guid": "mL3zCEuy2UWZxAV4V-OsMA",
     "family": "CameraFilter",
-    "family_label": "Camera Film"
+    "family_label": "Camera Film",
+    "limit_type": "uses",
+    "limit_count": 3
   },
   {
     "slug": "consumable-handpotionconsumable-goblin1",
@@ -69,7 +85,9 @@
     "consumable_desc": "[HandPotionConsumable_Goblin1]",
     "guid": "-hy0qD-iUk-v4NHxNzanmg",
     "family": "HandPotion",
-    "family_label": "Hand Potion"
+    "family_label": "Hand Potion",
+    "limit_type": "seconds",
+    "limit_count": 120
   },
   {
     "slug": "consumable-handpotionconsumable-pirate1",
@@ -77,7 +95,9 @@
     "consumable_desc": "[HandPotionConsumable_Pirate1]",
     "guid": "YEfbJTnsR0yT_p7e7tb_kQ",
     "family": "HandPotion",
-    "family_label": "Hand Potion"
+    "family_label": "Hand Potion",
+    "limit_type": "seconds",
+    "limit_count": 120
   },
   {
     "slug": "consumable-handpotionconsumable-scifi1",
@@ -85,7 +105,9 @@
     "consumable_desc": "[HandPotionConsumable_SciFi1]",
     "guid": "xHOwjwpXd0GDkvBz2VqieA",
     "family": "HandPotion",
-    "family_label": "Hand Potion"
+    "family_label": "Hand Potion",
+    "limit_type": "seconds",
+    "limit_count": 120
   },
   {
     "slug": "consumable-handpotionconsumable-goblin2",
@@ -93,7 +115,9 @@
     "consumable_desc": "[HandPotionConsumable_Goblin2]",
     "guid": "VQSgL2pTLkWx4B3kwYG7UA",
     "family": "HandPotion",
-    "family_label": "Hand Potion"
+    "family_label": "Hand Potion",
+    "limit_type": "seconds",
+    "limit_count": 120
   },
   {
     "slug": "consumable-handpotionconsumable-dracula1",
@@ -101,7 +125,9 @@
     "consumable_desc": "[HandPotionConsumable_Dracula1]",
     "guid": "lag2tZyB90W04lQ7ol4vMw",
     "family": "HandPotion",
-    "family_label": "Hand Potion"
+    "family_label": "Hand Potion",
+    "limit_type": "seconds",
+    "limit_count": 120
   },
   {
     "slug": "consumable-foodconsumable-87flavorcake",
@@ -325,7 +351,9 @@
     "consumable_desc": "[KOConsumable_BearClaw]",
     "guid": "ZtZnYBpKkECJlhHmkj4MiA",
     "family": "KO",
-    "family_label": "KO Effect"
+    "family_label": "KO Effect",
+    "limit_type": "uses",
+    "limit_count": 100
   },
   {
     "slug": "consumable-koconsumable-bees",
@@ -333,7 +361,9 @@
     "consumable_desc": "[KOConsumable_Bees]",
     "guid": "g3kxdlJv5kO8PuBXveM48w",
     "family": "KO",
-    "family_label": "KO Effect"
+    "family_label": "KO Effect",
+    "limit_type": "uses",
+    "limit_count": 100
   },
   {
     "slug": "consumable-koconsumable-cola",
@@ -341,7 +371,9 @@
     "consumable_desc": "[KOConsumable_Cola]",
     "guid": "wx--2TPTdEuGAqLCjs9Qag",
     "family": "KO",
-    "family_label": "KO Effect"
+    "family_label": "KO Effect",
+    "limit_type": "uses",
+    "limit_count": 100
   },
   {
     "slug": "consumable-koconsumable-fangs",
@@ -349,7 +381,9 @@
     "consumable_desc": "[KOConsumable_Fangs]",
     "guid": "XOZcxx-Klkyhe-MDbTqiwA",
     "family": "KO",
-    "family_label": "KO Effect"
+    "family_label": "KO Effect",
+    "limit_type": "uses",
+    "limit_count": 100
   },
   {
     "slug": "consumable-koconsumable-fryingpan",
@@ -357,7 +391,9 @@
     "consumable_desc": "[KOConsumable_FryingPan]",
     "guid": "uGVFydNSokCXFAmXu3aceQ",
     "family": "KO",
-    "family_label": "KO Effect"
+    "family_label": "KO Effect",
+    "limit_type": "uses",
+    "limit_count": 100
   },
   {
     "slug": "consumable-koconsumable-grenade",
@@ -365,7 +401,9 @@
     "consumable_desc": "[KOConsumable_Grenade]",
     "guid": "EAhk3ZZdXEmH5wRAXXT24Q",
     "family": "KO",
-    "family_label": "KO Effect"
+    "family_label": "KO Effect",
+    "limit_type": "uses",
+    "limit_count": 100
   },
   {
     "slug": "consumable-koconsumable-ranger",
@@ -373,7 +411,9 @@
     "consumable_desc": "[KOConsumable_Ranger]",
     "guid": "Av-wvjXvvkmNVSz7ZZnTiA",
     "family": "KO",
-    "family_label": "KO Effect"
+    "family_label": "KO Effect",
+    "limit_type": "uses",
+    "limit_count": 100
   },
   {
     "slug": "consumable-koconsumable-shield",
@@ -381,7 +421,9 @@
     "consumable_desc": "[KOConsumable_Shield]",
     "guid": "5AJin8T2iEG7BzOPOgx2HA",
     "family": "KO",
-    "family_label": "KO Effect"
+    "family_label": "KO Effect",
+    "limit_type": "uses",
+    "limit_count": 100
   },
   {
     "slug": "consumable-koconsumable-skullwings",
@@ -389,7 +431,9 @@
     "consumable_desc": "[KOConsumable_SkullWings]",
     "guid": "U38Qe6rhEk6mFvArHfYjng",
     "family": "KO",
-    "family_label": "KO Effect"
+    "family_label": "KO Effect",
+    "limit_type": "uses",
+    "limit_count": 100
   },
   {
     "slug": "consumable-koconsumable-starpower",
@@ -397,7 +441,9 @@
     "consumable_desc": "[KOConsumable_StarPower]",
     "guid": "yvqSbK2czkS2sUCRdrGaEw",
     "family": "KO",
-    "family_label": "KO Effect"
+    "family_label": "KO Effect",
+    "limit_type": "uses",
+    "limit_count": 100
   },
   {
     "slug": "consumable-koconsumable-tiretrack",
@@ -405,7 +451,9 @@
     "consumable_desc": "[KOConsumable_TireTrack]",
     "guid": "J1WqFNUWo0OBi4LGKPDHWw",
     "family": "KO",
-    "family_label": "KO Effect"
+    "family_label": "KO Effect",
+    "limit_type": "uses",
+    "limit_count": 100
   },
   {
     "slug": "consumable-vfxconsumable-sparklerbox",
@@ -421,6 +469,8 @@
     "consumable_desc": "[HeadPotionConsumable_DKMode]",
     "guid": "Tpxqe_lycUelySRHM8B0Vw",
     "family": "HeadPotion",
-    "family_label": "Potion"
+    "family_label": "Potion",
+    "limit_type": "seconds",
+    "limit_count": 120
   }
 ]

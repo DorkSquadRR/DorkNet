@@ -617,7 +617,7 @@ public partial class AdminOperationsController(
             query = query.Where(p => p.BannedUntil <= limit);
         }
         var players = await query.OrderBy(p => p.BannedUntil).Take(500)
-            .Select(p => new { p.Id, p.Username, p.DisplayName, p.ProfileImageName, p.BannedUntil, p.LastIp }).ToListAsync(ct);
+            .Select(p => new { p.Id, p.Username, p.DisplayName, p.ProfileImageName, p.BannedUntil, p.LastIp, p.BannedAt, p.BanReason }).ToListAsync(ct);
         var ids = players.Select(p => p.Id).ToList();
         var actions = (await db.AdminActions.AsNoTracking()
                 .Where(a => a.Action == "ban_player" && a.TargetType == "player" && ids.Contains(a.TargetId))
@@ -631,7 +631,7 @@ public partial class AdminOperationsController(
             return new
             {
                 p.Id, p.Username, p.DisplayName, p.ProfileImageName, BannedUntil = Utc(p.BannedUntil), p.LastIp,
-                BannedAt = Utc(ban?.Timestamp), Reason = ban?.Reason,
+                BannedAt = Utc(ban?.Timestamp ?? p.BannedAt), Reason = ban?.Reason ?? p.BanReason,
                 BannedBy = ban is null ? null : names.GetValueOrDefault(ban.AdminPlayerId),
             };
         }));

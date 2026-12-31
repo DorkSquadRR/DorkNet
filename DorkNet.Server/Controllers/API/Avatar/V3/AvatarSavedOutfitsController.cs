@@ -22,14 +22,16 @@ namespace DorkNet.Server.Controllers.API.Avatar.V3;
 ///
 /// State persists in <see cref="AvatarEntity.SavedOutfitsJson"/> as
 /// a JSON list of <see cref="SavedOutfitDto"/> records keyed by
-/// Slot. Caps at 20 entries per player to keep the column under
-/// the SQLite text-blob comfort zone.
+/// Slot. At most <see cref="MaxSlots"/> per player.
 /// </summary>
 [ApiController]
 [Authorize]
 public class AvatarSavedOutfitsController(DorkNetDbContext db) : ControllerBase
 {
-    private const int MaxSlots = 20;
+    /// <summary>What the client offers with Rec Room Plus
+    /// (<c>SavedOutfitsWatchUIFlow..cctor</c>: 200, or 18 without; it holds
+    /// back the rest itself when a membership ends).</summary>
+    private const int MaxSlots = 200;
 
     [HttpGet("api/avatar/v2/saved")]
     [HttpGet("api/avatar/v3/saved")]

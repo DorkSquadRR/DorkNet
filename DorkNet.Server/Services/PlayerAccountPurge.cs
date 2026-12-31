@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using DorkNet.Server.Data;
+using DorkNet.Server.Data.Entities;
 
 namespace DorkNet.Server.Services;
 
@@ -35,11 +36,19 @@ public static class PlayerAccountPurge
         deleted += await db.Relationships.Where(x => x.RequesterId == playerId || x.TargetId == playerId).ExecuteDeleteAsync();
         deleted += await db.CurrencyBalances.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.PlayerInventory.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        deleted += await db.FreeGiftStock.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        deleted += await db.PlayerWarnings.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.PlayerDevices.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.NotificationPrefs.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.CohortAssignments.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.PushTokens.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
-        deleted += await db.KickVotes.Where(x => x.TargetPlayerId == playerId || x.VoterPlayerId == playerId).ExecuteDeleteAsync();
+        deleted += await db.ExternalLogins.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        deleted += await db.ItemWishlists.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        deleted += await db.Keepsakes.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        deleted += await db.DormStates.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        deleted += await db.KickVotes
+            .Where(x => x.TargetPlayerId == playerId || x.VoterPlayerId == playerId || x.StartedByPlayerId == playerId)
+            .ExecuteDeleteAsync();
         deleted += await db.InventionUsages.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.PlatformIgnores.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.Cards.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
@@ -65,8 +74,23 @@ public static class PlayerAccountPurge
         deleted += await db.Subscriptions.Where(x => x.SubscriberPlayerId == playerId || x.TargetPlayerId == playerId).ExecuteDeleteAsync();
 
         deleted += await db.ClubMemberships.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        reassigned += await db.ClubMemberships
+            .Where(x => x.InvitedByPlayerId == playerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.InvitedByPlayerId, (long?)null));
         deleted += await db.ClubSubscriptions.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         deleted += await db.ClubAnnouncementReads.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        // Nobody else can be the creator behind their subscribers' club.
+        var creatorClubs = db.Clubs
+            .Where(c => c.CreatorPlayerId == playerId && c.ClubType == ClubEntity.TypeCreator)
+            .Select(c => c.Id);
+        deleted += await db.ClubSubscriptions.Where(x => creatorClubs.Contains(x.ClubId)).ExecuteDeleteAsync();
+        deleted += await db.ClubAnnouncementReads
+            .Where(x => db.ClubAnnouncements.Any(a => a.Id == x.AnnouncementId && creatorClubs.Contains(a.ClubId)))
+            .ExecuteDeleteAsync();
+        deleted += await db.ClubAnnouncements.Where(x => creatorClubs.Contains(x.ClubId)).ExecuteDeleteAsync();
+        deleted += await db.Clubs
+            .Where(c => c.CreatorPlayerId == playerId && c.ClubType == ClubEntity.TypeCreator)
+            .ExecuteDeleteAsync();
         reassigned += await db.Clubs
             .Where(x => x.CreatorPlayerId == playerId)
             .ExecuteUpdateAsync(s => s
@@ -95,6 +119,18 @@ public static class PlayerAccountPurge
         reassigned += await db.RoomRoles
             .Where(x => x.GrantedByPlayerId == playerId)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.GrantedByPlayerId, systemPlayerId));
+        reassigned += await db.RoomRolePermissions
+            .Where(x => x.UpdatedByPlayerId == playerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.UpdatedByPlayerId, systemPlayerId));
+        // Nobody can visit the dorm of a player who is gone.
+        await db.Rooms
+            .Where(x => x.CreatorPlayerId == playerId && x.IsDormRoom)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.State, 1));
+        // A copy of a built-in room keeps IsAGRoom; owned by the system
+        // account it would pass for the original.
+        await db.Rooms
+            .Where(x => x.CreatorPlayerId == playerId && x.IsAGRoom)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.IsAGRoom, false));
         reassigned += await db.Rooms
             .Where(x => x.CreatorPlayerId == playerId)
             .ExecuteUpdateAsync(s => s
@@ -107,6 +143,14 @@ public static class PlayerAccountPurge
             .Where(x => x.CreatorPlayerId == playerId)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.CreatorPlayerId, systemPlayerId));
         deleted += await db.RoomKeyPurchases.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        reassigned += await db.RoomCurrencies
+            .Where(x => x.CreatorPlayerId == playerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.CreatorPlayerId, systemPlayerId));
+        deleted += await db.RoomCurrencyBalances.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
+        reassigned += await db.RoomConsumables
+            .Where(x => x.CreatorPlayerId == playerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.CreatorPlayerId, systemPlayerId));
+        deleted += await db.RoomConsumableOwnership.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
 
         deleted += await db.PlaylistInteractions.Where(x => x.PlayerId == playerId).ExecuteDeleteAsync();
         reassigned += await db.Playlists
@@ -172,6 +216,9 @@ public static class PlayerAccountPurge
         reassigned += await db.SignupCodes
             .Where(x => x.RedeemedByPlayerId == playerId)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.RedeemedByPlayerId, (long?)null));
+        reassigned += await db.SignupCodes
+            .Where(x => x.CreatedByPlayerId == playerId)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.CreatedByPlayerId, systemPlayerId));
 
         return $"deleted_rows={deleted} reassigned_rows={reassigned}";
     }

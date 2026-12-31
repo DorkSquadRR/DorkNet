@@ -174,7 +174,7 @@ public class IncentivizedReferralsController(DorkNetDbContext db, StoreService s
                 ? "A friend joined! Choose a reward"
                 : $"{tier.Friends} friends joined! Choose a reward",
         };
-        var offered = await store.PickRewardItemsAsync(3, unchecked((int)(me * 397 + tier.Id)));
+        var offered = await store.PickRewardItemsAsync(3, unchecked((int)(me * 397 + tier.Id)), me);
         if (offered.Count > 0) row.Offer1ItemId = offered[0].Id;
         if (offered.Count > 1) row.Offer2ItemId = offered[1].Id;
         if (offered.Count > 2) row.Offer3ItemId = offered[2].Id;

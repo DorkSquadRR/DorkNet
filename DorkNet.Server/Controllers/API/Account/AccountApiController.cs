@@ -128,12 +128,8 @@ public class AccountApiController(
     {
         var p = await GetCurrentPlayerAsync();
         if (p is null) return Unauthorized();
-        var newName = (username ?? value ?? string.Empty).Trim();
-        if (newName.Length == 0) return BadRequest(new RecNetResult { Success = false, Error = "empty" });
-        var taken = await db.Players.AnyAsync(x => x.Username == newName && x.Id != p.Id);
-        if (taken) return Ok(new RecNetResult { Success = false, Error = "username_taken" });
-        p.Username = newName;
-        await db.SaveChangesAsync();
+        if (await playerService.UpdateUsernameAsync(p.Id, username ?? value ?? string.Empty) is { } refusal)
+            return Ok(new RecNetResult { Success = false, Error = refusal });
         await notifications.AccountChanged(p);
         return Ok(new RecNetResult { Success = true, Error = string.Empty });
     }

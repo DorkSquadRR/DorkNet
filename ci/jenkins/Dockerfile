@@ -41,7 +41,8 @@ ENV PATH="/opt/py/bin:${PATH}"
 # ---- Android SDK: build-tools (zipalign, apksigner, aapt2) + NDK ----------
 ENV ANDROID_SDK_ROOT=/opt/android-sdk
 ARG CMDLINE_TOOLS=11076708
-ARG BUILD_TOOLS=34.0.0
+# 35 or newer: FramePort signs with an apksigner option that 34 does not have.
+ARG BUILD_TOOLS=36.0.0
 ARG NDK=27.2.12479018
 RUN mkdir -p ${ANDROID_SDK_ROOT}/cmdline-tools \
  && wget -q https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS}_latest.zip -O /tmp/clt.zip \

@@ -4,7 +4,6 @@
 export interface ServerSettings {
   signupsDisabled: boolean;
   globalFriendsEnabled: boolean;
-  weeklyChallengesCompletedRequired: boolean;
   profanityFilterDisabled: boolean;
   allAvatarItemsOwned: boolean;
   roomBlobVersionClampDisabled: boolean;
@@ -45,8 +44,9 @@ export interface WeeklyReward {
   consumableItemDesc: string;
   equipmentPrefabName: string;
   equipmentModificationGuid: string;
+  itemOfTheWeek: boolean;
 }
-export interface Weekly { completedRequired: boolean; challenges: WeeklyChallenge[]; reward: WeeklyReward; updatedAt: string }
+export interface Weekly { automatic: boolean; challenges: WeeklyChallenge[]; reward: WeeklyReward; updatedAt: string }
 export interface RewardOption {
   kind: 'avatar' | 'consumable' | 'equipment';
   label: string;
@@ -56,7 +56,8 @@ export interface RewardOption {
   equipmentPrefabName: string;
   equipmentModificationGuid: string;
 }
-export interface RewardOptions { avatarItems: RewardOption[]; consumables: RewardOption[]; equipment: RewardOption[] }
+export interface ChallengePlace { name: string; scenes: string[] }
+export interface RewardOptions { avatarItems: RewardOption[]; consumables: RewardOption[]; equipment: RewardOption[]; places: ChallengePlace[] }
 
 export interface GameConfig {
   friendsPostGamePromptUnderFriendCount: number;
@@ -70,9 +71,6 @@ export interface GameConfig {
   runningNetworkTimeout: number;
   synchronizedFieldRemoveDefaultEntries: boolean;
   renderingDisableSrpBatcher: boolean;
-  splitTestSoftOverrides: string;
-  splitTestHardOverrides: string;
-  splitTestSegmentProbabilities: string;
   updatedAt: string;
 }
 
@@ -107,9 +105,6 @@ export const defaultGameConfig = (): GameConfig => ({
   runningNetworkTimeout: 30,
   synchronizedFieldRemoveDefaultEntries: false,
   renderingDisableSrpBatcher: false,
-  splitTestSoftOverrides: '{}',
-  splitTestHardOverrides: '{}',
-  splitTestSegmentProbabilities: '{}',
   updatedAt: new Date().toISOString(),
 });
 
@@ -126,62 +121,55 @@ export const defaultCircuitLimits = (): CircuitLimits => ({
 });
 
 // ── Weekly challenge configs ─────────────────────────────────────────
-// The game reads each challenge as a small JSON: { ct: type }, or a count
-// (ct 1) wrapped around one when it takes more than one.
+// The game checks everything that happens against a small JSON:
+//   { ct: 1, ctc: [what to count], t: how many, cc: 0 }
+// where what to count is one event that must pass all of `wc`:
+//   { ct: 6, vs: [event] }, { ct: 7, vs: [{ l: place }] }, { ct: 9, v: 'won', vs: [true] }
+// It knows more than this page offers (WeeklyChallengeCatalog on the server
+// says what); such a one is kept as it is until something else is chosen.
 
-export const CHALLENGE_TYPES: Array<{ value: number; label: string; note: string }> = [
-  { value: 0, label: 'Any challenge event', note: 'Base Challenge' },
-  { value: 2, label: 'Timed buffer', note: 'TimedBufferChallenge' },
-  { value: 3, label: 'Dynamic float arithmetic', note: 'DynamicFloatArithmeticChallenge' },
-  { value: 4, label: 'Dynamic int arithmetic', note: 'DynamicIntArithmeticChallenge' },
-  { value: 6, label: 'Required event type', note: 'RequiredEventTypeChallenge' },
-  { value: 7, label: 'Required room scene location', note: 'RequiredRoomSceneLocationChallenge' },
-  { value: 8, label: 'Required enemy type', note: 'RequiredEnemyTypeChallenge' },
-  { value: 9, label: 'Bool var equals', note: 'BoolVarEqualsChallenge' },
-  { value: 11, label: 'Disc golf under par', note: 'DiscGolfFinishUnderParChallenge' },
-  { value: 12, label: 'Required game mode activity', note: 'RequiredGameModeActivityChallenge' },
-  { value: 13, label: 'Complete game without', note: 'CompleteGameWithoutChallenge' },
-  { value: 14, label: 'Required gesture', note: 'RequiredGestureChallenge' },
-  { value: 15, label: 'Hitstreak', note: 'HitstreakChallenge' },
-  { value: 16, label: 'Hitstreak count', note: 'HitstreakCountChallenge' },
-];
-const KNOWN_TYPES = new Set(CHALLENGE_TYPES.map(t => t.value));
+export const CHALLENGE_EVENTS = [
+  { value: 'played', label: 'Games played to the end', event: 2, won: false },
+  { value: 'won', label: 'Games won', event: 2, won: true },
+  { value: 'tagged', label: 'Players tagged', event: 4, won: false },
+  { value: 'flags', label: 'Flags captured', event: 10, won: false },
+] as const;
+export type ChallengeEvent = typeof CHALLENGE_EVENTS[number]['value'];
+/** Null for what the page can't show: a custom config. `place` null is anywhere. */
+export interface ChallengeParts { event: ChallengeEvent | null; place: string | null; amount: number }
 export const MAX_CHALLENGE_AMOUNT = 1000;
 
 const clampAmount = (value: number) =>
   Number.isFinite(value) ? Math.min(MAX_CHALLENGE_AMOUNT, Math.max(1, Math.trunc(value))) : 1;
 
-export function buildChallengeConfig(type: number, amount: number): string {
-  return withAmount({ ct: KNOWN_TYPES.has(type) ? type : 0 }, amount);
+export function buildChallengeConfig(event: ChallengeEvent, place: ChallengePlace | null, amount: number): string {
+  const { event: number, won } = CHALLENGE_EVENTS.find(e => e.value === event)!;
+  const wc: object[] = [{ ct: 6, vs: [number] }];
+  if (won) wc.push({ ct: 9, vs: [true], v: 'won' });
+  if (place) wc.push({ ct: 7, vs: place.scenes.map(l => ({ l })) });
+  return JSON.stringify({ ct: 1, ctc: [{ ct: 0, wc }], t: clampAmount(amount), cc: 0 });
 }
 
-function withAmount(child: object, amount: number): string {
-  const target = clampAmount(amount);
-  return JSON.stringify(target <= 1 ? child : { ct: 1, ctc: [child], t: target, cc: 0 });
-}
-
-// Only the count changes: which event, room or enemy it asks for stays, and
-// so does every one of them when a count holds several.
+// Only the count changes; what a custom config asks for stays.
 export function setChallengeAmount(config: string, amount: number): string {
   try {
     const root = JSON.parse(config) as { ct?: unknown; ctc?: unknown[] } | null;
-    if (root && typeof root === 'object') {
-      if (root.ct !== 1) return withAmount(root, amount);
-      if (Array.isArray(root.ctc) && root.ctc.length > 0) return JSON.stringify({ ...root, t: clampAmount(amount) });
-    }
+    if (root && typeof root === 'object')
+      return JSON.stringify(root.ct === 1 ? { ...root, t: clampAmount(amount) } : { ct: 1, ctc: [root], t: clampAmount(amount), cc: 0 });
   } catch { /* not a config the game could read either; start over */ }
-  return buildChallengeConfig(0, amount);
+  return buildChallengeConfig('played', null, amount);
 }
 
-export function parseChallengeConfig(config: string): { type: number; amount: number } {
-  const known = (type: unknown) => (typeof type === 'number' && KNOWN_TYPES.has(type) ? type : 0);
+export function parseChallengeConfig(config: string, places: ChallengePlace[]): ChallengeParts {
+  let amount = 1;
   try {
-    const root = JSON.parse(config) as { ct?: unknown; ctc?: Array<{ ct?: unknown } | null>; t?: unknown } | null;
-    if (!root || typeof root !== 'object') return { type: 0, amount: 1 };
-    if (root.ct === 1 && Array.isArray(root.ctc) && root.ctc.length > 0)
-      return { type: known(root.ctc[0]?.ct), amount: clampAmount(typeof root.t === 'number' ? root.t : 1) };
-    return { type: known(root.ct), amount: 1 };
-  } catch {
-    return { type: 0, amount: 1 };
-  }
+    const root = JSON.parse(config) as { ct?: unknown; t?: unknown } | null;
+    if (root?.ct === 1 && typeof root.t === 'number') amount = clampAmount(root.t);
+    // It is one of ours when building it again gives the same.
+    const same = JSON.stringify(root);
+    for (const { value } of CHALLENGE_EVENTS)
+      for (const place of [null, ...places])
+        if (buildChallengeConfig(value, place, amount) === same) return { event: value, place: place?.name ?? null, amount };
+  } catch { /* shown as custom */ }
+  return { event: null, place: null, amount };
 }

@@ -1,8 +1,8 @@
+using DorkNet.Server.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text.Json;
 using DorkNet.Server.Auth;
 using DorkNet.Server.Data;
@@ -11,7 +11,7 @@ using DorkNet.Server.Data.Entities;
 namespace DorkNet.Server.Controllers.API.Compatibility;
 
 [ApiController]
-public class CompatibilityFeatureController(DorkNetDbContext db) : ControllerBase
+public class CompatibilityFeatureController(DorkNetDbContext db, DomainConfig domain) : ControllerBase
 {
     /// <summary>The 2023-03-21 client GETs this (verb register <c>rdx=0</c>
     /// at RecNet.Runtime/FPIBGPIAOBI.txt:2984, immediately before the
@@ -19,22 +19,21 @@ public class CompatibilityFeatureController(DorkNetDbContext db) : ControllerBas
     /// <c>IPCJLCNIBEG&lt;String&gt;</c> (:3019): the code goes in
     /// <c>{Success, Error, Value}</c>. The method's own
     /// <c>FGLDKEJLAKB&lt;String&gt;</c> is what is left after the client
-    /// unwraps it.</summary>
+    /// unwraps it.
+    ///
+    /// The ban board takes that text for a web address with exactly one
+    /// parameter (<c>BanDetailsBulletinBoardUI.ICFPMBLJMNE</c>): it shows
+    /// "Visit {address}, use code: {parameter}" and opens it in the
+    /// browser.</summary>
     [HttpGet("api/banappeal/generateCode")]
     [HttpPost("api/banappeal/generateCode")]
     [Authorize]
     public async Task<IActionResult> GenerateBanAppealCode()
     {
-        var pid = this.RequireCurrentPlayerId();
-        var code = $"BA-{RandomNumberGenerator.GetInt32(100000, 999999)}";
-        db.PlayerSettings.Add(new PlayerSettingEntity
-        {
-            PlayerId = pid,
-            Key = $"banappeal:{DateTime.UtcNow:yyyyMMddHHmmss}",
-            Value = code,
-        });
-        await db.SaveChangesAsync();
-        return RecNetResults.Value(code);
+        var code = await BanAppeals.CodeAsync(db, this.RequireCurrentPlayerId());
+        return code is null
+            ? RecNetResults.Fail("You are not banned.")
+            : RecNetResults.Value(domain.Url("", $"/ban-appeal?code={code}"));
     }
 
     [HttpPost("api/CampusCard/v1/UpdateAndGetSubscription")]
@@ -72,29 +71,25 @@ public class CompatibilityFeatureController(DorkNetDbContext db) : ControllerBas
         var active = targetId == pid || await db.Subscriptions.AnyAsync(s =>
             s.SubscriberPlayerId == pid && s.TargetPlayerId == targetId);
         var now = DateTime.UtcNow;
-        var subscriptionId = unchecked((pid * 397L) ^ targetId);
+        // IENPGNCIHOK. ExpirationDate alone says whether the membership still
+        // runs (EAIGBBHMIKM); there is no level for "none".
         var subscription = new Dictionary<string, object?>
         {
-            ["subscriptionId"] = subscriptionId,
-            ["recNetPlayerId"] = pid,
-            ["platformAccountSubscribedPlayerId"] = targetId,
-            ["isActive"] = active,
-            ["startedAt"] = now,
-            ["currentPeriodEnd"] = active ? now.AddYears(10) : now,
-            ["renewalDate"] = active ? now.AddYears(10) : now,
-            ["SubscriptionId"] = subscriptionId,
+            ["SubscriptionId"] = unchecked((pid * 397L) ^ targetId),
             ["RecNetPlayerId"] = pid,
-            ["PlatformAccountSubscribedPlayerId"] = targetId,
-            ["IsActive"] = active,
-            ["StartedAt"] = now,
-            ["CurrentPeriodEnd"] = active ? now.AddYears(10) : now,
-            ["RenewalDate"] = active ? now.AddYears(10) : now,
+            ["PlatformType"] = null,
+            ["PlatformId"] = string.Empty,
+            ["PlatformPurchaseId"] = string.Empty,
+            ["Level"] = RecRoomPlus.MemberLevel,
+            ["Period"] = 0,
+            ["ExpirationDate"] = active ? now.AddYears(10) : now,
+            ["IsAutoRenewing"] = active,
+            ["CreatedAt"] = now,
+            ["ModifiedAt"] = now,
         };
 
         return Ok(new Dictionary<string, object?>
         {
-            ["subscription"] = subscription,
-            ["platformAccountSubscribedPlayerId"] = targetId,
             ["Subscription"] = subscription,
             ["PlatformAccountSubscribedPlayerId"] = targetId,
         });

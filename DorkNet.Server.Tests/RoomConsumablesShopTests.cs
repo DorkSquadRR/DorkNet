@@ -165,7 +165,7 @@ public sealed class RoomConsumablesShopTests : IClassFixture<DorkNetServerFactor
                 "Name": "Diet Cola",
                 "Description": "Now with fewer tokens",
                 "ImageName": "",
-                "PriceAndCurrency": { "Price": 5, "CurrencyId": null }
+                "PriceAndCurrency": { "Price": 5, "CurrencyId": "00000000-0000-0000-0000-000000000000" }
             }
             """);
         Assert.Equal(0, updated.GetProperty("Status").GetInt32());

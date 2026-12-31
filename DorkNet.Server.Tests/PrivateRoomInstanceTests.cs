@@ -17,7 +17,7 @@ namespace DorkNet.Server.Tests;
 ///      into the same deterministic invite-gated instance instead of
 ///      nonce-forking parallel copies.
 ///   3. Players who are neither the creator nor role-holders/invitees
-///      are turned away with ErrorCode=4 (indistinguishable from a
+///      are turned away with "no such room" (indistinguishable from a
 ///      nonexistent room, so private rooms don't leak).
 /// </summary>
 public sealed class PrivateRoomInstanceTests : IClassFixture<DorkNetServerFactory>
@@ -102,8 +102,8 @@ public sealed class PrivateRoomInstanceTests : IClassFixture<DorkNetServerFactor
         Assert.True(resp.IsSuccessStatusCode, $"{(int)resp.StatusCode}: {text}");
 
         using var json = JsonDocument.Parse(text);
-        // 4 = RoomDoesNotExist — private rooms are invisible, not "forbidden".
-        Assert.Equal(4, json.RootElement.GetProperty("errorCode").GetInt32());
+        // Private rooms are invisible, not "forbidden".
+        Assert.Equal((int)Controllers.Match.MatchmakingError.NoSuchRoom, json.RootElement.GetProperty("errorCode").GetInt32());
     }
 
     private async Task SeedRoomAsync(long roomId, long creatorId, int accessibility)

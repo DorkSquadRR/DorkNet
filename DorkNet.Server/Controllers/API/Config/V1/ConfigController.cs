@@ -144,12 +144,11 @@ public class ConfigController(ConfigService configService) : ControllerBase
         "🎉", "🎊", "💯", "😈", "👻", "🤖", "🎮", "🏆",
     };
 
-    /// <summary>GET <c>api/config/v1/freegiftbutton</c> — the
-    /// 2020.12 client deserializes this endpoint as a raw Boolean.
-    /// This server does not run the timed free-gift campaign, so the
-    /// button is hidden.</summary>
+    /// <summary>GET <c>api/config/v1/freegiftbutton</c> — a bare Boolean:
+    /// whether the Free Gift Button gadget works. With false every button says
+    /// "this feature has been temporarily disabled".</summary>
     [HttpGet("freegiftbutton")]
-    public IActionResult FreeGiftButton() => Content("false", "application/json");
+    public IActionResult FreeGiftButton() => Content("true", "application/json");
 
     /// <summary>
     /// `Config.GetCohortNUXButtonConfigs(cohortId)` — returns the four

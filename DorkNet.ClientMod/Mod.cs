@@ -196,6 +196,15 @@ public class Mod : MelonMod
         // loading pages, the screen between rooms and in the menus, and with the light theme's colours on the loading
         // screen SteamVR shows. See TitleLogo and SteamVrLoading.
         public static bool   DorkNetLogo = true;
+
+        // Take the values of the game's A/B tests from the server's admin
+        // panel, and let the player change them for themselves on an "A/B
+        // tests" page in the watch's settings. With none set the game behaves
+        // as it always did. See SplitTests and SplitTestsPage.
+        public static bool   SplitTests = true;
+
+        // The Maker Pen's menus of 2022 on F6 and F7. See OldPen.
+        public static bool   OldMakerPen = true;
     }
     public override void OnInitializeMelon()
     {
@@ -310,15 +319,84 @@ public class Mod : MelonMod
                                             postfix: nameof(DarkMode.ThemedPageOpened_Postfix));
         }
 
+        _oldLoginArmed = TryPatchByName("TitleScreenManager", "Start", postfix: nameof(OldLogin.TitleStarted_Postfix));
+        if (_oldLoginArmed)
+        {
+            TryPatchByName("LBNJFPOLCDL", "OOMKEBAJBGC", postfix: nameof(OldLogin.LoginRefused_Postfix));
+            TryPatchByName("GECEDJDONPB", "KHFAJJOGODA", postfix: nameof(OldLogin.CodeVariant_Postfix));
+        }
+
         if (Cfg.DorkNetLogo)
         {
             TryPatchByName("RRUI.PageWrapper", "Initialize", postfix: nameof(TitleLogo.TitleOpened_Postfix));
             TryPatchByName("LoadingScreen", "Awake", postfix: nameof(TitleLogo.LoadingScreenReady_Postfix));
+            TryPatchByName("RecRoom.Localization.RecNetLocalizationTableProcessor", "PostprocessTable", postfix: nameof(DorkNetName.TextsLoaded_Postfix));
+            TryPatchByName("BootSequence", "AFGIGHKJGAD", prefix: nameof(DorkNetName.StartFailed_Prefix));
             TryPatchByName("RRUI.StaggeredPrefabSpawner", "DKLAADGJPHF", postfix: nameof(TitleLogo.PartMade_Postfix));
             TryPatchByName("RecRoom.Platforms.VRDeviceManager", "Awake", postfix: nameof(SteamVrLoading.HeadsetsReady_Postfix));
             TryPatchByName("Valve.VR.SteamVR_Skybox", "SetOverride", prefix: nameof(SteamVrLoading.Backdrop_Prefix));
             SteamVrDetails.Prepare(Path.Combine(ResolveUserDataDirectory(), "steamvr"));
         }
+
+        // The game's A/B tests: point its Statsig SDK at the server. Without
+        // the first patch there is no address, so the second is no use.
+        if (Cfg.SplitTests
+            && TryPatchByName("BestHTTP.HTTPRequest", "Send",
+                              prefix: nameof(SplitTests.HttpSendOrigin_Prefix)))
+        {
+            SplitTests.Prepare(Path.Combine(ResolveUserDataDirectory(), "dorknet-tests.json"));
+            _splitTestsPageArmed = TryPatchByName("OAJFPCDMCGN", "ODGJJHFNDHJ",
+                                                  prefix: nameof(SplitTests.StatsigInit_Prefix))
+                                   && TryPatchByName("NJHMIDKCDBL", "IEBGNNIGACJ",
+                                                     prefix: nameof(SplitTests.AnswerParsed_Prefix))
+                                   && TryPatchByName("RRUI.PageWrapper", "Initialize",
+                                                     prefix: nameof(SplitTestsPage.TestsPageLeft_Prefix),
+                                                     postfix: nameof(SplitTestsPage.TestsPageOpened_Postfix));
+            if (_splitTestsPageArmed)
+            {
+                TryPatchByName("AGUI.StackedUI.RRUIRootScreen", "ShowScreenAndGoToBackpack", prefix: nameof(SplitTests.Backpack_Prefix));
+                TryPatchByName("AGUI.StackedUI.RRUIRootScreen", "ShowScreenAndGoToBackpackOther", prefix: nameof(SplitTests.BackpackOther_Prefix));
+                OldMenusList.Register();
+                _oldMenusArmed = OldMenusInGame.Prepare((method, prefix) =>
+                {
+                    try { HarmonyInstance.Patch(method, new HarmonyMethod(GetPatchMethod(prefix))); }
+                    catch (Exception ex) { Log.Warning($"[menus] {method.Name} stays the game's own: {ex.Message}"); }
+                });
+            }
+        }
+
+        TryPatchByName(CodeJourneys.Journey, CodeJourneys.Listen, prefix: nameof(CodeJourneys.CodeJourneyReady_Prefix));
+        TryPatchByName(RewardPicture.Tile, RewardPicture.Show, postfix: nameof(RewardPicture.RewardPicture_Postfix));
+        TryPatchByName(RoomBanImport.List, RoomBanImport.IsShown, postfix: nameof(RoomBanImport.RoomBanImport_Postfix));
+        TryPatchByName(BanScreenText.Manager, BanScreenText.Contact, postfix: nameof(BanScreenText.BanBoard_Postfix));
+        TryPatchByName(BanScreenText.Title, BanScreenText.Show, postfix: nameof(BanScreenText.BanScreen_Postfix));
+        TryPatchByName(DeviceMark.Holder, DeviceMark.Check, postfix: nameof(DeviceMark.DeviceMark_Postfix));
+        TryPatchByName(TourRooms.Holder, TourRooms.Count, prefix: nameof(TourRooms.TourRooms_Prefix));
+
+        // Usage tracking. Each part is on its own: one that is missing leaves
+        // the others off.
+        AnalyticsOff.Prepare();
+        var off = new List<string>();
+        if (AnalyticsOff.SwitchOff()) off.Add("usage statistics");
+        if (NoAnalytics(AnalyticsOff.Queue, AnalyticsOff.Save) & NoAnalytics(AnalyticsOff.Queue, AnalyticsOff.Load)) off.Add("their file");
+        if (NoAnalytics(AnalyticsOff.TestLog, AnalyticsOff.TestLogAdd)) off.Add("A/B test log");
+        if (NoAnalytics(AnalyticsOff.Report, AnalyticsOff.ReportSend, nameof(AnalyticsOff.AnalyticsReport_Prefix))) off.Add("data/event");
+        // The heartbeat needs the measurements, so they only go together with it.
+        if (NoAnalytics(AnalyticsOff.Heartbeat, AnalyticsOff.HeartbeatStart))
+        {
+            off.Add("data/heartbeat");
+            if (NoAnalytics(AnalyticsOff.Metrics, AnalyticsOff.MetricsStart)) off.Add("its measurements");
+        }
+        if (NoAnalytics(AnalyticsOff.Circuits, AnalyticsOff.CircuitsCount)) off.Add("circuits count");
+        if (NoAnalytics(AnalyticsOff.Gamesight, AnalyticsOff.GamesightEvent) & NoAnalytics(AnalyticsOff.Gamesight, AnalyticsOff.GamesightPurchase)) off.Add("Gamesight");
+        Log.Msg($"[analytics] off: {(off.Count > 0 ? string.Join(", ", off) : "nothing")}");
+
+        bool NoAnalytics(string type, string method, string prefix = nameof(AnalyticsOff.AnalyticsOff_Prefix)) =>
+            TryPatchByName(type, method, prefix: prefix);
+
+        _oldPenArmed = Cfg.OldMakerPen
+            && TryPatchByName("SubscreenControl", "ShowSubscreen", prefix: nameof(OldPen.OldPenShowSubscreen_Prefix))
+            && TryPatchByName("RecRoom.AGUI.ToolUIs.MakerPenPaletteMainScreen", "Button_ShapesAndColors", postfix: nameof(OldPen.OldPenShapes_Postfix));
 
         // Rec Royale night mode: armed when enabled OR when a hotkey is set
         // (so it can be switched on in-game). Scene detection + mood apply
@@ -330,7 +408,9 @@ public class Mod : MelonMod
         }
     }
     private bool _recRoyaleNightArmed;
-    private bool _darkModeArmed;
+    private bool _darkModeArmed, _oldLoginArmed;
+    private bool _splitTestsPageArmed;
+    private bool _oldMenusArmed, _oldPenArmed;
     private bool _plexArmed;
     private bool _watchVideoPageArmed;
     private bool _mpvArmed;
@@ -521,12 +601,30 @@ public class Mod : MelonMod
 
         return true;
     }
+    public override void OnLateUpdate()
+    {
+        if (_oldPenArmed) OldPen.Late();
+    }
     public override void OnUpdate()
     {
+        if (_oldPenArmed) OldPen.Tick();
+        if (_oldMenusArmed)
+        {
+            OldMenusInGame.Tick();
+            OldGiftBoxes.Tick();
+        }
+        CodeJourneys.Tick();
+        AnalyticsOff.Tick();
         if (_darkModeArmed) DarkMode.Tick();
+        if (_oldLoginArmed) OldLogin.Tick();
         if (_recRoyaleNightArmed) RecRoyaleNight.Tick();
         if (_plexArmed) Plex.Tick();
         if (_watchVideoPageArmed) VideoWatchPage.Tick();
+        if (_splitTestsPageArmed)
+        {
+            SplitTestsPage.Tick();
+            SplitTests.Tick();
+        }
         if (_plexArmed) VideoVolume.Tick();
         if (_mpvArmed) MpvScreens.Tick();
         if (_plexArmed) VideoRoom.Tick();
@@ -576,6 +674,8 @@ public class Mod : MelonMod
             if (TryGetConfigValue(r, "YouTube", out v))                           Cfg.YouTube = v.GetBoolean();
             if (TryGetConfigValue(r, "DarkMode", out v))                          Cfg.DarkMode = v.GetBoolean();
             if (TryGetConfigValue(r, "DorkNetLogo", out v))                       Cfg.DorkNetLogo = v.GetBoolean();
+            if (TryGetConfigValue(r, "SplitTests", out v))                        Cfg.SplitTests = v.GetBoolean();
+            if (TryGetConfigValue(r, "OldMakerPen", out v))                       Cfg.OldMakerPen = v.GetBoolean();
             if (TryGetConfigValue(r, "QuestMaxTeamSize", out v))                  Cfg.QuestMaxTeamSize = v.GetInt32();
             if (TryGetConfigValue(r, "QuestMaxTeamSizeRooms", out v) && v.ValueKind == JsonValueKind.Array)
             {
@@ -781,7 +881,7 @@ public class Mod : MelonMod
     // The core + feature patch holder classes. Patches are named only by their
     // method, so no two of these may have one of the same name.
     private static readonly Type[] PatchHolders =
-        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(TitleLogo), typeof(SteamVrLoading), typeof(AccessKey) };
+        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(OldLogin), typeof(TitleLogo), typeof(DorkNetName), typeof(SteamVrLoading), typeof(SplitTests), typeof(AccessKey), typeof(SplitTestsPage), typeof(OldPen), typeof(AnalyticsOff), typeof(CodeJourneys), typeof(RewardPicture), typeof(RoomBanImport), typeof(BanScreenText), typeof(DeviceMark), typeof(TourRooms), typeof(OldMenusInGame) };
     private MethodInfo GetPatchMethod(string name)
     {
         var found = PatchHolders.Select(h => h.GetMethod(name, BindingFlags.Public | BindingFlags.Static)).OfType<MethodInfo>().ToList();

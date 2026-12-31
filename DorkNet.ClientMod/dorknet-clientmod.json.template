@@ -9,6 +9,8 @@
   "YouTube": true,
   "DarkMode": true,
   "DorkNetLogo": true,
+  "SplitTests": true,
+  "OldMakerPen": true,
   "EnableDebugConsole": false,
   "DebugConsoleToggleKey": "BackQuote",
   "DevCommands": [],

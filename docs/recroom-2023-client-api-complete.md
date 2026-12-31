@@ -77,6 +77,90 @@ cannot be null`, which shows up in Player.log as an unobserved task exception.
 Search for callers of `BFDGEKKNAPB.PEFKBAEAOPD` before you decide a write
 needs no body. The server helper is `Controllers/RecNetResults.cs`.
 
+Rooms and playlists have their own untyped helper, `NLDBPDCNNCF.BDBHCEGKGDC`
+without a type argument (RVA 0x37B6160). "delete room", "delete playlist", "ban
+players", "unban player" and "import ban list" go through it, and it throws
+`CEMNLBKJABA` when the reply has no `success`: use `[RecNetEnvelope]`. Only
+`FAIIKFJFCCD` (cheer, favorite, `PUT rooms/{0}/playerdata/me`) looks at the status alone.
+
+A deleted room keeps its row (`State` 1). Lists and joins leave it out
+(`errorCode` 20 when joining); the details stay readable for whoever is still in it.
+
+### Why a player can't go somewhere
+
+`errorCode` in every `matchmake/*` answer (`Controllers/Match/MatchmakingError.cs`).
+The game has its own text for each number, and 4 is "event not started".
+
+| | | | |
+|---|---|---|---|
+| -1 UnknownError | 0 Success | 1 NoSuchGame | 2 PlayerNotOnline |
+| 3 InsufficientSpace | 4 EventNotStarted | 5 EventAlreadyFinished | 7 BlockedFromRoom |
+| 11 JuniorNotAllowed | 12 Banned | 13 AlreadyInBestInstance | 14 InsufficientRelationship |
+| 16 UpdateRequired | 17 AlreadyInTargetInstance | 19 UGCNotAllowed | 20 NoSuchRoom |
+| 22 RoomIsNotActive | 23 RoomBlockedByCreator | 25 RoomIsPrivate | 26 RoomInstanceIsPrivate |
+| 30 DeviceClassNotSupported | 31 …ByRoomOwner | 32 MovementModeNotSupportedByRoomOwner | 35 EventIsPrivate |
+| 36 EventIsFull | 40 RoomInviteExpired | 45 NoAvailableRegion | 50 NotorietyTooPoor |
+| 55 BannedFromRoom | 70 NoSuchClub | 71 ClubHasNoClubhouse | 73 ClubIsNotActive |
+| 74 NotAMemberOfClub | 75 BannedFromClub | 76 InstanceJoinNotPermitted | 77 LevelTooLow |
+| 78 ChatPartyInviteNotFound | 79 ChatPartyInviteModerated | 80 ChatMessageNotAnInvite | |
+
+A private room answers 20 to outsiders, so nobody learns that it exists. Members of
+a club may enter its clubhouse even when that room is private.
+
+Every way into a room (menu, portal, invite, event, club, following a friend) ends in
+one check, `Services/RoomEntryService.cs`. The game asks most of these questions itself
+(`IPNCAIGNFHM.EMJHMLDGIJJ`), but only to grey out a Join button:
+
+| Who | Answer |
+|---|---|
+| the creator | always in |
+| banned from the room | 55 |
+| co-owners | in, whatever they play on |
+| a junior, and the room doesn't allow them | 11 |
+| screen or mobile without "Support Screens" | 31 |
+| VR, and neither walk nor teleport is supported | 31 |
+| VR, moving in the way that isn't supported | 32, unless `BypassMovementModeRestriction` is true |
+
+What somebody plays on is `device_class` of their last `connect/token` (Unknown 0, VR 1,
+Screen 2, Mobile 3, VRLow 4, Quest2 5); how they move is `PUT player/vrmovementmode` (Walk 0,
+Teleport 1). Others see both in the presence. The members in `AdditionalPlayerIds` get an
+invite to the place their leader went to (`Services/PartyFollowService.cs`). `matchmake/dorm`
+never carries them: whoever goes to their dorm leaves the party.
+
+### Player events
+
+Rules in `Services/PlayerEventService.cs`.
+
+| `Accessibility` | in lists and search | opened or entered by link | who can invite |
+|---|---|---|---|
+| 1 Public | yes | anyone | anyone who can open it |
+| 2 Unlisted | no | anyone | anyone who can open it |
+| 0 Private | no | the organizer and invited players | the organizer |
+
+- **Answers** (`CAMMJINEJFD`): 0 going, 1 interested, 2 not going, 3 pending: invited, not
+  answered. Only 0 counts for `AttendeeCount`. Taking back the answer to a private event
+  leaves it pending, because that row is the invitation.
+- An invitation is a message of type 81 with `PlayerEventId` and `RoomId`; the client throws
+  without either (`FGJBDEIEIDN.NKJPHOOHHEJ`). The notifications page shows
+  it under Event Invites.
+- **`Result`** (`BNCFHOOCHAI`) of every change, with the game's own text for each: 0 Success,
+  1 HasModeratorClosedEvent, 2 DoesNotExist, 3 PlayerDoesNotExist, 4 RoomDoesNotExist,
+  5 StatusUnchanged, 6 PrivateEvent, 7 SomethingWentWrong, 8 DoesNotOwnRoom,
+  9 ResponseDoesNotExist, 10 PlayerAlreadyInvited, 11 EventDatesInvalid, 12 EventTooLong,
+  13 EventTooShort, 14 InappropriateName, 15 InappropriateDescription, 16 SomeInvitesFailed,
+  17 CannotInviteJunior, 18 EventCountLimitReached, 19 DoesNotOwnEvent,
+  20 UnregisteredOrJuniorNotAllowed, 21 InvalidClubPermissions, 22 ImageDoesNotExist,
+  23 SubRoomDoesNotExist, 24 DoesNotOwnSubRoom, 25 ModifyTagsFailed, 26 RoomCapacityTooLow,
+  27 BroadcastEventNotMultiInstance, 28 PlayerNotAllowedToCreateMultiInstanceEvents,
+  29 PlayerBannedFromEventCreation, 30 EventIsModerationClosed,
+  31 EventIsModerationPendingReview. `PlayerEvent` may be null when it isn't 0.
+- An event of a club needs that club's "create event" permission.
+- **Going there**: from the start to the end, and for the organizer from an hour before
+  (`HPIOAGDJHDH.CDJMGHEILFE`). An event has room instances of its own, with `eventId` and
+  `roomInstanceType` 3 (6 when it is multi-instance). A full event answers 36, or opens
+  another instance when it is multi-instance. Doors to other sub-rooms stay in the event.
+  Following a guest, their instance or their invite asks the event who may come.
+
 Watch for a projection between the wire type and the method return type. 
 `comments/unreadcounts` returns `Dictionary<long,uint>` from the method, but the
 wire payload is `List<UnreadRoomComments>` — a `Func<List<...>, Dictionary<...>>`
@@ -137,6 +221,14 @@ What it does not prove:
 `client-routes-2023.tsv` is the plain list of routes, checked by
 `ClientRouteCoverageTests`. It now includes the routes only the call-site sweep
 found.
+
+**"There is none" is a 404 for some requests.** The client sends most requests in a way
+that treats 404, an empty body and `null` as a failure. 22 go through
+`SendWithNullableResponseAsync` (`0x181F2E6B0`), where 404 means "there is none": among
+them the leaderboard's `GetPlayerRank`, `GetNearbyScores` and `GetRanks`,
+`challenge/v2/getCurrent`, `club/home/me`, `thread/{id}`, the season and balance
+storefront calls, action and data links, and `platformid/{id}`. An empty body is allowed
+only where the call's first argument is 1.
 
 ## Coverage summary (July 2026 audit)
 
@@ -262,15 +354,15 @@ verified against the binary before the change, and the full test suite passes.
 | `POST api/avatar/v{2,3}/gifts/generate` | 415 on the client's form-urlencoded body (seen live) | form-or-JSON binder |
 | `GET api/avatar/v1/lockeditems` | 5-key subset: AvatarItemId 0, no TagList/IsBaseAvatarItem | full IFNGBPJGINL owned-item shape |
 | `GET api/avatar/v4/items` (colored variants) | a colorway reused its base item's AvatarItemId, so owning a base + colorways collided in the id-keyed wardrobe | id hashed from the full descriptor |
-| `GET api/avatar/v4/items` / `defaultunlocked` / `lockeditems` (default items) | the client REPLACES its unlocked set with each downloaded list (OutfitManager.GFEIDFKKNMO clears field +0x70) and never merges its own defaults, so the free `default_unlocked_variants` items (e.g. Beard Close) showed a price | every list includes the 239 default items; `defaultunlocked` serves them before login; `lockeditems` never reports them |
-| `GET api/avatar/v4/items` / `defaultunlocked` / `lockeditems` (metadata) | names came from the catalog dump (`(Shirt_Winter)` for colour variants), rarity was always 0 and tooltips empty, so 1,864 items disagreed with their shop tile | each owned row takes FriendlyName / Tooltip / Rarity from its shop tile (`StoreService.LoadAvatarItemStoreInfoAsync`), matched on the exact AvatarItemDesc |
+| `GET api/avatar/v4/items` / `defaultunlocked` / `lockeditems` (default items) | the client REPLACES its unlocked set with each downloaded list (OutfitManager.GFEIDFKKNMO clears field +0x70) and never merges its own defaults, so the free `default_unlocked_variants` items (e.g. Beard Close) showed a price | every list includes the free clothes: the plain items of that list, and the 152 free colours (`free` in `store_catalog.json`, since the game's dump has the number of colours but not which); `defaultunlocked` serves them before login; `lockeditems` never reports them, the shop doesn't sell them, and nobody can pay to gift one |
+| `GET api/avatar/v4/items` / `defaultunlocked` / `lockeditems` (metadata) | names came from the catalog dump (`(Shirt_Winter)` for colour variants), rarity was always 0 and tooltips empty, so 1,864 items disagreed with their shop tile | each owned row takes FriendlyName / Tooltip / Rarity from its shop tile (`StoreService.LoadAvatarItemStoreInfoAsync`), matched on the exact AvatarItemDesc; what isn't for sale, such as the free hair styles, takes them from `store_catalog.json` |
 | `GET api/avatar/v1/defaultbaseavataritems` | returned the first 100 catalog items; the client flags every row as a custom-clothing template (`AvatarItemData.IsBaseAvatarItem`, keyed by AvatarItemId) and skips templates in the owned rebuild (`OutfitManager.MBPOFMEHDIJ`), so those 100 ordinary items (80sHipHopJacket, Beard Close, ...) showed a price even when owned and equipped | only the UGC templates `UGCTee_Shirt` (AvatarItemId 2184) and `UGCPulloverHoodie_Shirt` (2918), `IsBaseAvatarItem: true`; they're no longer sold or listed as owned clothing |
 | `GET api/customAvatarItems/v2/fromCreator/{id}` | bare array; client reads {Results,TotalResults} | paged container |
 | `POST econ/customAvatarItems/v1/{id}/purchase` | 404 — route only existed under api/ | econ/ alias added |
 | `GET api/ugcPurchasables/v1/items/room/{roomId}` | 404 — only the ?roomId= form existed | path form added |
 | `POST api/equipment/v1/update` | array body failed model binding (400) | accepts an array or a single object |
-| `POST api/consumables/v1/transfer` | JSON body never read | reads JSON as well as form/query |
-| `GET api/consumables/v1/getTransferable/{id}` | 404 | implemented |
+| `POST api/consumables/v1/transfer` | JSON body never read | a visitor takes one from a Free Gift Button |
+| `GET api/consumables/v1/getTransferable/{id}` | 404 | the Free Gift Button stock of that creator |
 | `PUT api/roomconsumables/.../{consume,purchase/tokens,purchase/currency}` | POST-only (405) | PUT added — consumables are buyable again |
 | `Room consumable descriptors` | nested PriceAndCurrency; client reads flat | flat Price/PurchaseCurrencyId/ModifiedAt |
 | `Room currency + purchase-offer wires` | server-invented key names | client key names, legacy aliases retained |
@@ -282,7 +374,11 @@ verified against the binary before the change, and the full test suite passes.
 | `POST api/roomkeys/v1/owns/bulk` | JSON pair array never read | reads {RoomKeyId, AccountId} pairs |
 | `PUT api/roomkeys/v1/update{All,Name,Description,Price}` | 405 — none registered | all four added |
 | `13 club write endpoints` | 415 — [FromBody] vs the client's form bodies | shared form-or-JSON model binder |
-| `PUT club/{id}/clubhouse` | read the query only, so setting a clubhouse CLEARED it | reads the form body |
+| `PUT club/{id}/clubhouse` | read the query only, so setting a clubhouse CLEARED it | reads the form body; only a room by the club's creator |
+| `POST matchmake/club/{id}` | sent players to the Rec Center without a clubhouse, and turned members away from a private one | members enter; otherwise 70, 71, 74 or 75 (see "Why a player can't go somewhere") |
+| `POST matchmake/event/{id}` | the room's normal instance at any time, for anyone, in the first sub-room; an unknown event led to the dorm | see "Player events" |
+| `GET api/playerevents/*` | private and unlisted events were in every list; a club without events listed those of its members | see "Player events" |
+| `POST api/playerevents/v1/bulkInvite` | a text message, from the organizer only, that left no trace on the event | an invitation (message type 81) and a pending answer |
 | `PUT club/{id}/members/requesttojoin` | joinability 1 and 2 swapped | Open=0, InviteOnly=1, AskToJoin=2 |
 | `POST thread/{id}/leave` | DELETE-only (405) | POST added |
 | `PUT announcements/club/{cid}/{aid}` | bound to the DELETE handler — editing DELETED the post | its own edit handler |
@@ -290,10 +386,13 @@ verified against the binary before the change, and the full test suite passes.
 | `POST api/inventions/v4/addversion` | 400 — client sends `inventionDataFilename` | accepts it plus the extra cost fields |
 | `POST api/inventions/v1/settags` | 400 — tag arrays bound to string | accepts string arrays |
 | `POST api/images/v1/modifyaccessibility` | `Accessibility` never read; photos stayed private | reads the enum |
-| `POST leaderboard/CheckAndSetStat` | 404 — every 2023 score write was lost | implemented with compare-and-set |
+| `POST leaderboard/CheckAndSetStat` | 404 — every 2023 score write was lost | implemented with compare-and-set, answers a bare number |
 | `api/externalfriendinvite/v1/get*referrers` | objects where the client reads a bare id array | bare Int32 array |
 | `GET account/search` | bound `query`; client sends `name` — always empty | accepts both |
 | `PUT account/me/birthday` | POST-only (405) | PUT added |
+| `DELETE account/me` | erased the account at once, although the game's window promises "unless you log back in to this account within 30 days" | sets `Players.DeletionRequestedAt` and signs the player out; any sign-in (game, website) clears it; the hourly clean-up erases accounts 30 days later (`AccountDeletionService`). The clean-up also removes wishlists, keepsakes, external sign-ins, room currency and consumable balances, hides the dorm, and takes `IsAGRoom` off copies of built-in rooms |
+| `PUT account/me/username` | a taken name silently became `Name_1`, and the display name was overwritten | refused with a sentence in `Error` (the game shows it as a toast): taken (ignoring upper/lower case), 2–50 characters, only letters, numbers, `_ - .`; the display name follows only while it equals the old name |
+| `POST account/me/changepassword` | codes such as `old_password_mismatch` on the player's screen | sentences |
 | `DELETE cachedlogin/current` | GET-only (405); later an object, and nothing was forgotten | forgets every device of the account and answers a bare `true`; `false` for an account without a password, which could never be opened again |
 | `connect/token` `cached_login` grant, `POST api/platformlogin/cached/{id}` | opened any account by its number | only from a device the account was used on (`DeviceId` or `PlayerDevices`); the platform id counts only for an account with no password that is not admin or developer. Refusal: `connect/token` 400 `invalid_grant` + `account creation blocked: ` + the text to show; the older route a bare 401 |
 | `GET platformid/{id}` | the platform id of anyone | empty for somebody else's account that its platform id alone would open |
@@ -322,6 +421,30 @@ verified against the binary before the change, and the full test suite passes.
 | `POST account/me/createlogintoken` | object where the client reads a bare string | bare JSON string |
 | `POST account/me/remoteauth` | matched codes against createlogintoken tokens — always 401 — and answered a token pair | approves a device-authorization `user_code` for the caller; RecNetResult |
 | `connect/token` `device_code` / `login_token` grants | both fell into the device-id fallback (approval bypassed / wrong account) | real grants: `authorization_pending` until approved; login token redeemed once for its own account |
+| `connect/token` `create_account` grant | fell into the device-id fallback: "Create Account" on the title screen logged the player back into the account they had, also with sign-ups disabled | another account when the request carries a valid login or accounts are remembered for its `platform_id`; without either (a first start) the device's own account. With sign-ups disabled: 400 `invalid_grant` + `account creation blocked: <text>`; the client shows the text after that prefix (LBNJFPOLCDL.OOMKEBAJBGC) |
+| `connect/token` wrong name or password | 401, whose body the client does not read (LoginHelper b__63_5 stops above 400), so it showed a general error | every refusal is 400; here `invalid_grant` + `invalid_username_or_password` |
+| `connect/token` roles in the token | no `junior` role, so for a junior account the client saw token and `account/me` disagree and refreshed its login about six times a second | `role` has `junior` for junior accounts, next to `developer` |
+| `connect/token` `password` grant, `require_password` | ignored: with "Remember password" off the account still opened without one | kept per account; `cachedlogin` answers `requirePassword`, the client then asks for the password, and `cached_login` is refused |
+| `connect/token` `cached_login` grant, `POST api/platformlogin/cached/{id}` | opened any account by its number | only from a device the account was used on (`DeviceId` or `PlayerDevices`); the platform id counts only for an account with no password that is not admin or developer. Refusal: `connect/token` 400 `invalid_grant` + `account creation blocked: ` + the text to show; the older route a bare 401 |
+| `api/playerReputation/v2/bulk` | `CheerCredit` was a count that is always 0, so nobody could cheer; four of the five cheer counts looked for the wrong category numbers; every id came back twice; `IsCheerful` was missing, which the client reads as false: nobody could make a club in the new menus ("too many moderation incidents") or use room comments ("You've been reported too many times") | `CheerCredit` is what is left of 20 cheers a day; categories are 0 General, 10 Helpful, 20 Sportsmanship, 30 Great Host, 40 Creative; `IsCheerful` is true unless an admin's ban runs or ended less than 30 days ago |
+| `POST api/PlayerCheer/v1/SetSelectedCheer` without a category | set the General badge | takes the badge off |
+| `GET platformid/{id}` | the platform id of anyone | empty for somebody else's account that its platform id alone would open |
+| `DELETE api/platformlogin/cached` | cleared any account, without a login | one's own only |
+| `connect/deviceauthorization` `user_code` | 8 characters; the client's "Authorize" button only works with 6 (`get_AuthorizeAnotherDeviceButtonEnabled`) | 6 letters and digits, none that are easy to mix up |
+| `api/CampusCard/v1/UpdateAndGetSubscription` | no `Level` or `ExpirationDate`, so Rec Room Plus always read as expired | full IENPGNCIHOK; everyone is a Gold member (`Level` 0, the only level the new menus accept) for 10 years |
+| Member discount | none | `SubscriberDiscountPercent` 10 on every storefront; `buyItem`, `buyTier`, `buyElite` and `buyProgressionEventXpBoost` charge `price * 90 / 100` tokens, fraction dropped, as the client shows it (NPFGGHOCCNN.MADEJPKCLBE) |
+| `gifts/consume`, `gameRewards` with a skin, food or hair dye | written into the clothes list, which lost the player's clothes | `StoreService.GiveAsync`: clothes to the wardrobe, the rest to PlayerInventory |
+| `buyItem`, `buyPurchaseReminder` | the item was handed out while paying and the gift box was for show; opening it added a level, and an owned item could be paid for again | the item is in the box and handed out once, by `gifts/consume`; `buyItem` answers 3 for an item that is owned or in an unopened box ([details](recroom-2023-room-consumables.md#purchases-come-in-a-gift-box)) |
+| `gifts/consume` for a reward with food in it | the food was not handed out | handed out |
+| `rooms/search`, `rooms/search_roomsandplaylists`, `rooms/hot` with a tag | on Postgres only the exact upper and lower case was found; `#quest` was searched with its `#` and found nothing; `rooms/hot?tag=rro` (the Rec Room Originals list, `RRUI.Data.RoomListModel`) was empty | case is ignored; `#` searches the tags only; `rro` means `recroomoriginal` (`RoomService.TagName`) |
+| `rooms/hot` with a tag | a tag was also found inside other words (`art` in `party`); `new`, the New row and tab of the Play page, was looked for as a tag | whole tags only; `new` is the newest public rooms that players made |
+| `rooms/ownedby/{id}`, `rooms/createdby/{id}` | listed private rooms and dorms to everybody | public rooms only, except for the player's own list |
+| room names (new room, `clone`, rename) | a taken name silently got a number; `Name` and `name` counted as different; a deleted room kept its name | refused with "There's already a room called …"; case is ignored; a deleted room gives its name up |
+| favourites of rooms | the number on the room never changed | counted; numbers that are too low are put right when the server starts (`RoomService`) |
+| `DELETE comments/{room}/{comment}` | an empty 200, read as "Failed to delete comment"; the comment stayed on everybody else's screen | the envelope with the comment in it; `RoomCommentDeleted` goes to the players in the room |
+| room comments | field names the client's reader (`MEEAEDNAPGI`) doesn't know | `CommentId`, `RoomId`, `SubRoomId`, `AccountId`, `CreatedAt`, `Message`, `Style` (0 feedback, 1 idea, 2 bug), `PositionX/Y/Z`, `Unread` |
+| `api/progressionEvents/event/{id}` `UsesBoost` | true, so the page promised a "BONUS TASK" for the "first 0 minutes" | false: it stands for more XP in the first minutes of a day, not for the boosts that are for sale |
+| `api/announcement/v1/get` | id always 1, so changed news never counted as unread; no picture | id = the second it last changed; `ImageName` from the admin page |
 | `PUT api/playerevents/v2/{id}/multiinstance` | broadcast-permission fields are boxed enums (sent as NAMES), parsed as ints → always 0 | names (None/RoomOwners/All) and numbers accepted |
 | `connect/token` `create_account` grant | fell into the device-id fallback: "Create Account" on the title screen logged the player back into the account they had, also with sign-ups disabled | another account when the request carries a valid login or accounts are remembered for its `platform_id`; without either (a first start) the device's own account. With sign-ups disabled: 400 `invalid_grant` + `account creation blocked: <text>`; the client shows the text after that prefix (LBNJFPOLCDL.OOMKEBAJBGC) |
 | `connect/token` wrong name or password | 401, whose body the client does not read (LoginHelper b__63_5 stops above 400), so it showed a general error | every refusal is 400; here `invalid_grant` + `invalid_username_or_password` |
@@ -339,8 +462,17 @@ The contract test above found these. All are fixed.
 | Endpoint | Was | Now |
 |---|---|---|
 | `GET thread/{id}`, `thread/{id}/message`, send, mark read, snooze | membership was not checked the same way on every route | members only; everyone else gets a 404, an empty list or the client's own "not a member" result |
+| chat message `contents` | the `Version` a message was sent with was thrown away and always came back as 1 | kept as sent. Version 2 is packed as `<links><=><text>`, version 1 is plain words; read as version 1, the packing shows in the chat and links are lost |
+| `POST api/relationships/v1/unignore`, `unmute` | the client sends both at once; the push with the older state could arrive last, and the player looked ignored until a restart | the pushes go out in the order of the changes |
+| chat without any message | the page stayed on its loading picture and hid what was sent: the client asks for the messages before the first one and reads index 0 of an empty list (`DLDKCILCKNA.FLGDEFNDNJN`) | every chat opens with a line from sender `-5`, the only id the client shows with its system design (`RecNet/ChatMessage.txt`, instr 147): `Player <@U{id}> started a chat`. Group chats also get `… joined` and `… left`; there is no other push for somebody joining |
+| adding somebody to, or leaving, a chat between two | both refused ("Failed to add player to chat.") | adding turns it into a group chat with the same id; the new member reads from there on, not the older messages. Leaving hides it from your list until either of you writes or you open it again. Whoever left a group chat cannot be added again for 24 hours (`RecentlyLeftThread`, 7), as the game announces. `PlayerLeftChat` goes to the others only: the leaver's game drops the chat itself and throws when it is already gone |
+| chat thread `ClubId` | 0 for chats outside of clubs; the client takes any number for a club chat and asks for `club/0/details` | null outside of clubs |
 | `GET thread/{id}` | ignored `messageCount` | honoured. `mode` is always 2 in this build |
 | enum fields in queries and forms | bound as numbers, so the client's names became 400 or 0 | `WireEnums` types |
+| `DELETE playersettings` (form `key`, `value`) | no such verb (405) | deletes the setting. The client picks PUT or DELETE by whether the value is empty (`AFJCDLHDOAO_NestedType_MLLIMOMHBGN.txt:492`), and repeats a failed one without a pause: 47,000 requests in six minutes |
+| club `Visibility` (`GJLKOMJKCFL`: Private = 0, Public = 1) | read as 0 = public and never looked at: private clubs were in the search, on profiles and showed their members | private clubs are for their members, and always invite only, as in the client. A new club is public and invite only. Clubs that were private but open for joining, which the client can't make, become public at the start of the server |
+| `GET club/search` | `sort` was recently updated, newest, name; never more than one page | `MJLECOMCJCN`: most members, newest, oldest, recently updated; `continuationToken` works |
+| `api/messages/v2/get` | also listed what the player sent, shown as sent by themselves | received messages only: a message has no recipient on the wire |
 | `api/messages/v2/get` | any message with a bad `Data` broke the inbox | `MessageWire.Data` makes every row readable |
 | `POST api/PlayerReporting/v3/voteToKick` | recorded and nothing else | a real vote: `VoteKickService`, message 5, pushes 22 and 23, honours the room's kick permission |
 | `club/{id}/members/*` | asking to join, being invited and being banned were the same row, so a player could accept their own request; saved role permissions were ignored | separate states; bans, minimum level, juniors and joinability checked on every way in; role permissions enforced; invites send messages 200 to 202 |
@@ -361,7 +493,8 @@ The contract test above found these. All are fixed.
 | `api/freegifts`, `api/incentivizedreferrals` | rewards not tracked | one gift a day; a referral reward is claimed once, when earned |
 | `POST api/images/v1/cheer` | could not be undone | the client's un-cheer works |
 | `device`, `badge`, `preferences` | partly unread | registration, badge count and preferences stored |
-| `POST cachedlogin/migrate` | read the wrong field names | reads `legacyPlatformId` and `newPlatformId`, and only moves the caller's own login |
+| `GET cachedlogin/forplatformid/{0}/{1}`, `POST cachedlogin/forplatformids` | an account was listed only for the platform id it was used with last: played on a second PC, it was gone from the first | every remembered device keeps its own platform id, so the account stays listed on each until "Unlink" |
+| `POST cachedlogin/migrate` | read the wrong field names | reads `legacyPlatformId` and `newPlatformId`, and only moves the caller's own login, on every device that knew the old id |
 | `GET rooms/visitedby/*` | ignored `skip` and `take` | paged |
 
 ### Answers with a value inside a result
@@ -403,7 +536,6 @@ overrides), and the `context` of the role checks.
 
 Known limits:
 
-- Presence `deviceClass` is always 0.
 - `gifts/generate` ignores `AlternateGiftContext`; `gifts/consume` ignores
   `UnlockedLevel`. Coupons are not supported.
 - `api/storefronts` objectives accept any objective type.
@@ -477,7 +609,10 @@ Known and deliberately not served:
 - BugReporting host (18): `POST /ado/bug`, `POST /ado/file` — Rec Room's internal
   Azure DevOps bug filer for staff builds.
 - Third-party hosts baked into the client (Amplitude, RudderStack, Unity user
-  reporting, backtrace.io) are not RecNet services.
+  reporting, backtrace.io) are not RecNet services. Statsig
+  (`https://statsigapi.net/v1`) is one too, but the client mod points it at
+  `POST statsig/v1/initialize` and `POST statsig/v1/rgstr` on the API host:
+  [recroom-2023-split-tests.md](recroom-2023-split-tests.md).
 - `/sigs/{id}` answers an empty payload on purpose: it is an encrypted
   file-signature set for the client's integrity check. The client logs
   "/sigs/<id> is empty" and boot continues (Player.log, 2026-10-10 session).
@@ -530,7 +665,7 @@ FLAGGED NON-ROUTE / PREFIX LITERALS
 | POST (2) | `account/me/createlogintoken` | none (no fields on either call site) | bare JSON string (the login token) — FGLDKEJLAKB<System.String> |
 | GET (0) | `account/me/haspassword` | none | bare JSON boolean (true/false) — Task<Boolean> |
 | POST (2) | `account/me/remoteauth` | form field "code" (String); request timeout overridden via BNDIAONDFFF.EHPIOGADENJ | body ignored (LDGADANDBIO); failure string "Failed to authorize login" |
-| POST (2) | `account/recoverpassword` | form field "email" (String) | body ignored (LDGADANDBIO); failure string "ResetPassword failed" |
+| POST (2) | `account/recoverpassword` | form field "email" (String) | body ignored (LDGADANDBIO); failure string "ResetPassword failed". The server sends no e-mail and can't tell who is asking, so it always answers a refusal, the same for every name. An admin sets a new password |
 | GET (0) | `account/search` | query "name" (String) | JSON array of MIMFEOHELNC: [{AccountId(Int32), UserName(String), DisplayName(String), DisplayEmoji(String), ProfileImage(String), BannerImage(String), TreatAsJunior(Boolean), HasBirthday(Boolean), PersonalPronouns(Int32  |
 | GET (0) | `account/{0}/bio` | {0} = accountId (Int32) | CCNKBIGMLGP object: {"AccountId": Int32, "Bio": String} (also accepted: accountId/accountid, bio) |
 | GET (0) | `account/{0}/clubs` | {0} = accountId (Int32) | JSON array of FOIJDINBPFG: ClubId(Int64), Name(String), Description(String), MainImageName(String), State(enum IACDINKNHKB as Int32), CreatorAccountId(Int32), Category(String), Visibility(enum GJLKOMJKCFL as Int32), Join |
@@ -571,6 +706,8 @@ Client's in-game account-deletion action sends DELETE /account/me (OPMAPIOEIFG.t
 Handler: `DorkNet.Server\Controllers\Accounts\AccountsController.cs:54`
 
 **Fix.** Add a [HttpDelete("/account/me")] action in AccountsController that (soft-)deletes/anonymizes the caller's PlayerEntity and returns 200; body is ignored by the client.
+
+**Status: FIXED.** See `AccountDeletionService`: 30 days to change your mind, then the account is erased.
 
 ##### `PUT account/me/birthday` — VERB_MISMATCH (degraded)
 
@@ -644,6 +781,8 @@ GET /platformid/{accountId} is not registered anywhere (server-routes.txt has no
 
 ##### `GET account/{0}/clubs` — SHAPE_MISMATCH (cosmetic)
 
+A club without a picture has `MainImageName` `DefaultClubImage2k.jpg`, and a room whose picture was cleared has `DefaultRoomImage.jpg`: the game knows both names and asks the image host for them (`Data/images`). An empty name leaves a blank box.
+
 GET /account/{playerId:long}/clubs exists with a real ClubsForPlayerAsync query. ToWireClub (ClubsController.cs:937-953) emits PascalCase ClubId, Name, Description, MainImageName, State, CreatorAccountId, Category, Visibility, Joinability, AllowJuniors, MemberCount, IsRRO, ClubhouseRoomId, ClubType — all registered by FOIJDINBPFG's reader. Two registered keys are never emitted: MinLevel (Int32 → defaults 0, harmless) and ClubChatEnabled (Boolean → defaults false, so the profile Clubs tab renders every club with chat disabled).
 
 Handler: `DorkNet.Server\Controllers\Clubs\ClubsController.cs:318`
@@ -682,10 +821,10 @@ COVERAGE: all 20 routes in groups.json are real HTTP routes, all are already reg
 
 | Verb | Route | Request | Response |
 |---|---|---|---|
-| POST | `matchmake/chatinvite/{0}/{1}` | {0} = chat thread id, {1} = id of the party invite message in it (`Type` 1); both Int64; the Int32 third param was not observed being sent on the wire (purpose UNKNOWN); form body: standar | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}} |
+| POST | `matchmake/chatinvite/{0}/{1}` | {0} = chat thread id, {1} = id of the party invite message in it (`Type` 1, sent from People > Party or a chat's + menu). It leads to where the message's sender is now; errors 78 not found, 79 taken back, 80 not an invite, 40 older than `settings/partyinvite`, 2 sender offline; form body: standar | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}} |
 | POST | `matchmake/club/{0}` | route arg {0}=Int64 clubId (unboxed from ObscuredLong on the club DTO); form body: standard sender params only (no per-route closure) | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}}; server additionally sets a clubId on the roomInstance for the club UI |
-| POST | `matchmake/code/{0}/{1}` | route args {0}=Int64 roomId, {1}=string code (custom matchmaking/room code); form body: SubRoomId=Nullable<Int64> (omitted when null) + standard sender params | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}}; server uses errorCode 40 for a bad/unknown code |
-| POST | `matchmake/dorm` | form-urlencoded body (POST params go through HTTPFormBase.AddField): BypassMovementModeRestriction=bool, LoginLock=string (session GUID), MaxPersistenceVersion=Int32, optional repe | {"errorCode": Int32 (0=OK, 4=RoomDoesNotExist, 26=RoomInstanceIsPrivate...), "roomInstance": {"roomInstanceId":Int64, "roomId":Int64, "subRoomId":Int64, "location":string GUID, "photonRegionId":string, "photonRoomId":str |
+| POST | `matchmake/code/{0}/{1}` | route args {0}=Int64 roomId, {1}=string code (custom matchmaking/room code); form body: SubRoomId=Nullable<Int64> (omitted when null) + standard sender params | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}}; server uses errorCode 40 for a bad/unknown code. The code is the one set with `PUT roominstance/{0}/roomCode` (a meetup sets its share code there), else the instance's own; it lets in players who weren't invited |
+| POST | `matchmake/dorm` | form-urlencoded body (POST params go through HTTPFormBase.AddField): BypassMovementModeRestriction=bool, LoginLock=string (session GUID), MaxPersistenceVersion=Int32, optional repe | {"errorCode": Int32 (0=OK, 20=NoSuchRoom, 26=RoomInstanceIsPrivate...), "roomInstance": {"roomInstanceId":Int64, "roomId":Int64, "subRoomId":Int64, "location":string GUID, "photonRegionId":string, "photonRoomId":str |
 | POST | `matchmake/event/{0}` | route arg {0}=event id from the HPIOAGDJHDH event DTO; form body: JoinMode=Int32 + standard sender params | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}} |
 | POST | `matchmake/instance/{0}` | route arg {0}=Int64 roomInstanceId; form body: standard sender params only | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}} for that specific instance |
 | POST | `matchmake/invite/{0}` | route arg {0}=first Int64 param (invite id); the second Int64 (roomId) is NOT in the route and no extra form key was observed — form body: standard sender params only | MatchmakingResponse JSON {"errorCode":Int32,"roomInstance":{...}} pointing at the inviter's instance |
@@ -725,6 +864,8 @@ Handler: `DorkNet.Server/Controllers/Match/MatchPlayerController.cs:168`
 
 ##### `PUT player/vrmovementmode` — STUB (degraded)
 
+**Status: FIXED.** Kept per player, shown in the presence and followed when joining a room.
+
 Same pattern as statusvisibility: correct verb and camelCase form key 'vrMovementMode', client ignores the body, but the value is echoed and dropped — Heartbeat always reports vrMovementMode: 0 (line 163). If any server-side matchmaking logic is ever meant to gate on movement mode (the client sends BypassMovementModeRestriction on every matchmake/* call, implying the retail server matched comfort modes), it has no data to work from.
 
 Handler: `DorkNet.Server/Controllers/Match/MatchPlayerController.cs:184`
@@ -732,6 +873,8 @@ Handler: `DorkNet.Server/Controllers/Match/MatchPlayerController.cs:184`
 **Fix.** Persist per player alongside statusVisibility and echo the stored value from Heartbeat.
 
 ##### `GET player/avoidjuniors` — STUB (degraded)
+
+**Status: FIXED.** Kept per player (`pref:avoidJuniors`).
 
 Shape is exactly right — GET returns a bare JSON boolean primitive (ActionResult<bool> Ok(false)) which the client's typed FDKKOPAPDGF reader requires, and PUT/POST (lines 219-223) binds the camelCase 'avoidJuniors' form key. But GET is hardcoded false and PUT discards the value (the code comment admits 'Stub for now'), so the 'avoid junior players' toggle appears to work in-session (the client caches its own write in a static) and then silently resets to Off on the next boot when the client re-reads it. Matchmaking also never actually avoids juniors since nothing is stored.
 
@@ -828,6 +971,11 @@ These cut across the whole rooms surface.
   save DTOs; incoming 0 is accepted as the first sub-room. Storage (RoomScenes,
   PrivateInstances, RoomDataBlobs, presence) keeps the OrderIndex.
   See `DorkNet.Server/Services/RoomSceneIds.cs`.
+- **A join that names no sub-room goes to the entry sub-room.** `matchmake/room/{0}`,
+  events, clubs, playlists and public invites lead to the first sub-room whose
+  Accessibility isn't Private ("Entry subroom" in the room settings), or to the
+  first one when there is none (`GoToController.EnterAsync`). A sub-room nobody
+  saved yet has an empty `dataBlob`, not the first sub-room's.
 - **Every room owns a real, named entry sub-room.** Cloning a template that
   has no RoomScenes rows now creates a "Home" row from the clone's own
   location, blob and capacity, and a startup pass
@@ -868,7 +1016,7 @@ These cut across the whole rooms surface.
 |---|---|---|---|
 | GET | `api/rooms/v1/filters` | none | AKCLLEJNFFD object: {"PinnedFilters": [String], "PopularFilters": [String], "TrendingFilters": [String]} — reader iterates exactly these 3 List<string> fields; accepts PascalCase/camelCase/lowercase variants of each key |
 | POST | `api/rooms/v1/verifyRole` | x-www-form-urlencoded fields: roomId (Int64, current room from Matchmaking ObscuredLong), role (Int32 enum), context (String). Keys are camelCase. | none parsed — client ignores the body; return 200 |
-| POST | `api/rooms/v2/report` | x-www-form-urlencoded fields (PascalCase!): RoomId (Int64), RoomKeyId (Nullable<Int64>), Details (String), ReportCategory (Int32 enum FPIBGPIAOBI/BDOGOIGCKMK) | none parsed — logged as 'Failed to report room' on error; return 200 |
+| POST | `api/rooms/v2/report` | x-www-form-urlencoded fields (PascalCase!): RoomId (Int64), RoomKeyId (Nullable<Int64>), Details (String), ReportCategory (Int32 enum FPIBGPIAOBI/BDOGOIGCKMK) | PHMHCPEMABG {Success: Boolean, Message: String}; anything else logs "Failed to report room" |
 | GET | `featuredrooms/current` | none | JBHJKCCFCIO: {"FeaturedRoomGroupId": Int64, "Name": String, "Rooms": [COGJIOGPNGD {"ImageName": String, "RoomId": Int64, "RoomName": String}]} (casing-tolerant) |
 | GET | `room/{0}/instances` | none | JSON array: [PNDCMIMEJLD {"RoomInstanceId": Int64, "RoomId": Int64, "SubRoomId": Int64 (wire id, see "Sub-room ids" below), "PlayerIds": [Int32], "IsFull": Boolean, "CreatedAt": UTC DateTime string}] (casing-tolerant). Live instances only (at least one player with a live activity marker); private instances only for the creator, accepted role holders, the instance owner, its invitees and players inside |
 | PUT | `roominstance/{0}/inprogress` | x-www-form-urlencoded field: inProgress (Boolean) | none parsed ('Failed to modify current room's game-in-progress state' on error); return 200 |
@@ -886,7 +1034,7 @@ These cut across the whole rooms surface.
 | GET | `rooms/fromcreators` | query params: repeated id (Int32 creator account ids), skip (Int32), take (Int32) | [NEMINAEBALC] |
 | GET | `rooms/hot` | query params: repeated tag (String), skip (Int32), take (Int32) | FFCPFGBNLHN paged object: {"Results": [NEMINAEBALC], "TotalResults": Int32} |
 | GET | `rooms/magic_door` | query param: partySize (Int32) | GAPJAGDNFEO: {"Room": NEMINAEBALC, "RefreshesAt": DateTime string, "RefreshIntervalMinutes": Int32} |
-| GET | `rooms/moderatedby/me` | none | [NEMINAEBALC] |
+| GET | `rooms/moderatedby/me` | none | [NEMINAEBALC]: every room one may ban people from: one's own and those with an accepted Moderator or CoOwner role. Fills "Import Room Bans" (`ImportRoomBansScreen`). |
 | GET | `rooms/ownedby/me` | none | [NEMINAEBALC] |
 | GET | `rooms/ownedby/{0}` | none | [NEMINAEBALC] |
 | GET | `rooms/recommendations` | none | [OPGDCAELKMJ {"SeedRoom": NEMINAEBALC, "Rooms": [NEMINAEBALC]}] — list of seed-room groups, NOT a flat room list |
@@ -896,17 +1044,17 @@ These cut across the whole rooms surface.
 | GET | `rooms/topcreators` | none | [NEMINAEBALC] |
 | GET | `rooms/visitedby/me` | query params: skip (Int32), take (Int32) | [NEMINAEBALC] |
 | GET | `rooms/visitedby/{0}` | query params: skip (Int32), take (Int32) | [NEMINAEBALC] |
-| GET (2 overloads) + DELETE | `rooms/{0}` | GET summary: none. GET details: query params include (Byte bitmask), unityAssetTarget (String), unityAssetVersion (Int32) from closure CAEBODLFAMA. DELETE: none. | GET summary → NEMINAEBALC. GET details → FGCPNAACHIK = NEMINAEBALC keys PLUS: "DataBlob" String, "DataBlobHash" String, "LoadScreens": [{"ImageName","Title","Subtitle" all String}], "PromoImages": [String], "PromoExterna |
+| GET (2 overloads) + DELETE | `rooms/{0}` | GET summary: none. GET details: query params include (Byte bitmask), unityAssetTarget (String), unityAssetVersion (Int32) from closure CAEBODLFAMA. DELETE: none. | GET summary → NEMINAEBALC. GET details → FGCPNAACHIK = NEMINAEBALC keys PLUS: "DataBlob" String, "DataBlobHash" String, "LoadScreens": [{"ImageName","Title","Subtitle" all String}], "PromoImages": [String], "PromoExterna DELETE → `{success, error}`, see `[RecNetEnvelope]` |
 | PUT | `rooms/{0}/accessibility` | x-www-form-urlencoded field: accessibility (Int32 enum JHAOFLCJNAL: Private 0, Public 1, Unlisted 2). This is the "Publish room" button (RoomModel.TryPublishRoom → DBKKLDIPCHP(1)); unpublish sends 0 | FGCPNAACHIK full room details (see rooms/{0}) — client re-parses the whole object; missing keys NRE |
 | PUT | `rooms/{0}/allow_new_users` | form field: allowNewUsers (Boolean) | FGCPNAACHIK full room details |
 | PUT | `rooms/{0}/automute` | form field: disable (Boolean) — NOTE key is 'disable', maps to DisableMicAutoMute | FGCPNAACHIK full room details |
-| GET + POST | `rooms/{0}/bans` | GET: none. POST 'ban players': form fields id (repeated Int32 account ids) + banMask (Int32 enum DCDPJPHBHOA) | GET → [IBHAKOOKEEE {"AccountId": Int32, "BannedByAccountId": Int32, "BanStartTime": DateTime string}]. POST → none parsed. |
-| POST | `rooms/{0}/bans/import` | form field: sourceRoomId (Int64) | none parsed; return 200 |
-| DELETE | `rooms/{0}/bans/{1}` | form field: banMask (Int32 enum) | none parsed; return 200 |
+| GET + POST | `rooms/{0}/bans` | GET: none. POST 'ban players': form fields id (repeated Int32 account ids) + banMask (Int32 enum DCDPJPHBHOA) | GET → [IBHAKOOKEEE {"AccountId": Int32, "BannedByAccountId": Int32, "BanStartTime": DateTime string}]. POST → `{success, error}`, see `[RecNetEnvelope]`.. Role Moderator and up, as the client's ban button; nobody bans themselves or someone of the same or a higher role. `banMask` is a set of flags: ThisRoomOnly 0, ModeratedRooms 1, CoOwnedRooms 2, CreatedRooms 4. The ban or unban also reaches the ticked kinds of the caller's other rooms, dorms excepted. Whoever is inside gets push `22` and lands in their dorm: the client does nothing about that itself. |
+| POST | `rooms/{0}/bans/import` | form field: sourceRoomId (Int64) | `{success, error}`, see `[RecNetEnvelope]` |
+| DELETE | `rooms/{0}/bans/{1}` | form field: banMask (Int32 enum) | `{success, error}`, see `[RecNetEnvelope]`. `banMask` is a set of flags: ThisRoomOnly 0, ModeratedRooms 1, CoOwnedRooms 2, CreatedRooms 4. The ban or unban also reaches the ticked kinds of the caller's other rooms, dorms excepted. |
 | POST | `rooms/{0}/clone` | x-www-form-urlencoded field: name (String) — new room name | `{success, value, error}` envelope with `value` = FGCPNAACHIK FULL room details of the clone (same helper as "save room"; a bare room has no `success` and is rejected with an empty error). Client 404→empty-body also surfaces as message-less 'Failed to copy room' |
 | PUT | `rooms/{0}/cloning` | form field: cloningAllowed (Boolean) | FGCPNAACHIK full room details |
 | PUT | `rooms/{0}/comments` | form field: disable (Boolean) — key is 'disable', maps to DisableRoomComments | FGCPNAACHIK full room details |
-| PUT | `rooms/{0}/creator` | form field: accountId (Int32) | FGCPNAACHIK full room details. Creator only, to an accepted co-owner; the old creator stays as co-owner |
+| PUT | `rooms/{0}/creator` | form field: accountId (Int32) | FGCPNAACHIK full room details. Creator only; the client offers the co-owners. The old creator stays as co-owner. |
 | PUT | `rooms/{0}/description` | form field: description (String) | FGCPNAACHIK full room details |
 | PUT | `rooms/{0}/image` | form field: imageName (String — pre-uploaded image blob name) | FGCPNAACHIK full room details |
 | GET | `rooms/{0}/interactionby/me` | none | CNINIABILDI: {"Cheered": Boolean, "Favorited": Boolean, "LastVisitedAt": DateTime string} (casing-tolerant) |
@@ -1391,7 +1539,7 @@ All 25 real client routes were checked against DorkNet. RoomConsumables routes e
 | GET | `api/roomconsumables/v1/roomConsumable/{id}/isOwned (composed)` | none | bare JSON boolean |
 | PUT | `api/roomconsumables/v1/roomconsumable/{0}/purchase/currency` | JSON body ILNJDMFNOCD: {"ConcurrencyCodes": {...}, "ExpectedPriceAndCurrency": {"Price": Int64, "CurrencyId": Guid}} | DEILBLCDNEA: {"OperationResult": Int32 (DLDNGEDFMOJ), "BalanceUpdateResult": Int32? (enum GACBLALELBP: 0 Success, 1 NotEnoughCredit), "CurrencyBalanceResponse": {"AccountId": Int32, "CurrencyId": Guid, "Balance": Int64,  |
 | PUT | `api/roomconsumables/v1/roomconsumable/{0}/purchase/tokens` | JSON body ILNJDMFNOCD: {"ConcurrencyCodes": {"CurrentConcurrencyCode": Guid?, "NewConcurrencyCode": Guid}, "ExpectedPriceAndCurrency": {"Price": Int64, "CurrencyId": null}} | MJKFEHPIDME: {"OperationResult": Int32 (DLDNGEDFMOJ), "BalanceUpdateResult": Int32? (enum CABBDKFODEC: 0 OK, 2 NotEnoughCredit, 6 RequestedPriceDoesNotMatch...), "TokenBalanceResponse": {"Balance": Int64, "CurrencyType": |
-| POST | `api/roomcurrencies/v1/awardCurrency/bulk` | JSON body = bare ARRAY of KOEIABFLEPM: [{"TransactionId": Guid, "RecipientId": Int32, "Amount": Int64, "CurrencyId": Guid}] — serialized then BNDIAONDFFF.FJLLPHFOOJJ(SetBody); NOT  | JSON array of KBPKAAIDCIJ: [{"AccountId": Int32, "CurrencyId": Guid, "Success": Boolean, "Error": String, "Response": {"AccountId": Int32, "CurrencyId": Guid, "Balance": Int64, "AmountAwarded": Int64, "AwardedAt": DateTi |
+| POST | `api/roomcurrencies/v1/awardCurrency/bulk` | JSON body = bare ARRAY of KOEIABFLEPM: [{"TransactionId": Guid, "RecipientId": Int32, "Amount": Int64, "CurrencyId": Guid}], at most 500 in one request here — serialized then BNDIAONDFFF.FJLLPHFOOJJ(SetBody); NOT  | JSON array of KBPKAAIDCIJ: [{"AccountId": Int32, "CurrencyId": Guid, "Success": Boolean, "Error": String, "Response": {"AccountId": Int32, "CurrencyId": Guid, "Balance": Int64, "AmountAwarded": Int64, "AwardedAt": DateTi |
 | POST | `api/roomcurrencies/v1/createCurrency` | form/query params via AFGEDDANEKP: "RoomId" (Int64), "Name" (String), "Description" (String), "Limit" (Int64), "ImageName" (String, optional) | `{success, value, error}` around: single KDEOPJCNKMC object (same 9 keys as /currencies rows: CurrencyId, RoomId, Name, Description, CurrencyType, Limit, ImageName, CreatedAt, ModifiedAt) |
 | POST | `api/roomcurrencies/v1/createPurchaseOffer` | params: "CurrencyId" (Guid), "Name" (String), "Amount" (Int64), "Price" (Int64, tokens), "Order" (Int32) | `{success, value, error}` around: single CJPPFBEAAHD: {"CurrencyPurchaseOfferId": Guid, "CurrencyId": Guid, "Order": Int32, "Name": String, "CurrencyAmount": Int64, "Price": Int64, "ModifiedAt": DateTime} |
 | GET | `api/roomcurrencies/v1/currencies` | query param "roomId" (Int64) — added via BNDIAONDFFF.AFGEDDANEKP | JSON array of currency DTO KDEOPJCNKMC: [{"CurrencyId": Guid, "RoomId": Int64? (nullable), "Name": String, "Description": String, "CurrencyType": Int32 enum EAFDEJBEFJB (RoomCurrency=300), "Limit": Int64, "ImageName": St |
@@ -1622,19 +1770,19 @@ Verified all 37 real client HTTP calls against the DorkNet server source (every 
 | GET | `api/avatar/v2` | none | Object with keys (exact literals in reader EKHJKDNHOPB, case-tolerant Pascal/camel/lower): OutfitSelections(string), OutfitSelectionsV2(string), FaceFeatures(string), SkinColor(string), HairColor(string), CustomAvatarIte |
 | GET | `api/avatar/v2/gifts` | none | JSON array of gift objects. Server wire (verified live, DorkNet AvatarGiftsController.ToWire): Id(Int64), FromPlayerId(Int64?), ConsumableItemDesc(string), AvatarItemType(Int32), AvatarItemDesc(string, 4-comma-part 'guid |
 | POST | `api/avatar/v2/gifts/consume/` | POST to the literal URL WITH trailing slash (no id in path). Params: "Id" (boxed Int64 gift id), "UnlockedLevel" (boxed Int32) — sent form-urlencoded (server had to accept form; [F | Gift object echo (server returns ToWire(gift)); client treats non-2xx as 'Gift is missing from the list.' error |
-| POST | `api/avatar/v2/gifts/generate` | Body params (exact key literals from ISIL): "GiftContext" (boxed Int32 enum IFKEEPDDNBC), "IsGameGift" (boxed Boolean), "AlternateGiftContext" (boxed Nullable<Int32>), "Message" (s | Single gift object, same shape as api/avatar/v2/gifts element |
+| POST | `api/avatar/v2/gifts/generate` | Body params (exact key literals from ISIL): "GiftContext" (boxed Int32 enum IFKEEPDDNBC), "IsGameGift" (boxed Boolean), "AlternateGiftContext" (boxed Nullable<Int32>), "Message" (s | Single gift object, same shape as api/avatar/v2/gifts element ([details](recroom-2023-rewards.md)) |
 | POST | `api/avatar/v2/set` | JSON body written by EKHJKDNHOPB writer, PascalCase keys: OutfitSelections, OutfitSelectionsV2, FaceFeatures, SkinColor, HairColor, CustomAvatarItems:[{CustomAvatarItemId, BodyPart | Client fires-and-forgets (void); server echoes AvatarV2Dto |
-| GET | `api/avatar/v2/{playerId}` | none (player id is bare path segment under v2) | Same HHDLNAPEMGP object as api/avatar/v2 |
+| GET | `api/avatar/v2/{playerId}` | none (player id is bare path segment under v2) | Same HHDLNAPEMGP object as api/avatar/v2. The client keeps the answer for **5 minutes** (`FFFIMAGLKEG.KAFJNMDBKDB`, response cache `LBIIOPNIDAC`), also for the local player, and `avatar/v2/set` does not clear it: asking again after a save returns the look from before it. Read the local player's look with `api/avatar/v2`, or drop the entry first with `LBIIOPNIDAC.PBGNNIJLBDG(service, path)` |
 | POST | `api/avatar/v3/gifts/generate` | Body params: "GiftContext" (boxed Int32), "Message" (string, optional) | Single gift object (same as v2) |
 | GET | `api/avatar/v3/saved` | none | JSON array of BEPMJICDNDD. Converter IMMOJHBENFI keys (IMMOJHBENFI.txt:587-910): Slot(Int32), PreviewImageName, OutfitSelections, OutfitSelectionsV2, FaceFeatures, SkinColor, HairColor (strings), CustomAvatarItems([{CustomAvatarItemId, BodyPart}]). Client stores them in a Dictionary keyed by Slot. The client wears OutfitSelectionsV2 when non-empty, else OutfitSelections (BEPMJICDNDD.NLGCNDMLACA) |
-| POST | `api/avatar/v3/saved/set` | Raw JSON body (application/json) = one BEPMJICDNDD written by IMMOJHBENFI; same eight keys as the GET element. Verb ordinal 2 (FFFIMAGLKEG.txt:4071-4073). No delete route exists in this client | Client ignores body (status only, LDGADANDBIO); server echoes the outfit |
+| POST | `api/avatar/v3/saved/set` | Raw JSON body (application/json) = one BEPMJICDNDD written by IMMOJHBENFI; same eight keys as the GET element. Verb ordinal 2 (FFFIMAGLKEG.txt:4071-4073). No delete route exists in this client | Client ignores body (status only, LDGADANDBIO); server echoes the outfit. Slots start at 1. The client offers 18, or 200 with Rec Room Plus (`SavedOutfitsWatchUIFlow..cctor`; split-test layer `rrplus_upsells`, `slot_count_non_rrplus` / `slot_count_rrplus`, can change both). The server keeps up to 200 |
 | GET | `api/avatar/v4/items` | none | JSON array. Server DTO (verified live against this client): AvatarItemType(Int32), AvatarItemDesc(string, MUST have >=4 comma-parts 'guid,,,'), AvatarItemId(Int32 — must be unique+non-zero or wardrobe collapses), Platfor |
 | GET | `api/catalog/v1/all?onlyAvailableSkus=true` | query baked into the literal: onlyAvailableSkus=true | JSON array of SKU objects. Exact client key set not in ISIL (reflection DTO); server ships dual-cased dictionary verified live — required keys include SkuId(Int32 — string here throws FormatException), Slug/Sku, Name, De |
-| POST | `api/consumables/v1/consume` | JSON body = JsonUtility.ToJson(ConsumableItemRequest); server binds {Id(Int64), DeltaCount(Int32)} (client passes Mathf.Abs of the count) | Server returns {Id, Count}; client parse target is a string callback (Action<String>) — tolerant |
-| GET | `api/consumables/v1/getTransferable/{playerId}` | none (Int32 id is a path segment — likely the prospective recipient account id) | JSON array of the same bulk-consumable shape. SERVER GAP: no route registered for api/consumables/v1/getTransferable/* (server-routes.txt has only consume/getUnlocked/transfer/updateActive) — this call 404s |
-| POST | `api/consumables/v1/transfer` | JSON body = JsonUtility.ToJson(TransferConsumableRequest) — field keys UNKNOWN from ISIL. LIKELY MISMATCH: server binds [FromForm] id/recipientPlayerId/quantity with a query fallba | Server returns {Success, SourceCount, RecipientCount}; client logs 'Failed to TransferConsumable' on error |
+| POST | `api/consumables/v1/consume` | JSON body `{Id(Int64), DeltaCount(Int32)}` (`DNNDEMBIDKJ.NNLKHEFFPIE`). Not sent by "Use": see [the backpack](recroom-2023-room-consumables.md#backpack-using-food) | Only the status is read. On an error the client gives the count back and logs `Consumable Id:… can not be consumed`. The server returns {Id, Count} and pushes `71` when none is left |
+| GET | `api/consumables/v1/getTransferable/{playerId}` | none (Int32 id is a path segment: a room creator) | what is left in that creator's Free Gift Buttons: JSON array of the same bulk-consumable shape, `IsTransferable: true` |
+| POST | `api/consumables/v1/transfer` | JSON body `{CreatorPlayerId, ConsumableItemDesc}`; the caller takes one item from that creator's Free Gift Button stock; the server only allows it in a room the creator owns or co-owns, the waiting time between two gifts is kept by the game | `{Success, Error}`; client logs 'Failed to TransferConsumable' on error |
 | POST | `api/consumables/v1/updateActive` | JSON body = JsonUtility.ToJson(ActivateConsumableItemRequest). Field keys not visible in ISIL; server binds {Id(Int64), IsActive(bool)} and works live | Client ignores; error toast 'Invalid consumable' on failure. Server returns {Id, IsActive} |
-| GET | `api/consumables/v2/getUnlocked` | none | JSON array of BulkConsumable groups (PascalCase, verified live): Ids(Int64[]), CreatedAts(DateTime[]), ConsumableItemDesc(string), Count(Int32), InitialCount(Int32), IsActive(bool), ActiveDurationMinutes(Int32), IsTransf |
+| GET | `api/consumables/v2/getUnlocked` | none | JSON array of BulkConsumable groups (PascalCase, verified live): Ids(Int64[]), CreatedAts(DateTime[]), ConsumableItemDesc(string), Count(Int32, for **each** id; [uses or seconds left](recroom-2023-room-consumables.md#backpack-using-food)), InitialCount(Int32), IsActive(bool), ActiveDurationMinutes(Int32), IsTransferable(bool, false here). Asked once per start (`BootSequence`); later changes only arrive as pushes `70` / `71` |
 | POST | `api/customAvatarItems/v1` | multipart/form-data: named param "metadata" (JSON string) + file part "thumbnailImage" (filename "file.bin") added via BNDIAONDFFF.BPHHLAIILHP; two Byte[] args imply a second file  | `{success, value, error}` around: Single NOAAFNFJPFB custom-item object; server ToWire shape (used by sibling endpoints): Id/CustomAvatarItemId(Guid), CreatorId/CreatorPlayerId(Int32), Name, Description, Price(Int32), ItemType(Int32), BaseAvatarItemId(In |
 | POST | `api/customAvatarItems/v1/bulk` | Param key literal "customAvatarItemIds" (guid list added via helper 0x181F2DCD0). CAUTION: server ReadIdsAsync reads form keys ids/Ids/itemIds/ItemIds and ALL query pairs, but NOT  | JSON array of NOAAFNFJPFB custom-item objects |
 | GET | `api/customAvatarItems/v1/design` | none | Single design-info object (4 props per ISIL getter set). SERVER GAP: only POST design exists; this GET 405s — client logs 'Unable to get custom avatar design info' |
@@ -1653,11 +1801,11 @@ Verified all 37 real client HTTP calls against the DorkNet server source (every 
 | GET | `api/customAvatarItems/v2/fromCreator/{creatorId}` | none beyond path id | Client expects the PAGED container CKFLFJCNEPH {Results, TotalResults}. LIKELY MISMATCH: server FromCreator returns a bare JSON array (Ok(rows.Select(ToWire))) not the paged object |
 | POST | `api/equipment/v1/update` | JSON body = serialised List<BCINJINBBHG> (new List built at ISIL 038, JsonConvert via ALHIJCJOLCB then FJLLPHFOOJJ) — a JSON ARRAY of equipment objects. POSSIBLE MISMATCH: server b | Client fire-and-forget; error toast 'Failed to upload equipment slot updates'. Server returns {Updated:true} |
 | GET | `api/equipment/v2/getUnlocked` | none | JSON array (verified live): PrefabName(string), ModificationGuid(string), PlatformMask(Int32), IsPlatformLocked(bool), FriendlyName(string), Tooltip(string), Rarity(Int32), Favorited(bool), Equipped(bool), IsEquipped(boo |
-| POST | `api/ugcPurchasables/v1/items/bulk` | JSON body {"RoomId":N, "Ids":[{"itemType":Int32, "itemId":"guid"}]} — Ids is an array of OBJECTS, not flat guid strings (server comment documents this shape from live traffic; body | JSON array with one entry PER requested id, in request order (server synthesizes placeholders for unknown ids — missing entries make the client re-query forever and break player spawn) |
-| GET | `api/ugcPurchasables/v1/items/room/{roomId}` | none beyond path roomId. SERVER GAP: only GET api/ugcPurchasables?roomId=N is registered; the /v1/items/room/{roomId} path form 404s | JSON array of ugc-purchasable objects; server wire: UgcPurchasableId/PurchasableItemId/Id(Guid), InternalId(Int64), RoomId(Int64), CreatorPlayerId(Int32), Name, Description, ImageName, Price(Int32), CurrencyType(Int32),  |
+| POST | `api/ugcPurchasables/v1/items/bulk` | JSON body {"RoomId":N, "Ids":[{"itemType":Int32, "itemId":"guid"}]}, asked for what the gadgets of a room show | JSON array of the same lines as `items/room/{roomId}`; ids that no longer exist are left out |
+| GET | `api/ugcPurchasables/v1/items/room/{roomId}` | none; asked by the Maker Pen's Storefront when choosing what to sell | JSON array of GPJLHHEELMP, ten keys (KFPHOKPEMOF): ItemType(Int32: 0 room key, 1 consumable, 2 currency pack, 3 custom shirt), ItemId(Guid; for a key its ReplicationId), Name, Description, ImageName, RoomId(Int64?), Price(Int64), PurchaseCurrencyId(Guid?, null = tokens), CreatedAt, ModifiedAt. The client drops lines whose RoomId isn't the room it is in (IPKHGLPIBBG.KMHIMHLKJAC). DorkNet lists the public shirts of the room's owners |
 | GET | `econ/customAvatarItems/v1/itemOwnershipLimit` | none | Client's declared response type is a BARE Int32 (method returns FGLDKEJLAKB<Int32>). LIKELY MISMATCH: server returns object {Limit:1000, ItemOwnershipLimit:1000} — deserialising an object into Int32 fails; should be a ba |
 | GET | `econ/customAvatarItems/v1/owned` | Query "skip", "take" | Paged {Results:[custom item wire...], TotalResults:Int32}; server econ wire per item: CustomAvatarItemId/Id(Guid), CreatorPlayerId(Int32), Name, Description, Price, ItemType, ImageName, AssetName, Color |
-| POST | `econ/customAvatarItems/v1/{id}/purchase/?requestedPrice={price}` | none beyond path guid + query requestedPrice(Int32). SERVER GAP: purchase exists only under api/customAvatarItems/.../purchase; there is NO econ/customAvatarItems/v1/{id}/purchase  | `{success, value, error}` around: JEFHGGIDKEG object, exact keys UNKNOWN; the api-side server handler returns {Success, Balance, Item} / {Success, AlreadyOwned, Item} |
+| POST | `econ/customAvatarItems/v1/{id}/purchase/?requestedPrice={price}` | none beyond path guid + query requestedPrice(Int32) | `{success, value, error}` around `{Balance, CurrencyType, BalanceType, Data}`; `Data` is the bought item in the same shape as from `bulk` (an empty string there made every purchase "An error occurred" after the tokens were gone). The creator receives the price |
 
 #### Not HTTP routes
 
@@ -1725,19 +1873,14 @@ The body is parsed by hand, case-insensitively, so all eight keys persist. Befor
 
 Handler: `DorkNet.Server/Controllers/API/Avatar/V3/AvatarSavedOutfitsController.cs`
 
-##### `GET api/consumables/v1/getTransferable/{playerId}` — MISSING (degraded)
+##### Free Gift Button (`CreatorFreeGiftButton`)
 
-No handler anywhere in the server registers getTransferable (grep over all Controllers confirms; InventoryController has only getUnlocked/consume/transfer/updateActive). The client's DNNDEMBIDKJ.PJJFBMAICLN GET String.Format("{0}v1/getTransferable/{1}") therefore 404s, and the gifting/transfer UI cannot list which consumables can be sent to the target player.
+A Maker Pen gadget a creator fills with food and potions for their visitors. The stock belongs to the creator, not to a room or a button: the dialog says it is "available in all their rooms".
 
-**Fix.** Add [HttpGet("api/consumables/v1/getTransferable/{playerId:long}")] to InventoryController returning the caller's transferable consumables in the SAME BulkConsumable group shape as GetUnlockedConsumablesV2 (List<CGCALDBHLGD> client-side), with IsTransferable=true; the path id is the prospective recipient (use it for any recipient-side filtering or ignore).
-
-##### `POST api/consumables/v1/transfer` — SHAPE_MISMATCH (degraded)
-
-Route/verb exist but the handler binds [FromForm] id/recipientPlayerId/quantity (lines 214-216) with only a query-string fallback and never reads a JSON body. The client serializes TransferConsumableRequest via JsonUtility.ToJson and sends it as the request body — with [ApiController]+[FromForm], an application/json request is rejected 415 before the action runs (and even if it ran, the JSON values would never populate the form params → 400 invalid_transfer). Sending a consumable to another player always fails ('Failed to TransferConsumable').
-
-Handler: `DorkNet.Server/Controllers/API/Inventory/InventoryController.cs:212`
-
-**Fix.** Rework TransferConsumable to read the body manually (same pattern as AvatarGiftsController.ConsumeViaBody): if form content read form keys, else JSON-parse the raw body case-insensitively accepting the plausible JsonUtility field names (id/Id, recipientPlayerId/RecipientPlayerId/destinationPlayerId, quantity/Quantity/count/Count — exact client field names are UNKNOWN from ISIL, so log unmatched bodies via request tracing to capture the real keys on first live use), keep the query fallback.
+1. `GET api/config/v1/freegiftbutton` has to be `true`, or every button says it is temporarily disabled.
+2. `GET api/consumables/v1/getTransferable/{creatorId}` lists what is left. The gadget counts the entries of `Ids` (with a `CreatedAts` for each), so there is one per single item and `Count` is 1.
+3. `POST api/storefronts/v1/buyForFreeGiftButton` adds to it. The caller pays `Count` times the shop price in tokens (`RequestedPrice` is that total) and the items go to `CreatorPlayerId`.
+4. `POST api/consumables/v1/transfer` `{CreatorPlayerId, ConsumableItemDesc}` moves one to the backpack of the visitor who pressed the button.
 
 ##### `POST api/equipment/v1/update` — SHAPE_MISMATCH (degraded)
 
@@ -1844,10 +1987,10 @@ Of 65 real client routes: ~17 fully work. 20 routes are entirely MISSING (all cl
 | GET | `club/mostactivetoday` | none | JSON array of Club (bare list, not paged envelope) |
 | GET | `club/search` | query: sort (int; MJLECOMCJCN: MemberCount_Desc=0,NewestFirst=1,OldestFirst=2,MostRecentlyUpdatedRoom=3,MostRecentlyUpdatedInvention=4), query (string), category (string), count (i | paged envelope EEMELNLCJJF: List<FOIJDINBPFG> + Int32 total + String continuationToken. Server's validated keys: Clubs, TotalClubs, ContinuationToken (ClubsController.cs:100-106) |
 | GET | `club/{0}` | none | single Club object |
-| DELETE | `club/{0}` | none (name arg is client-side only) | status-only |
+| DELETE | `club/{0}` | none (name arg is client-side only) | `{success, error}`. The game then reads the club's details, members and chat switch once more, so the creator can still read them for a minute; a 404 there is an error window |
 | PUT | `club/{0}/additionalimage/{1}` | form-urlencoded: imageName (string) | `{success, value, error}` around: LCLFBBPEMIH details envelope |
 | DELETE | `club/{0}/additionalimage/{1}` | none | `{success, value, error}` around: LCLFBBPEMIH details envelope |
-| PUT | `club/{0}/clubChatEnabled` | form-urlencoded: clubChatEnabled (bool) | `{success, value, error}` around: LCLFBBPEMIH details envelope |
+| PUT | `club/{0}/clubChatEnabled` | form-urlencoded: clubChatEnabled (bool) | `{success, value, error}` around: LCLFBBPEMIH details envelope. Turning it off closes the club's chat for everyone and erases its messages, as the game warns; so does deleting the club, but that keeps the messages for moderators |
 | PUT | `club/{0}/clubhouse` | form-urlencoded: roomId (Int64). Server binds [FromQuery(Name="roomId")] (ClubsController.cs:271) — will miss a form-encoded roomId on PUT | `{success, value, error}` around: LCLFBBPEMIH details envelope |
 | DELETE | `club/{0}/clubhouse` | none | `{success, value, error}` around: LCLFBBPEMIH details envelope |
 | GET | `club/{0}/details` | none | LCLFBBPEMIH envelope (see club/create). MMOCDPPONNG permission object CLR layout: long ClubId, MJOOBDNCHBO MembershipType, 6 bools whose request-side key names are approveMember/banUnban/createEvent/editDetails/editPermi |
@@ -1869,7 +2012,7 @@ Of 65 real client routes: ~17 fully work. 20 routes are entirely MISSING (all cl
 | POST | `club/{0}/members/invitemembers` | form-urlencoded: accountIds (repeated list), bulkInviteType (int; Nearby=0,Friends=1) | status-only |
 | POST | `club/{0}/members/leave` | none | status-only |
 | POST | `club/{0}/members/remove` | form-urlencoded: accountId (Int32) | status-only |
-| GET | `club/{0}/members/requests` | query: skip, take | `{success, value, error}` around: JSON array; AADIHDCMEDB CLR: long (request id), int AccountId, int? (inviter account id), long ClubId, MJOOBDNCHBO MembershipType, MDFFODMAIGJ status (Invited=0,Requested=1,Denied=2), DateTime CreatedAt. Response key cas |
+| GET | `club/{0}/members/requests` | query: skip, take | `{success, value, error}` around a JSON array of `{MembershipRequestId: long, AccountId: int, InviterAccountId: int?, ClubId: long, MembershipType, MembershipStatus (Invited=0, Requested=1, Denied=2), CreatedAt}` (reader `CIKAJCJMOFJ`) |
 | GET | `club/{0}/members/requests/search` | query: parameters.name, parameters.sortBy (Default=0,RequestDate_Asc=1,RequestDate_Desc=2,Username_Asc=3,Username_Desc=4), parameters.maxCount, parameters.status (Invited=0,Request | paged envelope EDFOCLNECPM: List<AADIHDCMEDB> + Int32 total + String continuationToken (key casing UNKNOWN). MISSING on server |
 | PUT | `club/{0}/members/requesttojoin` | none | status-only |
 | GET | `club/{0}/members/search` | query: parameters.name, parameters.type (membership enum int), parameters.sortBy, parameters.maxCount, continuationToken (unprefixed) | paged envelope MBMNHFAPFCJ: List<CADEIMCFIIG> + Int32 total + String continuationToken (key casing UNKNOWN). MISSING on server |
@@ -1878,10 +2021,10 @@ Of 65 real client routes: ~17 fully work. 20 routes are entirely MISSING (all cl
 | PUT | `club/{0}/minlevel` | form-urlencoded: minLevel (Int32) | `{success, value, error}` around: LCLFBBPEMIH details envelope |
 | PUT | `club/{0}/modify` | form-urlencoded: name, description, category (strings) | `{success, value, error}` around: LCLFBBPEMIH details envelope |
 | PUT | `club/{0}/modifydetails` | form-urlencoded: allowJuniors (bool), customTags (list), joinability (int), visibility (int; Private=0,Public=1) | `{success, value, error}` around: LCLFBBPEMIH details envelope |
-| PUT | `club/{0}/permissions/{1}` | form-urlencoded: approveMember, banUnban, createEvent, editDetails, editPermissionSettings, postAnnouncement (6 bools) | `{success, value, error}` around: LCLFBBPEMIH details envelope |
+| PUT | `club/{0}/permissions/{1}` | {1} = the role's NAME (MJOOBDNCHBO, boxed into String.Format): `Member`, `Moderator` or `CoOwner`, never the number. form-urlencoded: approveMember, banUnban, createEvent, editDetails, editPermissionSettings, postAnnouncement (6 bools) | `{success, value, error}` around: LCLFBBPEMIH details envelope |
 | GET | `clubhousesearch/mostactivenow` | none | JSON array; OEJFMLMJINJ CLR: long (RoomId — same field name EEFNKAFLPLG as RoomComment.RoomId), long ClubId (field AAGOEEGKGJL, the ClubId name across club DTOs), int (player/active count, key UNKNOWN). Sent to Matchmaki |
 | POST | `comments/create/{0}` | form-urlencoded: message (string), subRoomId (Int64), style (int; Feedback=0,Idea=1), positionX, positionY, positionZ (floats). RoomComments host (r8=12) | `{success, value, error}` around: single RoomComment. CLR (recnet-runtime-decomp/RecNet/RoomComment.cs): long CommentId, long RoomId, long? SubRoomId, int? AccountId, DateTime CreatedAt, Vector3? position, string message, EKHGDABMJOJ style, 2 bools. JSON |
-| DELETE | `comments/delete/{0}` | none | status-only ('Failed to delete comment'). MISSING on server |
+| DELETE | `comments/delete/{0}` | none | {Success, Error, Value: the deleted comment}; an empty answer shows 'Failed to delete comment' |
 | GET | `comments/get/{0}` | query: count (Int32), minId (Int64) | JSON array of RoomComment. MISSING on server |
 | PUT | `comments/read/{0}/{1}` | none | status-only ('Failed to update latest read comment'). MISSING on server |
 | GET | `comments/unreadcounts` | roomIds (repeated Int64 list). Verb is dynamic: GET when <100 room ids (query), POST with form body when >=100 (verb = count<100 ? 0 : 2 — cmovl at instr 059-061). Server registers | JSON object mapping roomId (stringified Int64 key) -> unread count (UInt32) |
@@ -1892,12 +2035,12 @@ Of 65 real client routes: ~17 fully work. 20 routes are entirely MISSING (all cl
 | GET | `thread/{0}` | query: messageCount (int) | single thread object with messages |
 | POST | `thread/{0}` | form-urlencoded: messageContents = JSON string of DLDKCILCKNA.MessageJson with PRESERVED field names {Type (int: Text=0,PartyInvite=1), Version (int), Data (string)} (recnet-runtim | ANDECIOOJNB: {ChatMessage, chat-result enum}. Server's validated keys: chatMessage, chatResult; message keys: chatMessageId, chatThreadId, senderPlayerId, timeSent, contents (ChatController.cs:792-810) |
 | PUT | `thread/{0}/favorite` | form-urlencoded: favorite (bool) | NOT a bare enum — the continuation is `Func<GLIKNMPPEHL, MGGNHLHPHOF>` (DLDKCILCKNA.txt instr 142), so the body is the wrapper object GLIKNMPPEHL, read by OGCMIDEFOEE.txt (instrs 042/069) with exactly two keys in three casings: ChatResult, IsFavorited. IMPLEMENTED: `ChatController.Favorite` — flag persisted in PlayerSettings under `chat.favorite:<threadKey>` and echoed back in the thread DTO's IsFavorited |
-| POST | `thread/{0}/leave` | none | chat-result enum. VERB MISMATCH: server registers HttpDelete only (ChatController.cs:337) → 405 for this client's POST |
+| POST | `thread/{0}/leave` | none | chat-result enum. Refused (1) for club chats only |
 | POST | `thread/{0}/member/{1}` | none (both ids in path) | chat-result enum (PlayerAlreadyOnThread etc.). Server POST exists (ChatController.cs:673) |
 | GET | `thread/{0}/message` | query: messageCount (int), mode (int, semantics UNKNOWN), referenceMessageId (Int64) | JSON array of ChatMessage. CLR (recnet-runtime-decomp/RecNet/ChatMessage.cs): long MessageId, long ThreadId, int SenderAccountId, DateTime SentAt, string contents, MOFGOGFEHNN moderation state, MessageJson parsed content |
 | POST | `thread/{0}/message/{1}/read` | none | chat-result enum. Server accepts POST+PUT (ChatController.cs:268-269) — OK |
 | POST | `thread/{0}/rename` | form-urlencoded: name (string) | chat-result enum, bare value (`Action<MGGNHLHPHOF>` at DLDKCILCKNA.txt instr 162). FIXED: `ChatController.Rename` now registers PUT+POST and binds via FormOrJsonModelBinder |
-| POST | `thread/{0}/snooze` | form-urlencoded: snooze (bool) | chat-result enum. ENCODING MISMATCH: server POST exists but binds [FromBody] SnoozeRequest JSON (ChatController.cs:307-308) → 415 on form content-type |
+| POST | `thread/{0}/snooze` | form-urlencoded: snooze (bool) | object `{ChatResult, SnoozedUntil}` (reader LOEHGGMCKAM; a bare number fails with "expected:'{', actual:'0'") |
 
 #### Not HTTP routes
 
@@ -1917,7 +2060,7 @@ Handler: `DorkNet.Server/Controllers/Clubs/ClubsController.cs:338`
 
 ##### `PUT club/home/me` — FIXED
 
-`ClubsController.HomeMeSet` reads the form-urlencoded `clubId` (query fallback) and stores it through `ClubService.SetHomeClubAsync`, which persists into the general-purpose `PlayerSettings` key/value bag under key `club.home` — no new column needed. Returns an empty 200; the client's `LDGADANDBIO JOPMBFIFFBB(Nullable<Int64>)` parses no DTO. `HomeClubAsync` now prefers the stored pick and only falls back to most-recently-joined when nothing is stored or the stored club was disbanded.
+`ClubsController.HomeMeSet` reads the form-urlencoded `clubId` (query fallback) and stores it through `ClubService.SetHomeClubAsync`, which persists into the general-purpose `PlayerSettings` key/value bag under key `club.home` — no new column needed. Returns an empty 200; the client's `LDGADANDBIO JOPMBFIFFBB(Nullable<Int64>)` parses no DTO. `GET club/home/me` answers only with the club the player chose and is still in, and otherwise with a club with id 0. It must not guess one: at start the client goes to the clubhouse of its home club instead of the dorm (`BootSequence_NestedType_GFFGLEMPNJA.txt`, `<LoadInitialScene>b__8`).
 
 ##### `DELETE club/home/me` — FIXED
 
@@ -2117,7 +2260,7 @@ Deliberately NOT registered: the PUT twin is already an admitted stub that persi
 
 ##### `GET club/{0}/members/requests` — FIXED
 
-`ClubsController.ClubMemberRequests` returns the bare `List<AADIHDCMEDB>` array over rows with the 128 pending marker (and without the 256 ban marker), `skip`/`take`, moderator-gated. Two fields are still un-fillable rather than invented: `InviterAccountId` is emitted as null (the DTO declares it nullable; invites and requests both collapse to the single 128 marker on the target's own row, so no inviter is recorded) and `Status` is always Requested for the same reason. Neither is read by the accept/deny flow, which keys off `accountId`. Persisting invited-vs-requested would let `Status` be filled properly.
+`ClubsController.ClubMemberRequests` lists the open requests and invites (`skip`/`take`, moderators and up). The row's names are `MembershipRequestId` and `MembershipStatus`, not `Id` and `Status`. An invite has `InviterAccountId` and status Invited; a request has no inviter and status Requested.
 
 ##### `GET club/{0}/members/requests/search` — FIXED
 
@@ -2147,11 +2290,9 @@ No comments/create route (grep zero hits; only /comments/unreadcounts and an unr
 
 **Fix.** Add RoomComments CRUD to CommentsController: [HttpPost("/comments/create/{roomId:long}")] reading form message/subRoomId/style/positionX/Y/Z, persist a RoomCommentEntity, return a single RoomComment object (CommentId, RoomId, SubRoomId?, AccountId?, CreatedAt, position?, message, style, 2 bools — key casing UNKNOWN, dual-case via Dictionary and validate live).
 
-##### `DELETE comments/delete/{0}` — MISSING (degraded)
+##### `DELETE comments/delete/{0}` — FIXED (was MISSING)
 
-No route → 404. Deleting a comment fails.
-
-**Fix.** Add [HttpDelete("/comments/delete/{commentId:long}")], status-only 200.
+`CommentsController.Delete` answers the wrapped comment; the client reads it.
 
 ##### `GET comments/get/{0}` — MISSING (degraded)
 
@@ -2177,7 +2318,7 @@ Handler: `DorkNet.Server/Controllers/Chat/ChatController.cs` — `ChatController
 
 ##### `POST thread/{0}/snooze` — SHAPE_MISMATCH (degraded)
 
-Three defects for the 2023 client: (1) [FromBody] SnoozeRequest JSON → 415 on the form content-type; (2) the client's field is 'snooze' (bool), not an Until date — never bound; (3) the response is an object {chatResult, snoozedUntil} (:325-329) while the 2023 client deserializes a bare MGGNHLHPHOF enum — object-into-int throws even after the 415 is fixed.
+Fixed: the form is read. The third point below was wrong: the client does read the object, seen in the game. Defects as first listed: (1) [FromBody] SnoozeRequest JSON → 415 on the form content-type; (2) the client's field is 'snooze' (bool), not an Until date — never bound; (3) the response is an object {chatResult, snoozedUntil} (:325-329) while the 2023 client deserializes a bare MGGNHLHPHOF enum — object-into-int throws even after the 415 is fixed.
 
 Handler: `DorkNet.Server/Controllers/Chat/ChatController.cs:307`
 
@@ -2240,17 +2381,17 @@ Matching correctly today: api/relationships/v2/get, v2/addfriend, v2/removefrien
 | GET | `api/messages/v1/favoriteFriendOnlineStatus` | none | body is NOT parsed at all — BNDIAONDFFF.KDOPJCNKOOK only awaits status success. Any 2xx body (even empty) satisfies the client. |
 | POST | `api/messages/v1/sendMultiple` | raw JSON body (Dictionary<String,Object> serialized by LFHNDFEFEOD.ODHIHDMAPDF with tag "SendMessageMultiple"): {"ToPlayerIds":[Int64,...], "Type":Int32, "Data":String, "RoomId":"< | body is NOT parsed (KDOPJCNKOOK, status-only) |
 | GET | `api/messages/v2/get` | none (no query params) | BARE JSON ARRAY of Message (KJECOLODAFA). Element: {"Id":Int64, "FromPlayerId":Int32, "SentTime":DateTime (ISO-8601 string), "Type":Int32 enum MEPCALGGMJC, "Data":String, "RoomId":Int64\|null, "PlayerEventId":Int64\|null |
-| POST | `api/messages/v2/send` | application/x-www-form-urlencoded fields: ToPlayerId=<Int64>, Type=<Int32 MEPCALGGMJC>, Data=<String>, RoomId=<Int64> (omitted entirely when the Nullable has no value — AFGEDDANEKP | body is NOT parsed (BNDIAONDFFF.KDOPJCNKOOK, status-only). Any 2xx is success. |
+| POST | `api/messages/v2/send` | application/x-www-form-urlencoded fields: ToPlayerId=<Int64>, Type=<Int32 MEPCALGGMJC>, Data=<String>, RoomId=<Int64> (omitted entirely when the Nullable has no value — AFGEDDANEKP | body is NOT parsed (BNDIAONDFFF.KDOPJCNKOOK, status-only). Any 2xx is success. Answering a join request (Type 10) with "Invite" makes the client post `invite` and right after it Type 11 ("declined your game invite request"); the server drops that one. |
 | POST | `api/messages/v3/delete` | raw JSON body from RecNet.DeleteMessagesRequestDTO: {"MessageIds":[Int64,...]}. Deserializer-side variants accepted by the same DTO are "messageIds"/"messageids", but the client al | body is NOT parsed (KDOPJCNKOOK, status-only) |
 | POST | `api/offlineinvite/v1/send` | application/x-www-form-urlencoded, single field: PlayerId=<Int64>. No Data/RecipientId field is sent. | {"Message":String}  — a single-key object. Deserializer also accepts "message". The client projects it to the String result. |
 | GET | `api/relationships/mutualfriends` | query: id=<Int32>  (NOT playerId) | BARE JSON ARRAY of Relationship (ECGNEHMCGCN) — same element shape as v2/get: {"PlayerID":Int32,"RelationshipType":Int32,"Muted":Int32,"Ignored":Int32,"Favorited":Int32}. Response is client-cached via BNDIAONDFFF.AMDPEBK |
 | POST | `api/relationships/sendfriendintroductions` | JSON body produced by UnityEngine.JsonUtility.ToJson over EEGNOHOELBG/SendFriendIntroductionsRequest — exact keys: {"ToPlayerIds":[Int32,...], "AboutPlayerId":Int32}. Content is a  | {"Success":Boolean, "Message":String}. Deserializer also accepts "success"/"message". Missing keys default (false/null) without throwing. |
-| GET | `api/relationships/v1/addfriendwithcode` | query: code=<String> (AFGEDDANEKP(String,String,bool,bool) overload) | single Relationship object (see v2/get element shape). The code must be a friend code that is still valid; otherwise RelationshipType 0 |
-| POST | `api/relationships/v1/bulkignoreplatformusers` | JSON body via JsonUtility.ToJson over EEGNOHOELBG/BulkBlockPlatformUsersRequest — exact keys: {"Platform":Int32 (HHJIBNMLOAC: 0 All,1 Steam,2 Oculus,3 PlayStation,4 Xbox,5 RecNet,6 | body is NOT parsed (BNDIAONDFFF.KDOPJCNKOOK, status-only) |
+| GET | `api/relationships/v1/addfriendwithcode` | query: code=<String> (AFGEDDANEKP(String,String,bool,bool) overload), a friend code made with `POST actionlink` (codeType 0) | single Relationship object (see v2/get element shape). Must come back as a friend (RelationshipType 3), or the game says "Failed to add player as friend using code". The game doesn't send `actionlink/{code}/consume` for these, so the server counts the use here |
+| POST | `api/relationships/v1/bulkignoreplatformusers` | JSON body via JsonUtility.ToJson over EEGNOHOELBG/BulkBlockPlatformUsersRequest — exact keys: {"Platform":Int32 (HHJIBNMLOAC: 0 All,1 Steam,2 Oculus,3 PlayStation,4 Xbox,5 RecNet,6 | body is NOT parsed (BNDIAONDFFF.KDOPJCNKOOK, status-only). Sent at every start on Steam with the Steam users the player blocked. Those who play here are ignored at once, others when they first sign in; an "unignore" in the game lasts. |
 | GET | `api/relationships/v1/favorite` | query: id=<Int32> | single Relationship object (see v2/get element shape). Client discards it and projects to Boolean via a Func<Boolean> continuation. |
 | GET | `api/relationships/v1/unfavorite` | query: id=<Int32> | single Relationship object (see v2/get element shape), projected to Boolean client-side |
 | GET | `api/relationships/v2/acceptfriendrequest` | query: id=<Int32> | single Relationship object (see v2/get element shape) |
-| GET | `api/relationships/v2/addfriend` | query: id=<Int32> (BNDIAONDFFF.AFGEDDANEKP("id", boxed Int32) on a GET request => query string) | single Relationship object, same shape as v2/get elements: {"PlayerID":Int32,"RelationshipType":Int32,"Muted":Int32,"Ignored":Int32,"Favorited":Int32} |
+| GET | `api/relationships/v2/addfriend` | query: id=<Int32> (BNDIAONDFFF.AFGEDDANEKP("id", boxed Int32) on a GET request => query string) | single Relationship object, same shape as v2/get elements: {"PlayerID":Int32,"RelationshipType":Int32,"Muted":Int32,"Ignored":Int32,"Favorited":Int32} Sent after a handshake in a room, after using a friend code and for an imported Steam friend. Friends at once only when both are in the same room instance, the caller used a code of theirs within the hour, or they had asked already; otherwise it is a friend request. |
 | GET | `api/relationships/v2/get` | none (no query params, no body) | BARE JSON ARRAY of Relationship (ECGNEHMCGCN). Each element: {"PlayerID":Int32, "RelationshipType":Int32 enum (0 None,1 FriendRequestSent,2 FriendRequestReceived,3 Friend), "Muted":Int32 enum (0 None,1 Local,2 Remote,3 M |
 | GET | `api/relationships/v2/removefriend` | query: id=<Int32> | single Relationship object (see v2/get element shape) |
 | GET | `api/relationships/v2/sendfriendrequest` | query: id=<Int32> | single Relationship object (see v2/get element shape) |
@@ -2266,6 +2407,8 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 
 ##### `POST api/externalfriendinvite/v1/getplatformreferrers` — SHAPE_MISMATCH (breaks-gameplay)
 
+**Status: FIXED.**
+
 Verb OK (GET+POST registered; client uses body-less POST). But the response is an array of OBJECTS {InviteCode,Kind,Value,CreatedAt} (:54, :68-78) while the client deserializes List<Int32> — Utf8Json's Int32 formatter throws on an object element, faulting the client task during SessionManager login bootstrap. Today the list is empty ([]) for players who never used createplatforminvite, which parses fine — but as soon as a player creates one platform invite, every subsequent login of THAT player hits a non-empty array and the bootstrap task hard-faults. Semantics are also inverted: the route means 'player ids who referred ME', but the server returns MY OWN outgoing invite records.
 
 Handler: `DorkNet.Server/Controllers/API/ExternalFriendInvite/ExternalFriendInviteController.cs:46`
@@ -2273,6 +2416,8 @@ Handler: `DorkNet.Server/Controllers/API/ExternalFriendInvite/ExternalFriendInvi
 **Fix.** In GetPlatformReferrers return a bare int array of referrer player ids for the CURRENT player as invitee. Requires tracking redemptions: when an externalinvite:platform code is redeemed by a new account, record (inviteePlayerId -> inviterPlayerId); the handler then selects those inviter ids as (int) and returns Ok(thatList). Until redemption tracking lands, returning Ok(Array.Empty<int>()) is wire-safe, but per the no-stubs rule implement the redemption record with the fix.
 
 ##### `POST api/externalfriendinvite/v1/gettextmessagereferrers` — SHAPE_MISMATCH (breaks-gameplay)
+
+**Status: FIXED.**
 
 Identical defect to getplatformreferrers: returns array of {InviteCode,Kind,Value,CreatedAt} objects where the client requires a bare [Int32,...]. Non-empty response (any player who used sendtextmessageinvite) hard-faults the login bootstrap task; also returns outgoing invites instead of referrers.
 
@@ -2282,6 +2427,8 @@ Handler: `DorkNet.Server/Controllers/API/ExternalFriendInvite/ExternalFriendInvi
 
 ##### `POST api/relationships/sendfriendintroductions` — SHAPE_MISMATCH (degraded)
 
+**Status: FIXED.**
+
 Server binds [FromForm] long playerId + [FromForm] long introducedPlayerId, but the 2023 client posts a raw JSON body {"ToPlayerIds":[Int32,...],"AboutPlayerId":Int32} (JsonUtility.ToJson + FJLLPHFOOJJ raw body). With a JSON content type the form value provider never runs, the two non-nullable value-type params fail to bind, and [ApiController] returns 400 — the 'Introduce my friends' flow from the watch social UI always fails. The response shape is also wrong for the client's PHMHCPEMABG reader ({"Success":bool,"Message":string}): the current Ok(new { Success = true }) at :491 would pass on Success but never runs.
 
 Handler: `DorkNet.Server/Controllers/API/Relationships/V2/RelationshipsController.cs:475`
@@ -2289,6 +2436,8 @@ Handler: `DorkNet.Server/Controllers/API/Relationships/V2/RelationshipsControlle
 **Fix.** Replace the [FromForm] binding with a [FromBody] DTO { public List<int>? ToPlayerIds; public int AboutPlayerId; }, create one MessageEntity per recipient (Type 130 FriendIntroduction per the client's MEPCALGGMJC enum, Body carrying AboutPlayerId), and return Ok(new { Success = true, Message = "" }).
 
 ##### `POST api/relationships/v1/bulkignoreplatformusers` — SHAPE_MISMATCH (degraded)
+
+**Status: FIXED.** Reads `PlatformIds`, and the blocks now have an effect (before, they were only stored).
 
 Server's BulkIgnoreRequest (:417-421) has property PlatformUserIds, but the client's JSON body key is PlatformIds ({"Platform":Int32,"PlatformIds":[String,...]}). System.Text.Json leaves PlatformUserIds null, the guard at :432 returns {Imported:0}, and the Steam block-list import at login silently imports zero rows. Client does not parse the response (status-only), so no crash — just a silently non-functional platform block sync.
 
@@ -2298,6 +2447,8 @@ Handler: `DorkNet.Server/Controllers/API/Relationships/V2/RelationshipsControlle
 
 ##### `POST api/messages/v1/sendMultiple` — SHAPE_MISMATCH (degraded)
 
+**Status: FIXED.** `RoomId` may be text.
+
 SendMultipleBody.RoomId is long? (:461) but the 2023 client stringifies RoomId into the JSON body as a STRING ("RoomId":"123", Int64.ToString at PDNMHAFBHIB.txt:4176-4183). Server JSON options (ServiceCollectionExtensions.cs:380-381) only null the naming policy — NumberHandling.AllowReadingFromString is NOT set — so System.Text.Json throws during body deserialization and [ApiController] returns 400. Every fan-out invite that carries a room (the party-invite path in SessionManager_NestedType_FMGMGPGPBKE) fails; the client is status-only so the failure is silent. sendMultiple WITHOUT a room (RoomId omitted when null) works today.
 
 Handler: `DorkNet.Server/Controllers/API/Messages/V2/MessagesController.cs:467`
@@ -2305,6 +2456,8 @@ Handler: `DorkNet.Server/Controllers/API/Messages/V2/MessagesController.cs:467`
 **Fix.** Annotate SendMultipleBody (MessagesController.cs:456) with [System.Text.Json.Serialization.JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)] (scoped to this DTO, avoiding a global behavior change), or change RoomId to string? and long.TryParse it in the handler.
 
 ##### `POST api/externalfriendinvite/v1/createplatforminvite` — SHAPE_MISMATCH (degraded)
+
+**Status: FIXED.**
 
 Request binding is fine ([FromForm] platformId matches the client's lowercase form field; platform defaults 0). But the response {InviteCode,InviteUrl,Platform,PlatformId} contains neither key of the client's DJMHAFPGLLN reader {"Success":bool,"Error":string} — Utf8Json leaves defaults, so the client always sees Success=false and treats every platform-friend invite as failed (no success feedback in the RRUI add-friends contact list).
 
@@ -2314,6 +2467,8 @@ Handler: `DorkNet.Server/Controllers/API/ExternalFriendInvite/ExternalFriendInvi
 
 ##### `GET api/relationships/v1/favorite` — SHAPE_MISMATCH (cosmetic)
 
+**Status: FIXED.**
+
 Server returns RecNetResult {"success":bool,"error":string} (DorkNet.Models/Auth/RecNetResult.cs:29-36), but the 2023 client parses the body as a Relationship (ECGNEHMCGCN). Utf8Json tolerates the unknown keys, so the client gets a default Relationship (PlayerID=0, Favorited=0) instead of the updated row. Non-fatal — the flag IS persisted (SetPreference :385-415) and resurfaces via v2/get — but the immediate response object is all-defaults, so any client logic reading the returned Favorited bit sees 0.
 
 Handler: `DorkNet.Server/Controllers/API/Relationships/V2/RelationshipsController.cs:354`
@@ -2321,6 +2476,8 @@ Handler: `DorkNet.Server/Controllers/API/Relationships/V2/RelationshipsControlle
 **Fix.** In RelationshipsController.cs, make SetPreference (for the favorite/unfavorite call sites at :356/:360) return the caller's merged Relationship dictionary — after SaveChangesAsync, reload the pair rows and return Ok(BuildMerged(me, otherId, pair)) instead of Ok(new RecNetResult...). The mute/ignore call sites can share this (their responses are status-only on the client).
 
 ##### `GET api/relationships/v1/unfavorite` — SHAPE_MISMATCH (cosmetic)
+
+**Status: FIXED.**
 
 Identical to v1/favorite: returns RecNetResult instead of a Relationship object; client reads all-default Relationship. Flag persists correctly server-side.
 
@@ -2330,6 +2487,8 @@ Handler: `DorkNet.Server/Controllers/API/Relationships/V2/RelationshipsControlle
 
 ##### `GET api/relationships/mutualfriends` — SHAPE_MISMATCH (cosmetic)
 
+**Status: FIXED.** Reads `id` and answers relationships; the "mutual friends" of a profile were always empty before.
+
 TWO defects. (1) Binds [FromQuery] long playerId but the 2023 client sends ?id=<Int32>, so playerId binds 0 and the guard at :458 always returns an empty array — the 'X mutual friends' text is permanently 0/absent for every profile. (2) Even if the param bound, the element shape is {AccountId, Username, DisplayName, ProfileImage} (:462-471) while the client deserializes List<ECGNEHMCGCN> and reads PlayerID/RelationshipType/Muted/Ignored/Favorited — unknown keys are ignored, so every element would be an all-default Relationship (PlayerID=0). Empty/duplicate-zero list means the mutual-friends UI silently shows nothing; no crash.
 
 Handler: `DorkNet.Server/Controllers/API/Relationships/V2/RelationshipsController.cs:454`
@@ -2337,6 +2496,8 @@ Handler: `DorkNet.Server/Controllers/API/Relationships/V2/RelationshipsControlle
 **Fix.** In MutualFriends: bind [FromQuery(Name = "id")] long id (keep playerId as a fallback alias if desired), and return the mutual ids as Relationship dictionaries — for each mutual id, load the caller's pair rows and emit BuildMerged(me, mutualId, pair) (or SynthFriend under global-friends mode) so each element carries PlayerID/RelationshipType=3/Muted/Ignored/Favorited.
 
 ##### `POST api/externalfriendinvite/v1/sendtextmessageinvite` — SHAPE_MISMATCH (cosmetic)
+
+**Status: FIXED.**
 
 Server binds [FromForm] phoneNumber + message, but the 2023 client sends phoneNumber + friendCode + senderName (there is no 'message' field). Both server params are nullable so binding succeeds; friendCode and senderName are silently dropped, and the stored record has an empty message slot. Response {Success:true,InviteCode,PhoneNumber} accidentally satisfies the client's {"Success","Error"} reader (Success=true, Error defaults null), so the SMS-invite UI reports success. Defect is data loss (the friend code that was supposed to be texted is never persisted), not a client fault.
 
@@ -2390,13 +2551,13 @@ Also observed but outside this group's literal list: POST playlists (create, NLD
 | POST | `api/playerevents/v1/report` | JSON body: {"ReportCategory":Int32(enum),"PlayerEventId":Int64,"Details":String} | {"Success":Boolean,"Message":String} |
 | POST | `api/playerevents/v1/respond` | JSON body (Utf8Json): {"PlayerEventId":Int64,"Type":Int32(enum CAMMJINEJFD)} | {"Result":Int32(enum BNCFHOOCHAI)} - an OBJECT, not the 2020 bare int |
 | GET | `api/playerevents/v1/room/{0}` | none | JSON array of HPIOAGDJHDH |
-| GET | `api/playerevents/v1/search` | query: query (String), sort (Int32 enum PJBLEKMMACM), scheduleFilter (Int32 enum BJBLPLKMLBE, omitted when null) | JSON array of HPIOAGDJHDH |
+| GET | `api/playerevents/v1/search` | query: query (String; words of the name or description, `#tag`, `@creator`, `^room`), sort (Int32 enum PJBLEKMMACM), scheduleFilter (Int32 enum BJBLPLKMLBE, omitted when null) | JSON array of HPIOAGDJHDH |
 | GET | `api/playerevents/v1/searchlive` | query: query (String) | JSON array of CLDDIKOJMAM = HPIOAGDJHDH keys + {"PlayerCount":Int32,"IsFull":Boolean} |
 | GET | `api/playerevents/v1/tagfilters` | none | {"PinnedFilters":[String],"PopularFilters":[String],"TrendingFilters":[String]} |
 | GET | `api/playerevents/v1/{0}` | query: includeDetails (Boolean; lambda __c), OAKKDBLNKLG variant adds clubId (Int64; lambda DEIBMMABHIK keys 'includeDetails','clubId') | HPIOAGDJHDH: {"PlayerEventId":Int64,"CreatorPlayerId":Int32,"RoomId":Int64,"SubRoomId":Int64?,"ClubId":Int64?,"Name":String,"Description":String,"ImageName":String,"StartTime":DateTime,"EndTime":DateTime,"AttendeeCount": |
 | GET | `api/playerevents/v1/{0}/responses` | none | JSON array of {"PlayerEventResponseId":Int64,"PlayerEventId":Int64,"PlayerId":Int32,"CreatedAt":DateTime,"Type":Int32(enum CAMMJINEJFD)} |
 | POST | `api/playerevents/v2` | JSON body: {"RoomId":Int64,"SubRoomId":Int64?,"ClubId":Int64?,"Name":String,"Description":String,"Tags":[String],"ImageName":String,"StartTime":DateTime,"EndTime":DateTime,"Accessi | {"PlayerEvent":MDCBEPJCJPO(HPIOAGDJHDH+Tags),"Result":Int32(enum BNCFHOOCHAI),"TagModifyResult":{"Result":Int32(enum OFLPPEFGGOP),"Tags":[String]}} |
-| POST | `api/playerevents/v2/delete/{0}` | none (empty POST) | PHHAKLPGNGC wrapper |
+| POST | `api/playerevents/v2/delete/{0}` | none (empty POST) | PHHAKLPGNGC wrapper; the event in it must be over (`EndTime` in the past), because the client caches it again after push 82 removed it and would go on listing it |
 | POST | `api/playerevents/v2/{0}` | same JSON body as POST api/playerevents/v2 | PHHAKLPGNGC (see v2 create) |
 | PUT | `api/playerevents/v2/{0}/accessibility` | form field: accessibility (Int32 enum) | PHHAKLPGNGC wrapper {PlayerEvent,Result,TagModifyResult} |
 | PUT | `api/playerevents/v2/{0}/club` | form field: clubId (Int64, only when non-null; omitted = clear) | PHHAKLPGNGC wrapper |
@@ -2416,12 +2577,13 @@ Also observed but outside this group's literal list: POST playlists (create, NLD
 | POST | `data/event` | form fields: eventType (String), eventParams (serialized parameter bag) | ignored by client (fire-and-forget; error log 'Failed to send event data') - 200 empty is fine |
 | GET | `event/{0}/instances` | none (path served from the matchmaking-host root, same builder as matchmake/* and room/{0}/instances) | JSON array of {"RoomInstanceId":Int64,"RoomId":Int64,"SubRoomId":Int64,"IsFull":Boolean,"CreatedAt":DateTime,"PlayerIds":[Int32]} |
 | POST | `playlists/bulk` | form fields: repeated 'id' (Int64 overload) or repeated 'name' (String overload) | JSON array of CNIPGJIIFJF |
+| GET | `playlists` | query: name, include | `CNIPGJIIFJF` with rooms and tags; 404 = there is none. The home page asks for `BestOfRecRoom` (its row "Best of Rec Room") and keeps grey boxes until it gets rooms |
 | GET | `playlists/cheeredby/me` | none | JSON array of CNIPGJIIFJF |
 | GET | `playlists/createdby/me` | none | JSON array of CNIPGJIIFJF |
 | GET | `playlists/favoritedby/me` | none | JSON array of CNIPGJIIFJF |
 | GET | `playlists/visitedby/me` | none | JSON array of CNIPGJIIFJF |
 | GET | `playlists/{0}` | details variant: query include (bitmask; __c <GetPlaylistWithDetails> lambda) | CNIPGJIIFJF: {"PlaylistId":Int64,"Name":String,"Description":String,"ImageName":String,"WarningMask":Int32(enum NGPHEBMBPIC),"CustomWarning":String,"CreatorAccountId":Int32,"State":Int32(enum),"Accessibility":Int32(enum  |
-| DELETE | `playlists/{0}` | none | no body consumed (Task); 200 suffices |
+| DELETE | `playlists/{0}` | none | `{success, error}`, see `[RecNetEnvelope]` |
 | PUT | `playlists/{0}/accessibility` | form field: accessibility (Int32 enum JHAOFLCJNAL) | DAFNFCFDPJB |
 | PUT | `playlists/{0}/description` | form field: description (String) | DAFNFCFDPJB |
 | PUT | `playlists/{0}/image` | form field: imageName (String) | DAFNFCFDPJB |
@@ -2842,7 +3004,7 @@ Audited 40 real client routes against DorkNet. Hard breaks: POST api/inventions/
 | POST | `api/images/v1/{id}/report` | none (empty body; id in path) | response body not consumed (fire-and-forget KDOPJCNKOOK) |
 | GET | `api/images/v2/named` | none | JSON array: [{"FriendlyImageName":String,"ImageName":String,"StartTime":DateTime string,"EndTime":DateTime string}] |
 | GET | `api/images/v4/room/{roomId}?sort&filter&take&skip` | path roomId (Int64); query fields "sort" Int32 (GGOOKOOBDBL), "filter" Int32 (JMLFDGEMALD 0=VisibleToPlayer,1=PublicOnly,2=PublicLocalPlayerTagged), "take" Int32, "skip" Int32 | JSON array of ICOFKEGOGOD (13 keys as in v5/bulk) |
-| POST | `api/images/v4/uploadsaved` | multipart/form-data: file part name "image", filename "file.bin" (JPEG bytes, quality 80); form field "imgMeta" = JsonUtility JSON of SavedImageMetaDTO {"playerIds":List<Int32>,"sa | DABHPBPDBBK object: {"ImageName": String} — projected to string |
+| POST | `api/images/v4/uploadsaved` | multipart/form-data: file part name "image", filename "file.bin" (JPEG bytes, quality 80); form field "imgMeta" = JsonUtility JSON of SavedImageMetaDTO {"playerIds":List<Int32>,"sa | DABHPBPDBBK object: {"ImageName": String} — projected to string. The photo is public only when `accessibility` in `imgMeta` is 1; `savedImageType` says what the picture is for, not who may see it |
 | GET | `api/images/v5/bulk` | field "ids" = list of Int64; sent as GET query when count<100, as POST form when >=100 (ALHIJCJOLCB.JIECAFGCODK(count,100)) — server must accept BOTH verbs | JSON array of ICOFKEGOGOD: [{"SavedImageId":Int64,"ImageName":String,"PlayerId":Int32,"RoomId":Int64?,"PlayerEventId":Int64?,"ClubId":Int64?,"Description":String,"Accessibility":Int32,"AccessibilityLocked":Boolean,"Saved |
 | GET | `api/images/v5/cheered/bulk` | field "id" = list of Int64 saved-image ids; GET query when count<100 else POST form (JIECAFGCODK) | JSON array: [{"SavedImageId":Int64,"IsCheered":Boolean}] |
 | GET | `api/images/v5/player/{playerId}?sort={int}` | path playerId (Int32 account id), query field "sort" Int32 (GGOOKOOBDBL 0=CreatedAt_Desc,1=CheerCount_Desc,2=CreatedAt_Asc) | JSON array of ICOFKEGOGOD (13 keys as in v5/bulk) |
@@ -2869,8 +3031,8 @@ Audited 40 real client routes against DorkNet. Hard breaks: POST api/inventions/
 | GET | `api/inventions/v1/versions?inventionId={id}` | query: inventionId=Int64 | JSON array of PLIKEBBPJGI: [{"InventionId":Int64,"ReplicationId":String (guid),"VersionNumber":Int32,"InstantiationCost":Int32,"LightsCost":Int32,"ChipsCost":Int32,"CloudVariablesCost":Int32,"BlobName":String,"BlobHash": |
 | GET | `api/inventions/v1?inventionId={id}` | query: inventionId=Int64 (URL preformatted "{0}v1?inventionId={1}") | single IFJONDCAKKM object (22 keys) |
 | GET | `api/inventions/v2/batch` | field "id" = list of Int64 invention ids; GET query when <100 else POST (JIECAFGCODK) | JSON array of IFJONDCAKKM |
-| GET | `api/inventions/v2/mine` | none (auth user) | JSON array of IFJONDCAKKM |
-| GET | `api/inventions/v2/search?value&skip&take` | query: value=String (search text), skip=Int32 (default 0), take=Int32 (default 100) | JSON array of IFJONDCAKKM: [{"InventionId":Int64,"ReplicationId":String,"CreatorPlayerId":Int32,"Name":String,"Description":String,"ImageName":String,"CurrentVersionNumber":Int32,"Accessibility":Int32 (GGEKBCHLINO),"Modi |
+| GET | `api/inventions/v2/mine` | none (auth user) | JSON array of IFJONDCAKKM: what the player made **and what they bought**. Downloaded again after a purchase; whatever is missing here shows BUY again and is not in the Maker Pen's palette. The client filters by creator itself where it wants only the player's own |
+| GET | `api/inventions/v2/search?value&skip&take` | query: value=String (search text, then the picked filters as `#tag`; empty for "Trending" and the Maker Pen's store row, which want everything), skip=Int32 (default 0), take=Int32 (default 100) | JSON array of IFJONDCAKKM: [{"InventionId":Int64,"ReplicationId":String,"CreatorPlayerId":Int32,"Name":String,"Description":String,"ImageName":String,"CurrentVersionNumber":Int32,"Accessibility":Int32 (GGEKBCHLINO),"Modi |
 | GET | `api/inventions/v3/publish?inventionId&permissionLevel&accessibility&price` | query: inventionId=Int64, permissionLevel=Int32 (JJDFPDDKLMO), accessibility=Int32 (IFJONDCAKKM/GGEKBCHLINO 0=Private,1=Public,2=Unlisted), price=Int32 (nullable, only when set) | BDNCJIPHHOK |
 | POST | `api/inventions/v4/addversion` | JSON body AddVersionInventionRequestDTO (camelCase): {"inventionId":Int64,"instantiationCost":Int32,"lightsCost":Int32,"chipsCost":Int32,"cloudVariablesCost":Int32,"aiCost":Int32," | BDNCJIPHHOK |
 | POST | `api/inventions/v6/save` | JSON body NewInventionRequestDTO (camelCase JsonUtility field names): {"name":String,"description":String,"imageName":String,"instantiationCost":Int32,"lightsCost":Int32,"chipsCost | BDNCJIPHHOK |
@@ -3040,6 +3202,8 @@ Handler: `DorkNet.Server\Controllers\API\Images\ImagesController.cs:283`
 
 **Fix.** Add SavedImageId = p.Id, SavedImageType = 0, ClubId = (long?)null to BuildImageInfo (keep existing aliases). For POST, read Request.Form["ids"] when HasFormContentType instead of relying on [FromBody].
 
+**Status: FIXED** (response). `BuildImageInfo` sends `SavedImageId`, `SavedImageType` and `ClubId`; without them every photo in a list was number 0, so the client could not tell them apart. The kind of picture (0 None, 1 ShareCamera, 2 OutfitThumbnail, 3 RoomThumbnail, 4 ProfileThumbnail, 5 InventionThumbnail, 6 PlayerEventThumbnail, 7 RoomLoadScreen) is kept from `imgMeta.savedImageType` in `Photos.SavedImageType`.
+
 ##### `GET (POST when >=100 ids) api/images/v5/cheered/bulk` — VERB_MISMATCH (degraded)
 
 Registered POST-only. The client sends GET with query field "id" whenever the id list is <100 (the overwhelmingly common case) → the request falls into the api/images/{*path} catch-all and 404s, so photo cheer-state (feed hearts) never loads. The POST variant is also broken for this client: it binds [FromBody] JSON {SavedImageIds} but the client posts form field "id" → 415. Response shape itself is correct ([{SavedImageId, IsCheered}]).
@@ -3058,6 +3222,8 @@ Handler: `DorkNet.Server\Controllers\API\Images\ImagesController.cs:338`
 
 **Fix.** Build a slideshow-specific projection: join db.Players on UploaderPlayerId for Username and db.Rooms on RoomId for RoomName, and emit SavedImageId = p.Id.
 
+**Status: FIXED.** Each image has exactly the six keys above.
+
 ##### `GET api/images/v5/player/{playerId}?sort={int}` — SHAPE_MISMATCH (degraded)
 
 Route+verb exist and int sort binds (ParseSort accepts numerics). Two defects: (1) items are ICOFKEGOGOD → same missing SavedImageId/SavedImageType/ClubId keys as v5/bulk (shared BuildImageInfo); (2) client sort enum 2 = CreatedAt_Asc but ParseSort maps 2 → ViewCount-desc, so the 'oldest first' sort returns the wrong order (cosmetic).
@@ -3066,6 +3232,8 @@ Handler: `DorkNet.Server\Controllers\API\Images\ImagesController.cs:408`
 
 **Fix.** Fix BuildImageInfo keys (see v5/bulk) and map sort==2 to OrderBy(p => p.CreatedAt) ascending.
 
+**Status: FIXED.** The keys as for `v5/bulk`; sort 2 is oldest first. The owner also gets their private photos (the album shows them with a closed lock), others only public ones, and pictures the game makes by itself (type 2 and up) are left out. The client asks once without `take`, so all photos come at once (up to 1000).
+
 ##### `GET api/images/v4/room/{roomId}?sort&filter&take&skip` — SHAPE_MISMATCH (degraded)
 
 Route/verb/params exist (sort+filter bind as strings, ints parse; take/skip honored). Same two defects as the player list: ICOFKEGOGOD items miss SavedImageId/SavedImageType/ClubId (shared BuildImageInfo), and sort=2 (CreatedAt_Asc) maps to ViewCount-desc. filter is intentionally ignored (always PublicOnly semantics) — that drops filter=0 VisibleToPlayer (own private/tagged photos in the room list): minor behavioral gap.
@@ -3073,6 +3241,8 @@ Route/verb/params exist (sort+filter bind as strings, ints parse; take/skip hono
 Handler: `DorkNet.Server\Controllers\API\Images\ImagesController.cs:440`
 
 **Fix.** Same BuildImageInfo key additions + sort==2 ascending; optionally honor filter=0 by including the caller's own private photos.
+
+**Status: FIXED.** Keys and sort as above. `filter` is followed: `VisibleToPlayer` adds the caller's own private photos, `PublicOnly` (also when it is missing) only public ones, `PublicLocalPlayerTagged` the public ones the caller is tagged in.
 
 ##### `POST api/images/v1/{id}/report` — MISSING (degraded)
 
@@ -3330,16 +3500,16 @@ Verified all 39 real HTTP routes against the DorkNet march-2023 branch. 4 hard b
 | POST | `api/storefronts/v1/buyProgressionEventXpBoost` | form fields: 'progressionEventId': Int64, 'purchasableXpBoostId': Guid, 'requestedPrice': Int32, 'expectedXp': Int32 | {"BalanceUpdates": [{"UpdateResponse": Int32, "Data": {"Xp": Int32}}], "Balance": Int64, "CurrencyType": Int32, "Platform": Int32} |
 | POST | `api/storefronts/v1/buyPurchaseReminder` | form fields: 'purchaseReminderId': Int32, 'requestedPrice': Int64 | `{success, value, error}` around: {"Balance": Int64, "CurrencyType": Int32 (enum EAFDEJBEFJB), "BalanceType": Int32 (enum JLBBOFOPOGL — note key is BalanceType here, not Platform), "Data": [FHMABOHAEED...]} (JNPGKDJJPPM) |
 | GET | `api/storefronts/v1/buyRoomKey` | query params: 'RoomKeyId': Int64, 'RequestedPrice': Int64 (note PascalCase keys here, unlike buyInvention's camelCase — ASP.NET binding is case-insensitive but exact casing is as c | {"RoomKeyResponse": {"Status": Int32 (enum GDIOEPIOPEE), "RoomKey": {room-key DTO}} (ONLIDBLNMCC), "BalanceUpdateResponse": {"BalanceUpdates": [{"UpdateResponse": Int32, "Data": {PurchaseBalanceModificationDTO}}], "Balan |
-| POST | `api/storefronts/v1/objectives` | raw JSON body: array of per-objective Dictionary<String,Object>: [{"objectiveType": Int32, "completionPercentage": Single, "roomId": Int64 (omitted when null)}] | ignored — any 2xx works; body not parsed. Pays 25 tokens for each daily challenge (10, 11, 12) and 150 for all of them (13); other types XP only |
-| GET | `api/storefronts/v1/season/{storefrontType:int}` | none (path param Int32) | {"Season": Int32, "Name": String, "StartAt": DateTime, "EndAt": DateTime, "CurrencyType": Int32 (enum EAFDEJBEFJB), "EliteUpgrade": {"PurchasableItemId": Int32, "Type": Int32, "Prices": ?, "SubscriberPrices": ?, "IsFeatu |
-| GET | `api/storefronts/v1/toptoday` | none | bare JSON array of Int32 purchasableItemIds, e.g. [101,102] |
+| POST | `api/storefronts/v1/objectives` | raw JSON body: array of per-objective Dictionary<String,Object>: [{"objectiveType": Int32, "completionPercentage": Single, "roomId": Int64 (omitted when null)}]. How the 2023 client reports finished daily challenges ([details](recroom-2023-challenges.md)) | ignored — any 2xx works; body not parsed |
+| GET | `api/storefronts/v1/season/{storefrontType:int}` | none (path param Int32; Rec Royale asks for 200) | {"Season": Int32, "Name": String, "StartAt", "EndAt": DateTime, "CurrencyType": Int32, "EliteUpgrade": purchasable or null, "Tiers": [purchasable + {"Tier": Int32, "Rewards": [{"RequiresEliteUpgrade": Boolean, "GiftDrop": object, "SeasonXpBoost": Single, **not null**}]}], "PersonalDetails": {"HasEliteUpgrade": Boolean, "HasEliteUpgradePlatformMask", "CurrentSeasonTier": Int32, "ModifiedAt": DateTime}, "StorefrontType": Int32, "NextUpdate", "NewUntil": DateTime}. A purchasable is {"PurchasableItemId", "Type": Int32 (1 tier, 2 Elite), "Prices": [{"CurrencyType", "Price"}], "SubscriberPrices": [], "IsFeatured", "AvailableAt", "AvailableUntil", "NewUntil"} ([details](recroom-2023-rewards.md)) |
+| GET | `api/storefronts/v1/toptoday` | none | bare JSON array of Int32 purchasableItemIds, e.g. [101,102]: the best sellers of the last 24 hours, filled up with other items |
 | POST | `api/storefronts/v1/trialInvention` | form field: 'inventionId': Int64 | {"Status": Int32 (enum CFHBHALNFKC), "Invention": {IFJONDCAKKM — see buyInvention for the full 22-key shape}, "InventionVersion": {PLIKEBBPJGI — see buyInvention}} (BDNCJIPHHOK; client then maps to the Invention via Func |
-| GET | `api/storefronts/v1/trialInvention/duration` | none | bare JSON integer (Int32 trial duration) |
-| POST | `api/storefronts/v2/balance` | raw JSON body: UnityEngine.JsonUtility.ToJson(GrantBalanceRewardDTO) — field names are Unity-serialized public fields NOT visible in ISIL; the server's previously-validated shape i | {"BalanceUpdates": [{"UpdateResponse": Int32 (enum DCFKEFHJAGC/CABBDKFODEC purchase-result code), "Data": {"BalanceAddType": Int32, "BaseAward": Int32, "BonusAward": Int32, "RateLimit": Int32, "CurrentCount": Int32, "Tot. CurrencyType 1, 100 or 101; anything else is a 400 |
-| POST | `api/storefronts/v2/buyElite` | raw JSON body RequestPurchaseItemDTO (same as buyItem) | same as buyItem (PurchaseBalanceUpdateResponseDTO`1<FHMABOHAEED>) |
+| GET | `api/storefronts/v1/trialInvention/duration` | none | {"Duration": Int32, in **minutes**} (setting `Store:TrialInventionMinutes`, default 5) |
+| POST | `api/storefronts/v2/balance` | raw JSON body: UnityEngine.JsonUtility.ToJson(GrantBalanceRewardDTO) — field names are Unity-serialized public fields NOT visible in ISIL; the server's previously-validated shape i | {"BalanceUpdates": [{"UpdateResponse": Int32 (enum DCFKEFHJAGC/CABBDKFODEC purchase-result code), "Data": {"BalanceAddType": Int32, "BaseAward": Int32, "BonusAward": Int32, "RateLimit": Int32, "CurrentCount": Int32, "Tot Only for currencies a game pays out itself: laser tag tickets (1) and quest loot (100, 101). Tokens are refused. |
+| POST | `api/storefronts/v2/buyElite` | raw JSON body RequestPurchaseItemDTO (same as buyItem) | same as buyItem (PurchaseBalanceUpdateResponseDTO`1<FHMABOHAEED>); Data has the Elite boxes of the tiers so far ([details](recroom-2023-rewards.md)) |
 | GET | `api/storefronts/v2/buyInvention` | query params: 'inventionId': Int64, 'requestedPrice': Int32 (AFGEDDANEKP pairs on a GET request go to the query string) | {"InventionResponse": {"Status": Int32 (enum CFHBHALNFKC), "Invention": {"InventionId": Int64, "ReplicationId": Guid, "CreatorPlayerId": Int32, "Name": String, "Description": String, "ImageName": String, "CurrentVersionN |
 | POST | `api/storefronts/v2/buyItem` | raw JSON body (RequestPurchaseItemDTO): {"StorefrontType": Int32 (enum BJGDDFLENAO), "PurchasableItemId": Int32, "CurrencyType": Int32 (enum EAFDEJBEFJB), "RequestedPrice": Int64?, | {"BalanceUpdates": [{"UpdateResponse": Int32 (enum CABBDKFODEC: 0 Ok, 1 'Too many requests', 2 'Not enough X', 3 'You already own this', 4 '… not available', 5 'Coupon could not be applied', 6 'The price … has changed'; read from the first entry, and a refusal must not send 0), "Data": [FHM |
-| POST | `api/storefronts/v2/buyTier` | raw JSON body RequestPurchaseItemDTO (same shape as buyItem, Gift null) | same as buyItem: {"BalanceUpdates": [{"UpdateResponse": Int32, "Data": [FHMABOHAEED...]}], "Balance": Int64, "CurrencyType": Int32, "Platform": Int32} |
+| POST | `api/storefronts/v2/buyTier` | raw JSON body RequestPurchaseItemDTO (same shape as buyItem, Gift null) | same as buyItem: {"BalanceUpdates": [{"UpdateResponse": Int32, "Data": [FHMABOHAEED...]}], "Balance": Int64, "CurrencyType": Int32, "Platform": Int32}. Sent by the client itself once the acorns are enough ([details](recroom-2023-rewards.md)) |
 | GET | `api/storefronts/v3/giftdropstore/{storefrontType:int}` | none (path param Int32 = storefront type) | {"SubscriberDiscountPercent": ?, "StorefrontType": Int32, "NextUpdate": DateTime, "NewUntil": DateTime, "StoreItems": [...]} (HOEGLKNEIOF; StoreItems entries carry the purchasable-item keys PurchasableItemId/Type/Prices/ |
 | GET | `api/storefronts/v4/balance/{currencyType:int}` | none (path param Int32 = (int)EAFDEJBEFJB) | JSON array: [{"Balance": Int64, "CurrencyType": Int32 (enum EAFDEJBEFJB), "Platform": Int32 (enum JLBBOFOPOGL; NOTE the wire key for the BalanceType property is 'Platform')}] — client reduces List<BalanceResponseDTO> to  |
 | POST | `purchase/v1/cancelpurchase` | form fields: 'transactionId': Int64, 'accessToken': String | ignored — any 2xx; body not parsed |
@@ -3356,7 +3526,7 @@ Verified all 39 real HTTP routes against the DorkNet march-2023 branch. 4 hard b
 | GET | `subscription/subscriberCount/{accountId:int}` | none (path param Int32) | bare JSON integer (Int32) |
 | GET | `subscription/top/creators/today` | none | [{"AccountId": Int32, "ClubId": Int64, "SubscriberCount": Int32}] |
 | POST | `subscription/v1/cancel` | form field: 'accessToken': String | ignored — any 2xx; body not parsed |
-| POST | `subscription/{accountId:int}` | POST: form field 'roomId': Int64 (current room id via ObscuredLong, omitted when -1). DELETE: none. | ignored — any 2xx; body not parsed (client then refreshes subscription cache and fires 'CreatorClubSubscriptionUpdate' handling) |
+| POST | `subscription/{accountId:int}` | POST: form field 'roomId': Int64 (current room id via ObscuredLong, omitted when -1). DELETE: none. | {Success, Error, Value: Int64 club id}; an empty body counts as a failure (client then refreshes subscription cache and fires 'CreatorClubSubscriptionUpdate' handling) |
 
 #### Not HTTP routes
 
@@ -3364,7 +3534,7 @@ These literals look like paths but are cache keys, deeplinks or MIME types:
 
 - `api/storefronts/` — Not a route: this literal is a URL PREFIX combined via String.Format into 4 real routes (listed separately): '{0}v1/season/{1}', '{0}v4/balance/{1}', '{0}v1/balanceAddType/{1}/{2}', '{0}v3/giftdropstore/{1}'.
 - `store/invention/{0}` — Same as store/item/{0}: rec.net share deeplink for an invention (formatted with Int64 InventionId), passed to HIHEDOIIHGG/LinkManager; not an API request.
-- `store/item/{0}` — NOT an HTTP API route: rec.net web deeplink path formatted and handed to the sharing/link service HIHEDOIIHGG (implemented by RecRoom.Sharing.LinkManager) for share links/QR codes — no BNDIAONDFFF request is built.
+- `store/item/{0}` — NOT an HTTP API route: rec.net web deeplink path formatted and handed to the sharing/link service HIHEDOIIHGG (implemented by RecRoom.Sharing.LinkManager) for share links/QR codes — no BNDIAONDFFF request is built. The website opens them (`/d/store/item/{id}`, `/d/store/invention/{id}`, `/event/{id}/{code}`, `/image/{id}`, `/feed/image/{id}` with or without `/d`, and codes as `/?a={code}`): `site/src/pages/Shared.tsx`, fed by `GET api/site/v1/share/{item|invention|event|code}/{id}`, which leaves out everything private.
 
 #### Defects found in July 2026 (historical)
 
@@ -3394,7 +3564,7 @@ Handler: `DorkNet.Server/Controllers/API/Inventions/InventionsController.cs:345`
 
 ##### `POST subscription/{accountId:int}` — FIXED (was MISSING, breaks-gameplay)
 
-Implemented in `DorkNet.Server/Controllers/API/Subscriptions/SubscriptionsController.cs`: `[HttpPost("/subscription/{accountId:long}")]` binds the optional `roomId` form field through `FormOrJsonModelBinder` and `[HttpDelete("/subscription/{accountId:long}")]` takes no body. Both write/remove the canonical player→player `Subscriptions` row AND mirror into `ClubSubscriptions` for the target's creator club (oldest club they own, the same resolution `subscription/details` reports as `ClubId`) so the client's post-write refresh of `subscription/mine/member` actually shows the subscription. Both are idempotent and return a bare 200 (the client parses no body). `roomId` is attribution only — no column exists for it, so it is logged rather than persisted.
+Implemented in `DorkNet.Server/Controllers/API/Subscriptions/SubscriptionsController.cs`: `[HttpPost("/subscription/{accountId:long}")]` binds the optional `roomId` form field through `FormOrJsonModelBinder` and `[HttpDelete("/subscription/{accountId:long}")]` takes no body. Both write/remove the canonical player→player `Subscriptions` row AND a `ClubSubscriptions` row in the target's creator club (see `subscription/details`), which is what brings the subscriber the creator's announcements. Both are idempotent and return a bare 200 (the client parses no body). `roomId` is attribution only — no column exists for it, so it is logged rather than persisted.
 
 Original finding: No handler accepts POST or DELETE on subscription/{accountId} anywhere in the server (verified by grepping all HttpPost/HttpDelete attributes under subscription/: only /subscription/v1/* POSTs exist, whose literal 'v1' segment cannot match a numeric account id; the follow-graph mutations live at api/playersubscriptions/v1/subscribe/{targetId} which the 2023 client never calls). The client's subscribe (POST, form field roomId:Int64, omitted when -1) and unsubscribe (DELETE, no body) both 404 → 'Failed to subscribe to {0}' / 'Failed to unsubscribe from {0}' toasts; creator-club subscribing is entirely broken from the 2023 client.
 
@@ -3406,7 +3576,7 @@ POST exists, outer keys Subscription/PlatformAccountSubscribedPlayerId match, bu
 
 Handler: `DorkNet.Server/Controllers/API/Compatibility/CompatibilityFeatureController.cs:44`
 
-**Fix.** In CompatibilityFeatureController.UpdateAndGetCampusCardSubscription, replace the inner dictionary with the full IENPGNCIHOK shape: SubscriptionId (Int64), RecNetPlayerId (Int32), PlatformType (Int32? or null), PlatformId (String), PlatformPurchaseId (String), Level (Int32, non-zero = subscribed tier), Period (Int32), ExpirationDate (DateTime far-future), IsAutoRenewing (Boolean), CreatedAt, ModifiedAt. Keep PlatformAccountSubscribedPlayerId on the outer object.
+**Fix.** In CompatibilityFeatureController.UpdateAndGetCampusCardSubscription, replace the inner dictionary with the full IENPGNCIHOK shape: SubscriptionId (Int64), RecNetPlayerId (Int32), PlatformType (Int32? or null), PlatformId (String), PlatformPurchaseId (String), Level (Int32 enum LOMOPBPNFCE: 0 = Gold, 1 = Platinum; the new menus only treat 0 as a member), Period (Int32), ExpirationDate (DateTime far-future), IsAutoRenewing (Boolean), CreatedAt, ModifiedAt. Keep PlatformAccountSubscribedPlayerId on the outer object.
 
 ##### `GET api/storefronts/v1/season/{storefrontType:int}` — SHAPE_MISMATCH (degraded)
 
@@ -3440,14 +3610,6 @@ Handler: `DorkNet.Server/Controllers/API/Store/StorefrontsBuyController.cs:203`
 
 **Fix.** Deduct the elite price and persist a per-player elite flag that the (to-be-fixed) v1/season handler surfaces as PersonalDetails.HasEliteUpgrade = true.
 
-##### `POST api/storefronts/v1/buyForFreeGiftButton` — STUB (degraded)
-
-POST exists and the response parses well enough (Balance/CurrencyType present; "Platform" key missing, extra keys skipped), but the handler binds [FromQuery] currencyType/price while the client sends a raw JSON body {PurchasableItemId,CouponConsumablePlayerMappingId,Count,CreatorPlayerId,RequestedPrice}. The body is never read: price=0 (nothing charged) and, critically, the requested PurchasableItemId is never granted — instead a hardcoded 25-token 'FreeGiftButton' gift package is inserted. In-room free-gift-button gadgets hand out the wrong reward every time.
-
-Handler: `DorkNet.Server/Controllers/API/Store/StorefrontsBuyController.cs:283`
-
-**Fix.** Read the JSON body into a RequestPurchaseForFreeGiftButtonDTO (PurchasableItemId, CouponConsumablePlayerMappingId?, Count, CreatorPlayerId, RequestedPrice?), resolve the store item by PurchasableItemId and grant THAT item (Count times), charge RequestedPrice when set, and return { Balance, CurrencyType, Platform } (BalanceResponseDTO trio with the Platform wire key).
-
 ##### `POST api/storefronts/v1/buyPurchaseReminder` — SHAPE_MISMATCH (degraded)
 
 POST exists but is a stub: it ignores the client's form fields purchaseReminderId/requestedPrice, writes an ObjectiveProgress marker, and returns {Success:true}. Client deserializes JNPGKDJJPPM {Balance:Int64, CurrencyType:Int32, BalanceType:Int32 (key IS 'BalanceType' here, not 'Platform'), Data:[FHMABOHAEED gift packages]} — every field missing → defaults (balance shows 0) and nothing is charged or granted, so buying the reminder-advertised item silently no-ops. Low real-world impact since reminder/currentTokenBundles/v2 returns an empty list, so no reminder popups exist to buy from.
@@ -3480,7 +3642,9 @@ Handler: `DorkNet.Server/Controllers/API/Store/PurchaseController.cs:43`
 
 **Fix.** In PurchaseController.Initiate read form fields skuId (int), accessToken (string), purchaseReminderId (int?) and return { TransactionId = <numeric long id> } (e.g. a DB row id or ticks) as a JSON number.
 
-##### `GET subscription/details/{accountId:int}` — SHAPE_MISMATCH (degraded)
+##### `GET subscription/details/{accountId:int}` — FIXED (was SHAPE_MISMATCH, degraded)
+
+`ClubId` is the account's **creator club**: a hidden club of `ClubType` 1 (client enum `HMPHFOLBJIK`: Generic = 0, Creator = 1) whose members are the account's subscribers. The client posts what a player announces to their subscribers to `announcements/club/{ClubId}`, and offers no announcement at all while it is 0. The server makes the club when the player first asks for their own details or gets their first subscriber; accounts that had subscribers before get theirs at startup. It never shows up in club lists, search or lookups by name, and nobody can join or delete it.
 
 GET exists but returns {accountId,subscriberCount,subscribedCount,isSubscribed}. The client's HHOCDLAFOKB reads AccountId, ClubId (Int64), SubscriberCount — ClubId is absent so it defaults to 0, and the calling method is literally GetCreatorClubIdForSubscription: resolving a creator's club id from their profile/subscribe UI always yields 0, breaking the profile→club navigation for subscriptions.
 
@@ -3512,7 +3676,9 @@ Handler: `DorkNet.Server/Controllers/API/Store/StorefrontsController.cs:70`
 
 **Fix.** If banners are wanted: emit rows {AdCarouselItemId (unique Int32), ImageName, Title, Description, PurchasableItemIds:[Int32], PurchaseReminderId:null}.
 
-##### `GET subscription/top/creators/today` — SHAPE_MISMATCH (cosmetic)
+##### `GET subscription/top/creators/today` — FIXED (was SHAPE_MISMATCH, cosmetic)
+
+Every row carries the creator club's `ClubId`.
 
 GET exists; rows carry AccountId/SubscriberCount in both casings but omit ClubId, which the client's HHOCDLAFOKB also reads — every 'top creator' row has ClubId 0, so opening a top creator's club from the discovery list fails. List itself renders.
 
@@ -3543,38 +3709,38 @@ Verified all 30 real HTTP routes of progression-misc against DorkNet source. 24 
 | POST | `api/PlayerCheer/v1/SetSelectedCheer` | form-urlencoded: CheerCategory (Nullable<Int32> enum; omitted/empty clears selection) | body ignored (LDGADANDBIO fire-and-forget task); server returns {success:true,error:""} |
 | POST | `api/PlayerCheer/v1/create` | form-urlencoded fields: PlayerIdTo (Int64), CheerCategory (Int32 enum), RoomId (Int64, only when in a room), Anonymous (Boolean) | object {success:bool, message:string} — JSON keys obfuscated in binary; DorkNet dual-cases Success/success, Message/message, Error/error via Dictionary (validated live) |
 | GET | `api/activities/charades/v1/words/{0}` | none; {0} = card-source enum name formatted into path (String.Format of boxed enum) | JSON array of GEFMIBEPMKJ; DorkNet serves [{EN_US:string, Difficulty:int}] from CharadesWordListService (validated live per charades memory/admin library) |
-| GET | `api/challenge/v2/getCurrent` | none | object; DorkNet emits {ChallengeMapId:int, CompletedRequired:bool, StartAt/EndAt/ServerTime:DateTime, FallbackGiftName:string, ChallengeThemeString:string, Challenges:[{ChallengeId,Name,Config,Description,Tooltip,Complet |
-| POST | `api/challenge/v2/updateProgress` | raw JSON body via BNDIAONDFFF.FJLLPHFOOJJ (Newtonsoft SerializeObject at 0x1817F9920); exact key literals in metadata attributes (not in ISIL). DorkNet binds Id/ChallengeMapId/Chal | body ignored (KDOPJCNKOOK = send-with-no-response) |
-| POST | `api/checklist/v1/complete` | JSON body {"ItemIndex": Int32} (DTO name + property preserved in decomp) | gift/balance-update object; DorkNet returns BalanceUpdateResponse(balance, RecCenterTokens, credit, 303) — validated live |
-| GET | `api/checklist/v1/current` | none | bare JSON array; DorkNet emits [{Order:int, Objective:int, Count:int, CreditAmount:int}] (superset of the 3 client fields; extras ignored) — validated live |
+| GET | `api/challenge/v2/getCurrent` | none | object ([what the configs mean](recroom-2023-challenges.md)); DorkNet emits {ChallengeMapId:int, CompletedRequired:bool, StartAt/EndAt/ServerTime:DateTime, FallbackGiftName:string, ChallengeThemeString:string, Challenges:[{ChallengeId,Name,Config,Description,Tooltip,Complet |
+| POST | `api/challenge/v2/updateProgress` | raw JSON body, a serialized Dictionary<String,String>: {ChallengeMapId, ChallengeId, Config, Complete}, **every value is text** ([details](recroom-2023-challenges.md)) | body ignored (KDOPJCNKOOK = send-with-no-response) |
+| POST | `api/checklist/v1/complete` | JSON body {"ItemIndex": Int32} = the challenge's Order | The reward as a gift package (reader `FKANCKLCCDI`), or 204 when it was already paid |
+| GET | `api/checklist/v1/current` | none | bare JSON array; DorkNet emits [{Order:int, Objective:int, Count:int, CreditAmount:int}] (superset of the 3 client fields; extras ignored). No done flag: the client takes that from `api/objectives/v1/myprogress`, Group 3, Index = Order (`BABPDANKFPO..ctor`) |
 | GET | `api/communityboard/v2/current` | none | object with board sections; DorkNet emits InstagramImages:[{ImageName,ImageUrl}], FeaturedRoomGroup:{FeaturedRoomGroupId,Name,Rooms:[{RoomName,RoomId,ImageName}]}, video/thumbnail fields (CommunityBoardController documen |
 | POST | `api/freegifts/v1/sendmultiple` | raw JSON body = Newtonsoft-serialized MultiRecipientFreeGiftRequestDTO: {"ToPlayerIds":[int], "Message":string, "GiftContext":int} | body ignored (fire-and-forget); server returns {Success,Sent} |
 | GET | `api/gamerewards/v1/pending` | none | bare JSON array of reward selections; DorkNet emits [{RewardSelectionId:long, Message:string, GiftContext:int, RewardType:int, GiftDrop1/2/3:EFFIEFEFHHB-shaped store gift drops (AvatarItemId Int32 strict), CreatedAt:Date |
-| POST | `api/gamerewards/v1/request` | form-urlencoded: rewardType (enum), Message (string, capital M), giftContext (enum, only when non-null) | body ignored (LDGADANDBIO); server returns {Success,Error} |
-| POST | `api/gamerewards/v1/select` | form-urlencoded: rewardSelectionId (Int64, from GLOFCEJBIGB.FEFHNOHNMJL), giftDropId (Int32) | body ignored (LDGADANDBIO); server returns {Success,Error} and grants the item |
+| POST | `api/gamerewards/v1/request` | form-urlencoded: rewardType (enum), Message (string, capital M), giftContext (enum, only when non-null) | body ignored (LDGADANDBIO); server returns {Success,Error} At most 20 an hour, together with `gifts/generate`. The choice itself arrives as the push `RewardSelectionReceived` |
+| POST | `api/gamerewards/v1/select` | form-urlencoded: rewardSelectionId (Int64, from GLOFCEJBIGB.FEFHNOHNMJL), giftDropId (Int32) | body ignored (LDGADANDBIO); server returns {Success,Error} and sends the item as a gift box (push 31), which is how the game learns about it |
 | GET | `api/incentivizedreferrals/` | query: take (Int32, optional), continuationToken (string, optional) | object {referral-entry list + continuation token} — exact JSON keys UNKNOWN (obfuscated properties, no reader literals located). DISCREPANCY: DorkNet maps GET api/incentivizedreferrals ('' route) to the same progress-sha |
 | POST | `api/incentivizedreferrals/claim` | form-urlencoded: ReferralRewardId (Int32, PascalCase) | `{success, value, error}` around: JSON array of reward selections (empty array = nothing to claim; an object crashes the strict array reader per server doc). DorkNet returns [{rewardSelectionId:long, rewardType:string}] |
 | GET | `api/incentivizedreferrals/progress` | none (cached client-side via AMDPEBKIHOH TimeSpan) | `{success, value, error}` around: object {int + milestone list}; exact JSON keys UNKNOWN (obfuscated). DorkNet emits {ReferralCount,RequiredReferralCount,CanClaim,Claimed,RewardCurrencyType,RewardCurrency} — shape not verified against the 2023 reader |
-| GET | `api/influencerpartnerprogram/influencer` | query: accountId (Int32) | bare JSON Int32; 0 means 'not an influencer' (client converter maps 0 -> null); empty body throws 'Response was empty' |
-| GET | `api/influencerpartnerprogram/influencers` | query: take (Int32, client sends 1000), continuationToken (string, omitted when null) | object {InfluencerIds:int[], ContinuationToken:string\|null} — MUST be an object not a bare array; non-null ContinuationToken triggers recursive next-page fetch (server doc cites reader FLEDNKHKIND.txt:215-265 registerin |
+| GET | `api/influencerpartnerprogram/influencer` | query: accountId (Int32) | bare JSON Int32: whom this account supports, 0 = nobody (`BaseAccountModel` puts it in `SupportedInfluencerId`; converter maps 0 -> null); empty body throws 'Response was empty' |
+| GET | `api/influencerpartnerprogram/influencers` | query: take (Int32, client sends 1000), continuationToken (string, omitted when null) | object {InfluencerIds:int[], ContinuationToken:string\|null}: players with a public room (no dorms), published invention or public clothing; an influencer can't support another one — MUST be an object not a bare array; non-null ContinuationToken triggers recursive next-page fetch (server doc cites reader FLEDNKHKIND.txt:215-265 registerin |
 | GET | `api/influencerpartnerprogram/myinfluencer` | none | bare JSON Int32; 0 = supporting nobody (converter maps 0 -> null) |
 | POST | `api/influencerpartnerprogram/remove` | form-urlencoded: influencerAccountId (Int32) | body ignored (fire-and-forget) |
 | POST | `api/influencerpartnerprogram/support` | form-urlencoded: influencerAccountId (Int32) | body ignored (fire-and-forget) |
 | GET | `api/itemWishlists/v1/wishlist/` | none; accountId concatenated onto path -> GET api/itemWishlists/v1/wishlist/{accountId} | bare JSON array of BFJNGMGONED (empty array valid; 404/empty body crashes with 'Response was empty') |
-| POST | `api/objectives/v1/cleargroup` | raw JSON body via JsonUtility.ToJson: {"Group": Int32} | object; DorkNet emits {Group:int, IsCompleted:bool, ClearedAt:string(ISO), RequiresCompleteOnServer:bool, IsRewarded:bool}. DISCREPANCY: server binds [FromForm(Name="group")] (ProgressionController.cs:386-390) but the 20 |
+| POST | `api/objectives/v1/cleargroup` | raw JSON body via JsonUtility.ToJson: {"Group": Int32}. Starts a new day for the player; not a completion | object {Group:int, IsCompleted:bool, ClearedAt:string(ISO), RequiresCompleteOnServer:bool, IsRewarded:bool} |
 | POST | `api/objectives/v1/completegroup` | raw JSON body {"Group": Int32} (JsonUtility) | object; DorkNet emits {Group:int, IsCompleted:bool, ClearedAt:string, RequiresCompleteOnServer:bool, IsRewarded:bool, Rewarded:bool} via [FromBody] binding — validated live |
-| GET | `api/objectives/v1/myprogress` | none | object; DorkNet emits {Objectives:[{Index:int,Group:int,Progress:float,VisualProgress:float,IsCompleted:bool,HasClaimedReward:bool}], ObjectiveGroups:[{Group,IsCompleted,ClearedAt,RequiresCompleteOnServer,IsRewarded}]} — |
-| POST | `api/objectives/v1/updateobjective` | raw JSON body (Newtonsoft serialize at 0x1817F9920 -> FJLLPHFOOJJ); DorkNet binds UpdateObjectiveRequest {Group,Index,Progress,IsCompleted} case-insensitively | loosely handled — client uses FPCPAJAAHME (raw response, no strict typed parse); DorkNet returns {Index,Group,Progress,VisualProgress,IsCompleted,HasClaimedReward} |
-| GET | `api/quickPlay/v1/getandclear` | none | object with OBFUSCATED keys — DorkNet's QuickPlayLaunchTarget emits {OKCGKFJELAC:bool, INMKAFBAOPC:string, FIOPJIIOCGA:int?, ICKOEFDNOPM:string, KLDCJBLLDKN:int?, OFBMKDAONNE:bool, FMKHKNCEBCN:object?, EEFNKAFLPLG:long?} |
-| POST | `api/roomEarningsDistributions/v1/earningsDistribution` | raw JSON body = serialized distribution {RoomId:long, mapping Dictionary<accountId:int, percent:byte>, method enum} (Newtonsoft; exact key literals in metadata — DorkNet reads Room | `{success, value, error}` around: the saved distribution object (same shape as GET); server echoes BuildDto(roomId, method, mapping) |
-| GET | `api/royale/v1/current` | none | object {TotalXP:long, Level:int, RankIdx:int, RankName:string, CurrentLevelXPThreshold:long, NextLevelXPThreshold:long, NextLevelAcornReward:int} (CLR types match PLCAPKKIEAK exactly; validated live) |
-| POST | `api/royale/v2/matchcomplete` | raw JSON body (JsonUtility.ToJson): {"Rank":int, "NumEliminations":int, "SecondsAlive":int, "WalkGame":bool, "CustomGame":bool, "ChestsOpened":int, "ShieldPotionsConsumed":int, "He | object {XPAwardStrings:List<string>, TotalXPAwarded:long, NewProgress:[PLCAPKKIEAK]} — CLR types match MFDLADFOKPN exactly; validated live |
+| GET | `api/objectives/v1/myprogress` | none | object; DorkNet emits {Objectives:[{Index:int,Group:int,Progress:float,VisualProgress:float,IsCompleted:bool,HasClaimedReward:bool}], ObjectiveGroups:[{Group,IsCompleted,ClearedAt,RequiresCompleteOnServer,IsRewarded}]}. A finished new-player challenge must be in Objectives as Group **3**, Index = its Order, IsCompleted and HasClaimedReward true; the client never reports that itself, so without the row it is open again after a restart. One row per (Group, Index): the client uses the first |
+| POST | `api/objectives/v1/updateobjective` | raw JSON body {Group, Index, Progress, VisualProgress, IsCompleted}; Progress is a count, not a fraction ([details](recroom-2023-challenges.md)) | loosely handled — client uses FPCPAJAAHME (raw response, no strict typed parse); DorkNet returns {Index,Group,Progress,VisualProgress,IsCompleted,HasClaimedReward} |
+| GET | `api/quickPlay/v1/getandclear` | none | OIFCOJCADEC {TargetPlayerId: Int32?, RoomName: String, ActionCode: String}; all null means nowhere to go |
+| POST | `api/roomEarningsDistributions/v1/earningsDistribution` | raw JSON body = serialized distribution {RoomId:long, mapping Dictionary<accountId:int, percent:byte>, method enum} (Newtonsoft; exact key literals in metadata — DorkNet reads Room | `{success, value, error}` around: the saved distribution object (same shape as GET); server echoes BuildDto(roomId, method, mapping). Creator only; custom shares must total 100. How it is paid out: `recroom-2023-room-consumables.md` |
+| GET | `api/royale/v1/current` | none | object {TotalXP:long, Level:int, RankIdx:int, RankName:string, CurrentLevelXPThreshold:long, NextLevelXPThreshold:long, NextLevelAcornReward:int} (CLR types match PLCAPKKIEAK exactly; validated live); RankIdx is 0 to 6 ([details](recroom-2023-rewards.md)) |
+| POST | `api/royale/v2/matchcomplete` | raw JSON body (JsonUtility.ToJson): {"Rank":int, "NumEliminations":int, "SecondsAlive":int, "WalkGame":bool, "CustomGame":bool, "ChestsOpened":int, "ShieldPotionsConsumed":int, "He | object {XPAwardStrings:List<string>, TotalXPAwarded:long, NewProgress:[PLCAPKKIEAK]} — CLR types match MFDLADFOKPN exactly; validated live. NewProgress has one entry with a full bar per finished level, then the current one ([details](recroom-2023-rewards.md)) |
 | GET | `api/subscriptionseasons/v1/seasons/current` | none (client caches with TimeSpan.FromHours) | object; exact JSON keys UNKNOWN (obfuscated properties). RISK: first property is a Guid — DorkNet's SubscriptionSeasonsController emits SeasonId as "yyyyMM" string plus {Name, StartAt, EndAt, ActiveSubscriberCount, Rewar |
 | DELETE | `invite/{0}` | none; {0} = invite/message id in path. Issued against host 3 = Matchmaking (match.* subdomain) | body ignored (KDOPJCNKOOK fire-and-forget) |
-| POST | `leaderboard/CheckAndSetStat` | raw JSON body = Newtonsoft-serialized SetStatRequestDTO: {"StatChannel":int, "RoomId":long, "StatValue":int, "CurrentStatValue":int\|null} | deserialized into enum KLLFFIDADCN — a bare JSON scalar works (0 or "Success"); Newtonsoft enum reader accepts int or name string. GAP: DorkNet registers only leaderboard/SetStat (LeaderboardController.cs:75-76); the 202 |
-| POST | `leaderboard/GetNearbyScores` | raw JSON body (closure pre-serializes DTO to string, passed via FJLLPHFOOJJ): keys are the preserved DTO field names above | single-list wrapper; DorkNet emits {rows:[{playerId:int, score:long, rank:int}]} (2020-validated SingleLeaderboard shape; must be an object with the list key, never a bare array) |
-| POST | `leaderboard/GetPlayerRank` | raw JSON body = serialized GetRankRequestDTO (preserved field names) | single entry object; DorkNet emits {playerId:int, score:long, rank:int} (camelCase per its FullLeaderboard.Entry evidence; zero-entry {playerId:0,score:0,rank:0} valid) |
-| POST | `leaderboard/GetRanks` | raw JSON body = serialized GetRanksRequestDTO (preserved field names) | {rows:[{playerId:int, score:long, rank:int}]} wrapper (same as GetNearbyScores) |
+| POST | `leaderboard/CheckAndSetStat` | raw JSON body = SetStatRequestDTO: {"StatChannel":int, "RoomId":long, "StatValue":int, "CurrentStatValue":int\|null} | a bare number, enum KLLFFIDADCN: 0 Success, 1 InvalidStat (the stored value isn't CurrentStatValue), 2 RedisConnectionError. Anything but 0 makes the game forget the value it knew |
+| POST | `leaderboard/GetNearbyScores` | raw JSON body = GetRankRequestDTO {"PlayerId","StatChannel","RoomId","FilterType","SortAscending"} + "WindowSize" (rows in all, Stunt Runner asks 8). FilterType 0 = everybody, 1 = friends and the player; SortAscending = the lowest value is the best | {rows:[{playerId:int, score:long, rank:int}]}, an object, never a bare array; **rank counts from 0** (the game shows rank + 1); 404 = none |
+| POST | `leaderboard/GetPlayerRank` | raw JSON body = GetRankRequestDTO, as above | {playerId:int, score:long, rank:int}, rank from 0; **404 when the player has no score**. `null` or an empty body is refused ("Received blank response when we expected data"), and a made-up score of 0 means that no Stunt Runner time ever counts as better |
+| POST | `leaderboard/GetRanks` | raw JSON body = GetRankRequestDTO + "RankStart","RankEnd", both included, from 0 (GMHDPPLGMDP.KBOLLGPDMPC takes one off) | same as GetNearbyScores |
 | GET | `role/{0}/{1}` | none; path = role/{roleName-UriEscaped}/{accountId}; roleName literals passed by the two call sites are "developer" and "moderator". Issued against host 0 = Auth (auth.* subdomain) | bare JSON true/false |
 
 #### Not HTTP routes
@@ -3668,12 +3834,12 @@ Handler: `DorkNet.Server/Controllers/API/Rooms/V2/RoomsController.cs:2307 (GET o
 | POST | `api/PlayerReporting/v1/deviceId` | form fields: oldDeviceId=String, newDeviceId=String (current device id from static getter), platform=Int32 (HHJIBNMLOAC enum). Note lowercase keys. | Body ignored — client uses BNDIAONDFFF.KDOPJCNKOOK (non-generic Task); any 2xx suffices. |
 | POST | `api/PlayerReporting/v1/hile` | form fields: Message=String, Type=Int32 (HHKINDNBLEE cheat-type enum), ReportedPlayer=boxed Nullable<Int32> (omitted/empty when null) | Bare JSON boolean (true/false) — parsed via BNDIAONDFFF.FDKKOPAPDGF<Boolean>, then Action<Boolean> continuation. |
 | POST | `api/PlayerReporting/v1/instantKick` | RAW JSON body (NOT form): UnityEngine.JsonUtility.ToJson of RecNet.KickPlayerDTO with field at offset16=Int64 game session id (same Matchmaking+16 field posted as GameSessionId els | PHMHCPEMABG { Boolean, String }. Failure toast: "Failed instant kick". |
-| GET | `api/PlayerReporting/v1/moderationBlockDetails` | none | Single JSON object (NOT an array) deserialized into PIBLFGPOCIB. 2023 DTO has 12 properties (getters in PIBLFGPOCIB.txt): report-category enum (FPIBGPIAOBI/BDOGOIGCKMK), Int32, Int64, Boolean, String, Nullable<Int32>, 3x |
+| GET | `api/PlayerReporting/v1/moderationBlockDetails` | none | Single JSON object (NOT an array), the flat block `{ReportCategory, Duration, GameSessionId, IsHostKick, Message, PlayerIdReporter, IsBan, IsVoiceModAutoban, IsWarning, VoteKickReason, TimeoutStartedAt}` (PIBLFGPOCIB). See [Bans and warnings](#bans-and-warnings) |
 | GET | `api/PlayerReporting/v1/voteToKickReasons` | none | JSON array List<FINKMCHCBMP>; FINKMCHCBMP (nested in FPIBGPIAOBI) = { BDOGOIGCKMK category enum (getter CEECFKOHHHC), String reason text (getter MKDJAFJMMOL) }. Exact keys not in ISIL; server serves [{ReportCategory:int, |
 | POST | `api/PlayerReporting/v3/create` | form fields (BNDIAONDFFF.AFGEDDANEKP): PlayerIdReported=Int32, ReportCategory=Int32 (BDOGOIGCKMK enum), Details=String, HeightReporter=String (float ToString "F2" InvariantCulture) | PHMHCPEMABG { Boolean success-flag (getter GJLFIFEJDEH), String message (getter ABGLLJPIMIO) }. Exact JSON keys not in ISIL (attribute metadata); Newtonsoft matches case-insensitively — DorkNet convention is dual-cased S |
 | POST | `api/PlayerReporting/v3/voteToKick` | form fields: PlayerId=Int64, Response=Boolean, Reason=String, GameSessionId=Int64 (Matchmaking current session, offset +16) | PHMHCPEMABG { Boolean, String } as above. Failure toast: "Failed vote to kick". |
 | POST | `api/ageverification/generateCode` | none | Bare JSON string (the code), e.g. "123456" — TResponse is String inside the IPCJLCNIBEG envelope (same parse family as hile's bare Boolean). Failure toast: "Failed to generate action code". |
-| GET | `api/banappeal/generateCode` | none (gated on a logged-in check before issuing) | Bare JSON string (the appeal code) — continuation is Func<IPCJLCNIBEG<String>, FGLDKEJLAKB<String>>. Failure toast: "Failed to generate action code". |
+| GET | `api/banappeal/generateCode` | none (gated on a logged-in check before issuing) | `{Success, Error, Value}`; `Value` is a web address with exactly one query parameter, `https://<site>/ban-appeal?code=…`. Failure toast: "Failed to generate action code". See [Bans and warnings](#bans-and-warnings) |
 | POST | `api/clubreporting/v1/report` | form fields (note camelCase, unlike PlayerReporting): clubId=Int64, reportCategory=Int32, details=String | PHMHCPEMABG { Boolean, String } (continuation Func<PHMHCPEMABG, LDGADANDBIO>). |
 | POST | `api/playerwarnings` | form fields: WarnedPlayerId=Int32, ReportCategory=Int32, DisplayReason=String, ModeratorNote=String. Gated client-side behind an ObscuredBool (moderator capability flag); non-moder | DJMHAFPGLLN { Boolean (getter GJLFIFEJDEH), String (getter BGKMGILIJCM) }. Exact keys UNKNOWN (attribute metadata); plausibly Success + WarningId given the server's acknowledge response shape. |
 | POST | `api/playerwarnings/acknowledge` | none — no form fields, no query. The client acknowledges its pending warning implicitly. | DJMHAFPGLLN { Boolean, String }. Failure toast: "Failed to acknowledge warning". |
@@ -3702,6 +3868,17 @@ Handler exists, accepts POST, binds PlayerId/Response/GameSessionId, and returns
 Handler: `DorkNet.Server/Controllers/API/Moderation/InGameModerationController.cs:88-104`
 
 **Fix.** In InGameModerationController.VoteToKick, tally yes-votes per (gameSessionId, playerId) (in-memory or DB), and once a majority/threshold of the room instance's players vote yes, invoke notifications.KickPlayerAsync(target, reason) like InstantKick does (:141). Also bind [FromForm(Name="Reason")] and pass it into the kick message.
+
+#### Bans and warnings
+
+The game asks for `moderationBlockDetails` once, right after signing in (`TitleScreenFlowModel.EGAHBFINDCF`), and keeps the answer.
+
+- `Duration` (seconds) above 0 means "blocked": the game only starts in the dorm (`BootSequence.OMFAJELDPMI`), refuses to join anything else, locks the watch and shows its ban screen, or its warning screen when `IsWarning` is set (`DormroomSceneManager.JDFOLAGHMCE`). `2147483647` is written as "This ban is permanent."
+- The ban text is `Message` (or the name of `ReportCategory`, or "Misc"), the time left, the username and `TimeoutStartedAt` (`ModerationManager.GetBannedText`). The warning screen shows `Message`.
+- The dorm looks at the duration again every moment. A `ModerationUnkick` push carrying the same object with `Duration` 0 lets the player out right away. Confirming a warning (`playerwarnings/acknowledge`) only closes the screen, so the server sends that push; it also does when an admin lifts a ban.
+- "Ban Appeal" takes the `Value` of `banappeal/generateCode` for a URI, shows "Visit {address}", "Use code: {the one parameter}" and opens it (`BanDetailsBulletinBoardUI.ICFPMBLJMNE`). The website page hands the text in as a player report that starts with `[ban appeal]`; one open appeal per player.
+
+A banned player can therefore sign in, read, stay connected and enter their own dorm; every other write and every way into another room is answered with 403 `{"Error":"banned","Until":…}` (`BanCheckMiddleware`). Warnings sit in `PlayerWarnings`; the moderator's note is never sent to the player. A new warning shows at the player's next start.
 
 ##### `POST api/playerwarnings` — VERB_MISMATCH (degraded)
 
@@ -3767,7 +3944,7 @@ SERVER GAPS FOUND (routes the 2023 client can hit that DorkNet does not register
 
 SERVER SHAPE MISMATCHES (working but lossy): api/config/v1/azurespeech — client key is "Key", server sends "SubscriptionKey" (client gets null Key); api/config/v1/amplitude — client also reads RudderStackKey/UseRudderStack/StatSigKey; api/config/v1/backtrace — client's 9 keys (ANRThresholdMs, CaptureNativeCrashes, FilterType, LogLineCount, MessageCount, MessageRegex, ReportBudget, SampleRate, VersionRegex) are mostly absent from the server response (only SampleRate/ReportBudget present); all fields silently default today.
 
-Announcement Meta quirk: JDPPAFLFNBD's "Meta" is serialized on the wire as a JSON STRING (custom formatter MCAOGKPHCAD delegates to the String formatter), parsed client-side by MetaData.EHHMPPCEFKA; MetaData's own fields are name-preserved (Type, JsonData) so the inner JSON very likely uses those keys (inner-key casing not literal-verified — marked as inferred).
+Announcement Meta quirk: JDPPAFLFNBD's "Meta" is serialized on the wire as a JSON STRING (custom formatter MCAOGKPHCAD delegates to the String formatter), parsed client-side by MetaData.EHHMPPCEFKA; MetaData's own fields are name-preserved (Type, JsonData) and the inner JSON uses those keys, as recorded from the running client: `{"Type":3,"JsonData":"{…}"}`. It holds what the announcement's button leads to; the server keeps it as sent (`ClubAnnouncements.Meta`, up to 2000 characters, dropped when it isn't a JSON object). An edit never sends it, so it stays.
 
 Trigger-verification caveat: gameplay-flow attributions are grounded in the client layer itself (method/error-string evidence such as "Failed to download ConfigSettings", "GameConfig.Refresh", "GetWhitelistedDisplayNameEmojis", ExternalShareImpl) rather than full Assembly-CSharp caller walks, except feed/{0}/{1} and feed/query where RRUI callers were located.
 
@@ -3775,7 +3952,7 @@ Trigger-verification caveat: gameplay-flow attributions are grounded in the clie
 
 | Verb | Route | Request | Response |
 |---|---|---|---|
-| POST | `actionlink` | form fields (url-encoded body): data=String, validHours=Int32, maxCount=Int32 (omitted when null), codeType=Int32 (enum HHNMLNJHFNG), extraDataId=Int64 (omitted when null). Host =  | bare JSON string — the generated action-link code |
+| POST | `actionlink` | form fields (url-encoded body): data=String, validHours=Int32, maxCount=Int32 (omitted when null), codeType=Int32 (enum HHNMLNJHFNG), extraDataId=Int64 (omitted when null). Host =  | bare JSON string — a link with the new code as `a` (`https://<site>/?a=CODE`); the client cuts the code out of it and shows nothing for a bare code |
 | GET | `actionlink/{code}` | none (code concatenated into path). Host = Link (11) | {CreatorPlayerId:Int32, Data:String, IsValid:Boolean} — tri-casing accepted |
 | POST | `actionlink/{code}/consume` | path: actionlink/{WebUtility.UrlEncode(code)}/consume; form fields: id=String(code), validHours=Int32 (omitted when null), codeType=Int32, newPlayer=Boolean, newInstall=Boolean. Ho | {CreatorPlayerId:Int32, Data:String, IsValid:Boolean} |
 | POST | `announcements/club/{clubId}` | form fields: title=String, body=String, imageName=String, meta=String (MetaData serialized to a JSON string). Host = Clubs (13). Client validates title/body length first (JBIDNCFHA | `{success, value, error}` around: JSON integer (Int64) — the new AnnouncementId |
@@ -3793,8 +3970,8 @@ Trigger-verification caveat: gameplay-flow attributions are grounded in the clie
 | GET | `api/config/v1/backtrace` | query params: platformType=String (from platform enum PAPLNIPKAMG via OLEJHIBGHEB), allocate=Boolean | {ANRThresholdMs, CaptureNativeCrashes, FilterType, LogLineCount, MessageCount, ReportBudget: Int32s; SampleRate:Single; MessageRegex:String, VersionRegex:String} — tri-casing accepted. Exact key↔field pairing among the s |
 | GET | `api/config/v1/cohortnux/{cohortId}` | none (cohort id in path, Int32) | JSON array of {ButtonNumber:Int32, Version:Int32 (enum MDPAPEEJFED), Override:Int32 (enum IAEGEKLOMHF), CustomTitle:String, CustomDescription:String, CustomRoomName:String, DefaultTitle:String, DefaultDescription:String, |
 | GET | `api/config/v1/freegiftbutton` | none | bare JSON boolean: true\|false |
-| GET | `api/config/v2` | none | Object with exactly 8 recognized keys (each accepted in PascalCase/camelCase/lowercase): LevelProgressionMaps: [{Level:Int32, RequiredXp:Int32, GiftDropId:Int32?}], DailyObjectives: OIMDBINAEGE[][] i.e. array-of-arrays o |
-| GET | `api/gameconfigs/v1/all` | none | JSON array of {Key:String, Value:String, StartTime:DateTime? (ISO8601), EndTime:DateTime?} — tri-casing accepted. Carries the `UGC.CircuitsV2.Limit.*` family that fills `RecRoom.CircuitsV2.Config.LimitConfig`, including the per-frame RPC/byte budgets — see `docs/recroom-2023-circuitsv2-limits.md` |
+| GET | `api/config/v2` | none | Object with exactly 8 recognized keys (each accepted in PascalCase/camelCase/lowercase): LevelProgressionMaps: [{Level:Int32, RequiredXp:Int32 (the step from the level before, [details](recroom-2023-challenges.md#levels)), GiftDropId:Int32?}], DailyObjectives: OIMDBINAEGE[][] i.e. array-of-arrays o |
+| GET | `api/gameconfigs/v1/all` | none | JSON array of {Key:String, Value:String, StartTime:DateTime? (ISO8601), EndTime:DateTime?} — tri-casing accepted. Carries the `UGC.CircuitsV2.Limit.*` family that fills `RecRoom.CircuitsV2.Config.LimitConfig`, including the per-frame RPC/byte budgets — see `docs/recroom-2023-circuitsv2-limits.md`. `CustomAvatarItems.CustomShirtId` (Int32, 0 when missing) is the template the clothing board draws on (`ClothingCustomizerModel`, `CustomAvatarItemDetailsModel.KIPLILLIGLG`): 2184, `UGCTee_Shirt` |
 | GET | `api/testcasemanagement/v1/testcase/{id}` | none (string id concatenated into path) | {Id:String, Key:String, Title:String, Description:String, RoomName:String, Status:Int32 (enum LIHDCCJNKGC), AssignedPlayerNames:[String], Tags:[String], JiraUrl:String, Comments:[{Comment:String, CreatedAt:DateTime}]} —  |
 | POST | `api/testcasemanagement/v1/testcase/{id}/claim` | none (empty body) | none consumed (BNDIAONDFFF.KDOPJCNKOOK = fire, ignore body); 2xx status only |
 | POST | `api/testcasemanagement/v1/testcase/{id}/comment` | raw JSON body = JsonConvert.SerializeObject(comment) → a JSON string literal, e.g. "\"my comment\"" | none consumed; 2xx status only |
@@ -3844,7 +4021,7 @@ Handler exists (GET api/config + api/config/v2) and returns RecRoomConfig, but t
 
 Handler: `DorkNet.Server\Controllers\API\Config\V2\ConfigController.cs:12`
 
-**Fix.** In DorkNet.Models\Config\RecRoomConfig.cs add StorefrontConfig {AwardCurrencyCooldownSeconds:float}, RoomKeyConfig {MaxKeysPerRoom:int}, RoomCurrencyConfig {MinPlayerLevelForGifting:int} properties (JsonPropertyName PascalCase) with sane defaults, and add nullable int GiftDropId to LevelProgressionEntry.
+**Fixed.** `StorefrontConfig {MinPlayerLevelForGifting:int}`, `RoomKeyConfig {MaxKeysPerRoom:int}` and `RoomCurrencyConfig {AwardCurrencyCooldownSeconds:float}` are sent now. The client falls back to 15 and 60 without the first and the last, but `RoomKeyConfig` has to be there: "Add Key" in the room settings throws without it (`AHMBBJNANBP.ADAKCBFAGKG`). `ShareBaseUrl` is a format string (`https://<site>/{0}`); without the `{0}` every shared link is the bare address. `GiftDropId` stays out (nullable, no box for a level).
 
 ##### `GET config/categories` — SHAPE_MISMATCH (degraded)
 
@@ -3898,7 +4075,7 @@ Was unrouted (PageviewController.cs:28-32 documented actionlink/* as out-of-scop
 
 ##### `POST actionlink` — FIXED
 
-Now `LinkController.ActionLinkCreate` — `[HttpPost("/actionlink")]`, `[Authorize]`. Verb from CKBKHENHCAN.txt:1226 (`106 Move rdx, 2`), host `105 Move r8, 11` at :1225. Form fields bound through `FormOrJsonModelBinder`: data (:1234), validHours (:1249), maxCount (:1261), codeType (:1273), extraDataId (:1287). Return type is `FGLDKEJLAKB<System.String>` (:860) so the body is a bare JSON string — emitted with `Content(JsonSerializer.Serialize(code), "application/json")`, because `Ok(string)` goes out as unquoted text/plain via StringOutputFormatter.
+Now `LinkController.ActionLinkCreate` — `[HttpPost("/actionlink")]`, `[Authorize]`. Verb from CKBKHENHCAN.txt:1226 (`106 Move rdx, 2`), host `105 Move r8, 11` at :1225. Form fields bound through `FormOrJsonModelBinder`: data (:1234), validHours (:1249), maxCount (:1261), codeType (:1273), extraDataId (:1287). Return type is `FGLDKEJLAKB<System.String>` (:860) so the body is a bare JSON string — emitted with `Content(JsonSerializer.Serialize(link), "application/json")`, because `Ok(string)` goes out as unquoted text/plain via StringOutputFormatter.
 
 Codes are 8 characters from the unambiguous alphabet `23456789ABCDEFGHJKLMNPQRSTUVWXYZ` (no O/0/I/1 — players re-type these into ActionCodeConsumptionModel), reserved with a global uniqueness check before insert.
 
@@ -3952,7 +4129,7 @@ Server sends only {AmplitudeKey:""}. The 2023 DTO FGJMMNJGDKB also reads RudderS
 
 Handler: `DorkNet.Server\Controllers\API\Config\V1\ConfigController.cs:21-22`
 
-**Fix.** Extend GetAmplitude to Ok(new { AmplitudeKey = "", RudderStackKey = "", UseRudderStack = false, StatSigKey = "" }) for exact-shape completeness.
+**Leave it that way.** Never send a non-empty `StatSigKey`: it switches on the client's Statsig SDK, and a client without the mod would send its player's id to the real statsigapi.net. The client mod supplies the key itself, after pointing the SDK at the server ([recroom-2023-split-tests.md](recroom-2023-split-tests.md)).
 
 ##### `GET api/config/v1/backtrace` — SHAPE_MISMATCH (cosmetic)
 

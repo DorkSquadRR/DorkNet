@@ -21,6 +21,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Plain C#, without the game: tested against the server's own answer. -->
+    <Compile Include="..\DorkNet.ClientMod\SplitTestValues.cs" Link="SplitTestValues.cs" />
+    <Compile Include="..\DorkNet.ClientMod\WatchStyle.cs" Link="WatchStyle.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 

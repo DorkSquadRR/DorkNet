@@ -20,7 +20,8 @@ namespace DorkNet.Server.Controllers.API.PlayerSubscriptions;
 [Route("api/[controller]/v1")]
 [Authorize]
 public class PlayerSubscriptionsController(
-    DorkNetDbContext db) : ControllerBase
+    DorkNetDbContext db,
+    ClubService clubs) : ControllerBase
 {
     private long Me => this.RequireCurrentPlayerId();
 
@@ -70,6 +71,13 @@ public class PlayerSubscriptionsController(
             .Select(g => new { g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.Key, x => x.Count);
 
+        var creators = top.Select(c => c.AccountId).ToList();
+        var clubOf = (await db.Clubs.AsNoTracking()
+                .Where(c => creators.Contains(c.CreatorPlayerId) && c.State == 0 && c.ClubType == ClubEntity.TypeCreator)
+                .Select(c => new { c.CreatorPlayerId, c.Id })
+                .ToListAsync())
+            .ToLookup(c => c.CreatorPlayerId, c => c.Id);
+
         // Dictionaries preserve literal key casing (anonymous objects would be
         // forced to camelCase by the server policy); the creator DTO's keys
         // are obfuscated in the dump, so emit both cases to be safe.
@@ -80,6 +88,8 @@ public class PlayerSubscriptionsController(
             {
                 ["AccountId"] = (int)c.AccountId,
                 ["accountId"] = (int)c.AccountId,
+                ["ClubId"] = clubOf[c.AccountId].FirstOrDefault(),
+                ["clubId"] = clubOf[c.AccountId].FirstOrDefault(),
                 ["SubscriberCount"] = c.SubscriberCount,
                 ["subscriberCount"] = c.SubscriberCount,
                 ["NewSubscribersToday"] = newToday,
@@ -93,16 +103,8 @@ public class PlayerSubscriptionsController(
     {
         if (targetId == Me) return BadRequest("cannot_subscribe_to_self");
 
-        var existing = await db.Subscriptions.FirstOrDefaultAsync(s =>
-            s.SubscriberPlayerId == Me && s.TargetPlayerId == targetId);
-        if (existing is not null) return Ok(new { already_subscribed = true });
-
-        db.Subscriptions.Add(new SubscriptionEntity
-        {
-            SubscriberPlayerId = Me,
-            TargetPlayerId = targetId,
-        });
-        await db.SaveChangesAsync();
+        if (!await db.Players.AnyAsync(p => p.Id == targetId)) return NotFound();
+        await clubs.SubscribeToCreatorAsync(Me, targetId);
 
         // No real-time push: no client message type for new subscribers, and
         // the old SubscriptionUpdateProfile {Reason:"NewSubscriber"} blob
@@ -115,11 +117,7 @@ public class PlayerSubscriptionsController(
     [HttpPost("unsubscribe/{targetId:long}")]
     public async Task<ActionResult> Unsubscribe(long targetId)
     {
-        var row = await db.Subscriptions.FirstOrDefaultAsync(s =>
-            s.SubscriberPlayerId == Me && s.TargetPlayerId == targetId);
-        if (row is null) return NotFound();
-        db.Subscriptions.Remove(row);
-        await db.SaveChangesAsync();
+        if (!await clubs.UnsubscribeFromCreatorAsync(Me, targetId)) return NotFound();
         return Ok();
     }
 }

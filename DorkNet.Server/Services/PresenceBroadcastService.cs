@@ -112,6 +112,7 @@ public sealed class PresenceBroadcastService(
             var online = !forceOffline && IsOnline(playerId);
             var room = online ? presence.GetRoom(playerId) : null;
             var visibility = await GetStatusVisibilityAsync(db, playerId);
+            var device = await PlayerDevice.GetAsync(db, playerId);
 
             // Honour the player's visibility choice the same way GET /player
             // does (PlayerPresenceController.ResolveHiddenAsync): recipients
@@ -133,9 +134,9 @@ public sealed class PresenceBroadcastService(
                 playerId, online, room?.RoomId, room?.RoomInstanceId, visibility, visibleTo.Count, hiddenFrom.Count);
 
             if (visibleTo.Count > 0)
-                await notifications.PlayerPresenceChanged(visibleTo, playerId, room, online, visibility);
+                await notifications.PlayerPresenceChanged(visibleTo, playerId, room, online, visibility, device);
             if (hiddenFrom.Count > 0)
-                await notifications.PlayerPresenceChanged(hiddenFrom, playerId, null, false, visibility);
+                await notifications.PlayerPresenceChanged(hiddenFrom, playerId, null, false, visibility, device);
 
             // Everyone else who subscribed to this player (SubscribeToPlayers:
             // people in the same room, an open profile). They are not friends,
@@ -152,7 +153,7 @@ public sealed class PresenceBroadcastService(
                 .ToList();
             var publicToAll = visibility == PresenceVisibility.Public && online;
             await notifications.PresenceToSubscribersAsync(
-                playerId, publicToAll ? room : null, publicToAll, visibility, exclude);
+                playerId, publicToAll ? room : null, publicToAll, visibility, exclude, device);
         }
         catch (Exception ex)
         {

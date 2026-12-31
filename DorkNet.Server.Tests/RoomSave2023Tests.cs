@@ -331,7 +331,9 @@ public sealed class RoomSave2023Tests : IClassFixture<DorkNetServerFactory>
             using var json = JsonDocument.Parse(text);
             Assert.Equal(JsonValueKind.Object, json.RootElement.ValueKind);
             Assert.Equal(JsonValueKind.Array, json.RootElement.GetProperty("Results").ValueKind);
-            Assert.True(json.RootElement.GetProperty("TotalResults").GetInt64() >= 1, $"TotalResults missing/zero: {text}");
+            // Nothing was saved yet, and no save is made up for it.
+            Assert.Empty(json.RootElement.GetProperty("Results").EnumerateArray());
+            Assert.Equal(0, json.RootElement.GetProperty("TotalResults").GetInt64());
         }
     }
 

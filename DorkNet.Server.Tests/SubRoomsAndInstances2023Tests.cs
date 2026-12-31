@@ -2,9 +2,13 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
+using DorkNet.Server.Hubs;
 using DorkNet.Server.Services;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace DorkNet.Server.Tests;
 
@@ -68,6 +72,51 @@ public sealed class SubRoomsAndInstances2023Tests : IClassFixture<DorkNetServerF
         var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
         Assert.Equal("Basement", (await db.RoomScenes.SingleAsync(s => s.RoomId == roomId && s.OrderIndex == 1)).Name);
         Assert.Equal("Home", (await db.RoomScenes.SingleAsync(s => s.RoomId == roomId && s.OrderIndex == 0)).Name);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(0)] // a private room keeps one instance row per sub-room
+    public async Task The_owners_player_limit_is_the_rooms(int accessibility)
+    {
+        var owner = await PlayerAsync();
+        var roomId = await SeedRoomAsync(owner.PlayerId, accessibility, scenes: new[] { "Home", "Cellar" });
+        using var rooms = Client("rooms", owner);
+        using var match = Client("match", owner);
+        Assert.Equal(8, await EnterAsync(1));
+
+        // The owner is inside while changing it.
+        Assert.Equal(12, await SetAsync("subrooms/1/maxplayers", "maxPlayers", "12"));
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var inside = scope.ServiceProvider.GetRequiredService<PlayerPresenceService>().GetRoom(owner.PlayerId);
+            Assert.Equal(12, inside!.MaxCapacity);
+        }
+        Assert.Equal(12, await SetAsync("subrooms/2/modify", "maxPlayers", "4"));
+        Assert.Equal((12, 4), (await EnterAsync(1), await EnterAsync(2)));
+
+        // Which sub-rooms count is up to the owner as well.
+        Assert.Equal(20, await SetAsync("subrooms/2/maxplayers", "maxPlayers", "20"));
+        if (accessibility == 1)
+        {
+            Assert.Equal(20, await SetAsync("subrooms/2/accessibility", "accessibility", "Private"));
+            Assert.Equal(12, await SetAsync("max_player_calculation_mode", "maxPlayerCalculationMode", "OnlyEntrySubrooms"));
+            Assert.Equal(20, await SetAsync("max_player_calculation_mode", "maxPlayerCalculationMode", "AllSubrooms"));
+        }
+        using var gone = await rooms.DeleteAsync($"/roomserver/rooms/{roomId}/subrooms/2");
+        Assert.Equal(12, Limit(JsonDocument.Parse(await gone.Content.ReadAsStringAsync()).RootElement));
+
+        async Task<int> EnterAsync(int subRoom) => (await PostFormAsync(match, $"/matchmake/room/{roomId}/{subRoom}"))
+            .GetProperty("roomInstance").GetProperty("maxCapacity").GetInt32();
+        async Task<int> SetAsync(string route, string key, string value)
+        {
+            using var answer = await rooms.PutAsync($"/roomserver/rooms/{roomId}/{route}",
+                new FormUrlEncodedContent(new Dictionary<string, string> { [key] = value }));
+            var text = await answer.Content.ReadAsStringAsync();
+            Assert.True(answer.IsSuccessStatusCode, text);
+            return Limit(JsonDocument.Parse(text).RootElement);
+        }
+        static int Limit(JsonElement answer) => answer.GetProperty("value").GetProperty("MaxPlayers").GetInt32();
     }
 
     [Fact]
@@ -218,6 +267,85 @@ public sealed class SubRoomsAndInstances2023Tests : IClassFixture<DorkNetServerF
     }
 
     // ── helpers ─────────────────────────────────────────────────────────
+
+    /// <summary>Joining a room leads to the sub-room its owner chose to start
+    /// in, with that one's own save and not the first one's.</summary>
+    [Fact]
+    public async Task Joining_a_room_leads_to_its_entry_sub_room()
+    {
+        var owner = await PlayerAsync();
+        var roomId = await SeedRoomAsync(owner.PlayerId, accessibility: 0, scenes: new[] { "Home", "Cellar" });
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DorkNetDbContext>();
+            await db.Rooms.Where(r => r.Id == roomId).ExecuteUpdateAsync(s => s.SetProperty(r => r.CurrentDataBlobName, "home.dat"));
+            await db.RoomScenes.Where(s => s.RoomId == roomId && s.OrderIndex == 0).ExecuteUpdateAsync(s => s.SetProperty(r => r.DataBlobName, "home.dat"));
+        }
+        using var match = Client("match", owner);
+        using var rooms = Client("rooms", owner);
+        async Task ChooseAsync(int subRoom, int accessibility)
+        {
+            using var chosen = await rooms.PutAsync($"/roomserver/rooms/{roomId}/subrooms/{subRoom}/accessibility",
+                new FormUrlEncodedContent(new Dictionary<string, string> { ["accessibility"] = $"{accessibility}" }));
+            Assert.True(chosen.IsSuccessStatusCode, await chosen.Content.ReadAsStringAsync());
+        }
+        async Task LandsInAsync(long subRoom, string blob)
+        {
+            var instance = (await PostFormAsync(match, $"/matchmake/room/{roomId}")).GetProperty("roomInstance");
+            Assert.Equal((subRoom, blob), (instance.GetProperty("subRoomId").GetInt64(), instance.GetProperty("dataBlob").GetString()));
+        }
+
+        await LandsInAsync(1, "home.dat"); // nothing chosen
+        await ChooseAsync(2, 1);
+        await LandsInAsync(2, "");
+        await ChooseAsync(1, 1);
+        await LandsInAsync(1, "home.dat"); // both: the first of them
+    }
+
+    /// <summary>A save tells everyone in the instance, and the client goes to
+    /// the sub-room its own presence names: that must be the one it is in.</summary>
+    [Fact]
+    public async Task Saving_a_sub_room_leaves_the_player_in_it()
+    {
+        var hub = new CapturingHubContext();
+        using var server = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+        {
+            s.RemoveAll<IHubContext<NotifyHub>>();
+            s.AddSingleton<IHubContext<NotifyHub>>(hub);
+        }));
+        using var owner = await TestPlayer.SignInAsync(server, _factory.ApexDomain);
+        var roomId = await SeedRoomAsync(owner.Id, accessibility: 0, scenes: new[] { "Home", "Cellar" });
+        Assert.Equal(200, (await owner.FormAsync(HttpMethod.Put, "match", "player/statusvisibility", ("statusVisibility", 2))).Status);
+        Assert.Equal(200, (await owner.FormAsync(HttpMethod.Post, "match", $"matchmake/room/{roomId}/2")).Status);
+
+        using var friend = await TestPlayer.SignInAsync(server, _factory.ApexDomain);
+        var coOwner = friend.Id;
+        await _factory.DbAsync(async db =>
+        {
+            db.RoomRoles.Add(new RoomRoleEntity { RoomId = roomId, PlayerId = coOwner, Role = 30 });
+            return await db.SaveChangesAsync();
+        });
+        var file = new { Filename = $"room_{roomId}_v1.dat", Hash = (string?)null, OwnershipProof = (string?)null };
+        var (status, body) = await owner.JsonAsync(HttpMethod.Post, "rooms", $"rooms/{roomId}/subrooms/2/data",
+            new { UnityAssetId = (long?)null, RoomData = file, SubRoomData = file });
+        Assert.True(status == 200, $"{status}: {body}");
+
+        var told = hub.To(CapturingHubContext.PlayerGroup(owner.Id));
+        var presence = told.Last(f => f.Id == "PresenceUpdate").Msg;
+        Assert.Equal(2, presence.GetProperty("statusVisibility").GetInt32());
+        Assert.Equal(2, presence.GetProperty("roomInstance").GetProperty("subRoomId").GetInt64());
+        Assert.Equal(2, told.Last(f => f.Id == "RoomInstanceUpdate").Msg.GetProperty("subRoomId").GetInt64());
+
+        // The room itself in the form of GET rooms/{id}, with its roles.
+        var expected = (await owner.GetAsync("rooms", $"rooms/{roomId}")).Body;
+        foreach (var room in new[] { told.Last(f => f.Id == "RoomUpdate").Msg, body.GetProperty("value").GetProperty("Room") })
+        {
+            Assert.Equal(expected.EnumerateObject().Select(k => k.Name).Order(), room.EnumerateObject().Select(k => k.Name).Order());
+            Assert.Equal(expected.GetProperty("Name").GetString(), room.GetProperty("Name").GetString());
+            Assert.Equal(file.Filename, room.GetProperty("SubRooms")[1].GetProperty("DataBlob").GetString());
+            Assert.Contains(room.GetProperty("Roles").EnumerateArray(), role => role.GetProperty("AccountId").GetInt64() == coOwner);
+        }
+    }
 
     private async Task<GameClientSession> PlayerAsync()
     {

@@ -285,9 +285,10 @@ public sealed class RoomRoles2023Tests : IClassFixture<DorkNetServerFactory>
             && m.Type == SystemNotificationService.MessageType.RoomCoOwnerRemoved));
     }
 
-    /// <summary>The client shows its ban button from Moderator up.</summary>
+    /// <summary>The client shows its ban button from Moderator up, and "Import
+    /// Room Bans" lists the rooms of <c>rooms/moderatedby/me</c>.</summary>
     [Fact]
-    public async Task Moderators_ban_players_below_them_and_import_bans_from_their_rooms()
+    public async Task Moderators_ban_players_below_them_and_see_the_rooms_they_moderate()
     {
         using var owner = await TestPlayer.SignInAsync(_factory);
         using var moderator = await TestPlayer.SignInAsync(_factory);
@@ -296,6 +297,15 @@ public sealed class RoomRoles2023Tests : IClassFixture<DorkNetServerFactory>
         var roomId = await SeedRoomAsync(owner.Id,
             (moderator.Id, RoomRoleRules.StoredModerator), (host.Id, RoomRoleRules.StoredHost));
         var ownId = await SeedRoomAsync(moderator.Id);
+
+        async Task<List<long>> ModeratedAsync(TestPlayer player) =>
+            (await player.GetAsync("rooms", "rooms/moderatedby/me")).Body.EnumerateArray()
+                .Select(r => r.GetProperty("RoomId").GetInt64()).Order().ToList();
+        // Everyone's own dorm is in the list too.
+        Assert.Contains(roomId, await ModeratedAsync(owner));
+        Assert.DoesNotContain(ownId, await ModeratedAsync(owner));
+        Assert.Superset(new HashSet<long> { roomId, ownId }, (await ModeratedAsync(moderator)).ToHashSet());
+        Assert.DoesNotContain(roomId, await ModeratedAsync(host));
 
         async Task<List<long>> BanAsync(TestPlayer by, params long[] ids)
         {

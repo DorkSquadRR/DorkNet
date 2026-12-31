@@ -83,8 +83,8 @@ name.
 | In the game | Announcements | `/announcements` | Message to everyone online, maintenance countdown |
 | | Store | `/store` | Prices, what is on sale and where ([below](#store-store)) |
 | | Plex | `/plex` | Plex account, server, libraries and watch history ([below](#plex-on-video-players-plex)) |
-| | Community board | `/community` | The board in every dorm |
-| | Loading tips | `/loading-tips` | Loading screen tips |
+| | Community board | `/community` | The board in every dorm: featured player and room, video, and the news with its picture. The news also shows up in the watch under Notifications; changing it makes it unread again |
+| | Loading tips | `/loading-tips` | Loading screen tips. While there are none, the game shows the built-in rooms with their pictures |
 | | Charades words | `/charades` | 3D Charades word lists |
 | Server | Health | `/health` | Checks, slowest and failing requests, recent failures |
 | | Requests | `/requests` | One player's recent requests |
@@ -361,6 +361,48 @@ Endpoints: `GET`/`POST api/admin/v1/settings/circuits-limits`. The client
 builds its rate limiter once when circuits start, so **players must
 rejoin their room** before a change takes effect.
 
+## Weekly challenges (`/settings`)
+
+The server picks five new challenges every Sunday, and a store item as the
+reward for any three of them. To write your own, turn off **Pick new
+challenges every week**: each has a name, what counts (games played, games won,
+players tagged, flags captured), where, and how many times. Your own stay the
+same every week, but everybody starts them over on Sunday.
+
+The game counts only in Rec Room's own rooms and knows no event for cheers or
+visits, so those can't be asked for. How it counts is in
+`docs/recroom-2023-challenges.md`.
+
+## A/B tests (`/settings`)
+
+The 2023 client carries 47 A/B tests and 4 feature gates that Rec Room
+switched remotely: watch layouts, store carousels, chat buttons, new-player
+flows, control schemes and more. The "A/B tests" card sets them for the whole
+server. Anything left on its default is not sent, and the game decides.
+Players can override each one for themselves on their watch, except the ones
+that change sign-in and the few that take text or a list.
+
+- **PC players with the client mod only** (`"SplitTests"` in
+  `dorknet-clientmod.json`, on by default). Other clients never ask.
+- **It takes a game restart.** The client asks at startup and again at sign-in.
+- **Try one at a time.** The names come from the client, but many features were
+  never finished, and some may need server features DorkNet doesn't have. The
+  ones that change sign-in carry a warning; if players can't get in, clear them
+  and have the players restart.
+- A test that isn't in the list can be set by its exact name.
+
+`ServerSettingsEntity.SplitTestsJson` holds the values. A value of the wrong
+type is refused with `400`, because the client would drop it silently.
+
+Endpoints: `GET`/`POST api/admin/v1/settings/split-tests` with
+`{"Overrides": [{"Test", "Parameter", "Value"}]}`. A gate has an empty
+`Parameter`. A `POST` replaces the whole list. How the values reach the client
+is in `docs/recroom-2023-split-tests.md`.
+
+The card replaces three GameConfig fields (`splitTestSoftOverrides`,
+`splitTestHardOverrides`, `splitTestSegmentProbabilities`), which the 2023
+client never reads.
+
 ## Per-sub-room max players (`/rooms` → room detail)
 
 Player caps are two separate settings, and conflating them is the easy
@@ -371,9 +413,14 @@ mistake here:
 | `MaxCapacity` | `RoomEntity.MaxCapacity` | What the ROOM advertises; flows into `RoomInstance.MaxCapacity` for matchmaking and into the room-level `MaxPlayers` of the details payload. |
 | `MaxPlayers` | `RoomSceneEntity.MaxPlayers` | What ONE sub-room caps itself at; appears per entry in the details `SubRooms[]`. |
 
-The room-level figure must not be read off sub-room 0 — that collapses the
-two into one and makes an admin edit to a sub-room silently move the
-room's advertised capacity.
+An admin edit of one leaves the other alone. In the game there is no field for
+the whole room, so there the room follows its sub-rooms (`RoomCapacityService`):
+`MaxCapacity` becomes the biggest limit of the sub-rooms that count, either all
+of them or, with "only entry subrooms", those players can start in. The places
+that are open at that moment get the new limit too.
+
+An instance holds what its sub-room allows. Built-in rooms, and rooms with a
+single sub-room, use the room's number, so an admin can raise it there.
 
 Sub-room caps have two write paths onto the same column:
 
@@ -393,7 +440,7 @@ Sub-room caps have two write paths onto the same column:
     the id the client and the rest of the wire use — not the row's primary
     key.
 
-Both paths clamp to 1..80, matching the room-level cap in
+The slider ends at 40. All paths clamp to 1..80, matching the room-level cap in
 `rooms/{id}/props`: 0 would make a sub-room unjoinable, and a shared range
 keeps the two settings from disagreeing about what is a legal value.
 

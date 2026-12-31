@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using DorkNet.Server.Binding;
 using DorkNet.Server.Data;
 using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
@@ -203,6 +204,72 @@ public class PublicSiteController(
         return Ok(await RoomCardsAsync(rows));
     }
 
+    // ── Links copied in the game ─────────────────────────────────────
+
+    /// <summary>What a link from the game's Share buttons leads to, for the
+    /// page that opens in a browser. <c>null</c> for things the page has
+    /// nothing to say about.</summary>
+    public sealed record SharedThing(
+        string Kind, string Name, string? Description = null, string? ImageUrl = null, long? Price = null,
+        long? ByPlayerId = null, string? ByName = null, string? RoomName = null,
+        DateTime? StartsAt = null, DateTime? EndsAt = null);
+
+    /// <summary>GET /api/site/v1/share/{kind}/{id} — an item of the store
+    /// (<c>item</c>), an invention, an event or a share code (<c>code</c>).
+    /// Only what everybody may see: something private is a 404 like
+    /// something that isn't there.</summary>
+    [HttpGet("share/{kind}/{id}")]
+    public async Task<IActionResult> Shared(string kind, string id)
+    {
+        var number = long.TryParse(id, out var n) ? n : 0;
+        SharedThing? thing = kind switch
+        {
+            "item" => await db.StoreItems
+                .Where(i => i.Id == number && i.IsActive && (i.AvailableUntil == null || i.AvailableUntil > DateTime.UtcNow))
+                .Select(i => new SharedThing("item", i.DisplayName, i.Description, null, i.CurrencyType == 2 ? i.Price : null, null, null, null, null, null))
+                .FirstOrDefaultAsync(),
+            "invention" => await SharedInventionAsync(number),
+            "event" => await SharedEventAsync(number),
+            "code" => await SharedCodeAsync(id),
+            _ => null,
+        };
+        return thing is null ? NotFound() : new JsonResult(thing, System.Text.Json.JsonSerializerOptions.Web);
+    }
+
+    private async Task<SharedThing?> SharedInventionAsync(long id)
+    {
+        var invention = await db.Inventions.AsNoTracking()
+            .FirstOrDefaultAsync(i => i.Id == id && !i.IsDeleted && i.IsPublished && i.Accessibility != (int)WireAccessibility.Private);
+        if (invention is null) return null;
+        return new("invention", invention.Name, invention.Description, PictureUrl(invention.ImageName), invention.Price,
+            invention.CreatorPlayerId, await NameOfAsync(invention.CreatorPlayerId));
+    }
+
+    private async Task<SharedThing?> SharedEventAsync(long id)
+    {
+        var evt = await db.PlayerEvents.AsNoTracking()
+            .FirstOrDefaultAsync(e => e.Id == id && e.Accessibility != (int)WireAccessibility.Private);
+        if (evt is null) return null;
+        return new("event", evt.Title, evt.Description, PictureUrl(evt.ImageName),
+            ByPlayerId: evt.CreatorPlayerId, ByName: await NameOfAsync(evt.CreatorPlayerId),
+            RoomName: await PublicPublishedRooms().Where(r => r.Id == evt.RoomId).Select(r => r.Name).FirstOrDefaultAsync(),
+            StartsAt: evt.StartsAt, EndsAt: evt.EndsAt);
+    }
+
+    private async Task<SharedThing?> SharedCodeAsync(string code)
+    {
+        if (await db.FindActionLinkAsync(code) is not { IsUsable: true } link) return null;
+        // ActionLink's list of kinds.
+        var kind = link.Payload.CodeType switch
+        {
+            0 or 1 => "friend", 2 => "meetup", 3 => "club", 4 => "event", 5 => "room", 6 => "creator", 7 => "photo", _ => "code",
+        };
+        return new(kind, ActionLink.Normalize(code), ByPlayerId: link.CreatorId, ByName: await NameOfAsync(link.CreatorId));
+    }
+
+    private Task<string?> NameOfAsync(long playerId) =>
+        db.Players.Where(p => p.Id == playerId).Select(p => p.DisplayName).FirstOrDefaultAsync();
+
     // ── Site stats (home-page hero) ──────────────────────────────────
 
     /// <summary>GET /api/site/v1/stats — coarse counters for the
@@ -245,7 +312,7 @@ public class PublicSiteController(
     /// site adds <c>?width=…&amp;sig=p1</c>). Built here because the browser
     /// can't tell an <c>img.{apex}</c> server from an <c>img-{apex}</c> one.</summary>
     private string? PictureUrl(string? name) =>
-        string.IsNullOrEmpty(name) ? null : domain.Url("img", Uri.EscapeDataString(name));
+        string.IsNullOrWhiteSpace(name) ? null : domain.Url("img", Uri.EscapeDataString(name));
 
     private async Task<List<object>> RoomCardsAsync(IQueryable<RoomEntity> query)
     {
@@ -381,6 +448,16 @@ public class PublicSiteController(
             lastSeenAt = d.LastSeenAt,
         }).ToList());
     }
+
+    public sealed record BanAppealRequest(string? Code, string? Message);
+
+    /// <summary>POST /api/site/v1/ban-appeal — a banned player's text, with
+    /// the code the game gave them.</summary>
+    [HttpPost("ban-appeal")]
+    public async Task<IActionResult> BanAppeal([FromBody] BanAppealRequest body) =>
+        await BanAppeals.SendAsync(db, body.Code, body.Message) is string error
+            ? BadRequest(new { ok = false, error })
+            : Ok(new { ok = true });
 
     public sealed record JoinRedeemRequest(string? Code, string? Username, string? Password);
 

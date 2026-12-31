@@ -26,6 +26,7 @@ public class ConfigService(IConfiguration config, DomainConfig domain)
         {
             MessageOfTheDay = config["Server:MOTD"] ?? "Welcome to the private server!",
             CdnBaseUri = domain.Url("cdn"),
+            ShareBaseUrl = domain.Url("", "/{0}"),
             PhotonConfig = photon,
             ServiceUrls = BuildServiceUrlMap(domain),
             ConfigTable = new Dictionary<string, string>

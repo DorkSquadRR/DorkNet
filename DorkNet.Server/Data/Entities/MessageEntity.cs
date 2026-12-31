@@ -36,6 +36,9 @@ public class MessageEntity
     /// cards and passes it back when accepting V2 invites.</summary>
     public long? RoomId { get; set; }
 
+    /// <summary>The event an event invitation is for.</summary>
+    public long? PlayerEventId { get; set; }
+
     public DateTime SentAt { get; set; } = DateTime.UtcNow;
 
     /// <summary>Null until the recipient hits the message in the

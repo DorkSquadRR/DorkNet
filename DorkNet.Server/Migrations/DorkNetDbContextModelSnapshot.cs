@@ -15,7 +15,7 @@ namespace DorkNet.Server.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.13");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.16");
 
             modelBuilder.Entity("DorkNet.Server.Data.Entities.AdminActionEntity", b =>
                 {
@@ -279,6 +279,9 @@ namespace DorkNet.Server.Migrations
                     b.Property<int>("Type")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("Version")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ThreadKey", "SentAt");
@@ -386,8 +389,9 @@ namespace DorkNet.Server.Migrations
 
                     b.HasIndex("TargetRoomId");
 
-                    b.HasIndex("FromPlayerId", "TargetPlayerId", "TargetRoomId", "TargetPhotoId", "Type")
-                        .IsUnique();
+                    b.HasIndex("FromPlayerId", "TargetPlayerId", "TargetRoomId", "TargetPhotoId", "TargetInventionId", "Type")
+                        .IsUnique()
+                        .HasDatabaseName("IX_Cheers_OncePerTarget");
 
                     b.ToTable("Cheers");
                 });
@@ -443,6 +447,11 @@ namespace DorkNet.Server.Migrations
                     b.Property<string>("ImageName")
                         .IsRequired()
                         .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Meta")
+                        .IsRequired()
+                        .HasMaxLength(2000)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Title")
@@ -1015,6 +1024,34 @@ namespace DorkNet.Server.Migrations
                     b.ToTable("ExternalLogins");
                 });
 
+            modelBuilder.Entity("DorkNet.Server.Data.Entities.FreeGiftStockEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("AddedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ItemSlug")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("PlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Quantity")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PlayerId", "ItemSlug")
+                        .IsUnique();
+
+                    b.ToTable("FreeGiftStock");
+                });
+
             modelBuilder.Entity("DorkNet.Server.Data.Entities.GameRewardSelectionEntity", b =>
                 {
                     b.Property<long>("Id")
@@ -1113,7 +1150,7 @@ namespace DorkNet.Server.Migrations
 
                     b.Property<string>("AvatarItemDescOrHairDyeDesc")
                         .IsRequired()
-                        .HasMaxLength(128)
+                        .HasMaxLength(256)
                         .HasColumnType("TEXT");
 
                     b.Property<int?>("AvatarItemType")
@@ -1645,6 +1682,9 @@ namespace DorkNet.Server.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("TEXT");
 
+                    b.Property<long?>("PlayerEventId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("ReadAt")
                         .HasColumnType("TEXT");
 
@@ -1732,6 +1772,9 @@ namespace DorkNet.Server.Migrations
                     b.Property<long>("PlayerId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<float>("Progress")
+                        .HasColumnType("REAL");
+
                     b.HasKey("Id");
 
                     b.HasIndex("PlayerId", "Key")
@@ -1800,6 +1843,9 @@ namespace DorkNet.Server.Migrations
                         .HasColumnType("INTEGER");
 
                     b.Property<long>("RoomId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("SavedImageType")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("TaggedPlayerIdsCsv")
@@ -1921,6 +1967,11 @@ namespace DorkNet.Server.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("PlatformId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
                     b.Property<long>("PlayerId")
                         .HasColumnType("INTEGER");
 
@@ -1976,6 +2027,16 @@ namespace DorkNet.Server.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("BanCategory")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("BanReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("BannedAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime?>("BannedUntil")
                         .HasColumnType("TEXT");
 
@@ -2002,6 +2063,9 @@ namespace DorkNet.Server.Migrations
 
                     b.Property<string>("CreatedFromDeviceId")
                         .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("DeletionRequestedAt")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("DeviceId")
@@ -2081,6 +2145,9 @@ namespace DorkNet.Server.Migrations
                     b.Property<int>("Reputation")
                         .HasColumnType("INTEGER");
 
+                    b.Property<bool>("RequirePassword")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Username")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -2103,13 +2170,28 @@ namespace DorkNet.Server.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("Accessibility")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("BroadcastingRoomInstanceId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("CanRequestBroadcastPermissions")
+                        .HasColumnType("INTEGER");
+
                     b.Property<int>("Capacity")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("ClubId")
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("TEXT");
 
                     b.Property<long>("CreatorPlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("DefaultBroadcastPermissions")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("Description")
@@ -2120,10 +2202,29 @@ namespace DorkNet.Server.Migrations
                     b.Property<DateTime>("EndsAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ImageName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsMultiInstance")
+                        .HasColumnType("INTEGER");
+
                     b.Property<long>("RoomId")
                         .HasColumnType("INTEGER");
 
                     b.Property<DateTime>("StartsAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("SubRoomId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("SupportMultiInstanceRoomChat")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("TagsCsv")
+                        .IsRequired()
+                        .HasMaxLength(512)
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Title")
@@ -2135,6 +2236,8 @@ namespace DorkNet.Server.Migrations
                         .HasColumnType("TEXT");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ClubId");
 
                     b.HasIndex("CreatorPlayerId");
 
@@ -2180,6 +2283,9 @@ namespace DorkNet.Server.Migrations
                     b.Property<DateTime>("AcquiredAt")
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("Bottle")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("IsActive")
                         .HasColumnType("INTEGER");
 
@@ -2198,7 +2304,7 @@ namespace DorkNet.Server.Migrations
 
                     b.HasIndex("PlayerId");
 
-                    b.HasIndex("PlayerId", "ItemSlug")
+                    b.HasIndex("PlayerId", "ItemSlug", "Bottle")
                         .IsUnique();
 
                     b.ToTable("PlayerInventory");
@@ -2256,6 +2362,44 @@ namespace DorkNet.Server.Migrations
                         .IsUnique();
 
                     b.ToTable("PlayerSettings");
+                });
+
+            modelBuilder.Entity("DorkNet.Server.Data.Entities.PlayerWarningEntity", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("AcknowledgedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DisplayReason")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("ModeratorId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ModeratorNote")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("PlayerId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ReportCategory")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PlayerId");
+
+                    b.ToTable("PlayerWarnings");
                 });
 
             modelBuilder.Entity("DorkNet.Server.Data.Entities.PlaylistEntity", b =>
@@ -3786,6 +3930,10 @@ namespace DorkNet.Server.Migrations
 
                     b.Property<bool>("SignupsDisabled")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("SplitTestsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");
