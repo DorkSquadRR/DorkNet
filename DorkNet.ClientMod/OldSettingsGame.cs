@@ -314,6 +314,7 @@ internal sealed class OldSettingsGame : IOldSettingsData
         switch (setting)
         {
             case OldSettingsKey.Theme: return OldSettingsOurs.Theme;
+            case OldSettingsKey.LoginScreen: return OldLogin.Picked;
             case OldSettingsKey.AvoidJuniors: return Juniors();
             case OldSettingsKey.Sensitivity:
             case OldSettingsKey.SensitivityAcross: return Across(it.Get("CameraSensitivity")!, "x");
@@ -347,6 +348,7 @@ internal sealed class OldSettingsGame : IOldSettingsData
         switch (setting)
         {
             case OldSettingsKey.Theme: OldSettingsOurs.Theme = (int)value; break;
+            case OldSettingsKey.LoginScreen: OldLogin.Picked = (int)value; break;
             case OldSettingsKey.Sensitivity: Turn("x", "y"); break; // the mouse has one speed for both
             case OldSettingsKey.SensitivityAcross: Turn("x"); break;
             case OldSettingsKey.SensitivityUp: Turn("y"); break;

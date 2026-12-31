@@ -292,6 +292,8 @@ tiler    DialogPage                 eef6fa66 a9d3e400
     private static float _next;
     private static readonly List<Choice> Choices = new();
     private static readonly List<object> Titles = new();
+    private static object? _titleScreen; // there until the first room loads, so also behind the pages for a new player
+    private static bool _arriving; // from the title screen until the first room shows
     private static readonly List<Home> Homes = new();
 
     /// <summary>Harmony postfix on RRUI.PageWrapper.Initialize(contents,
@@ -304,7 +306,10 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             var contents = ui.GameObjectTransform.Invoke(__0, null)!;
             var name = ui.Name(contents);
             if (name.StartsWith(SettingsPage, StringComparison.Ordinal) && !Choices.Any(c => WatchUi.Same(c.Page, contents)))
-                Choices.Add(new Choice(contents));
+            {
+                Choices.Add(new Choice(contents, "DorkNet Theme", "Theme", new[] { "Light", "Dark", "DorkNet", "DorkNet Light" }, t => t.Current, (t, to) => t.Current = to));
+                if (OldLogin.CanPick) Choices.Add(new Choice(contents, "DorkNet Login", "Login screen", new[] { "New", "Old" }, _ => OldLogin.Picked, (_, to) => OldLogin.Picked = to));
+            }
             if (name.StartsWith(HomePage, StringComparison.Ordinal) && !Homes.Any(h => WatchUi.Same(h.Page, contents)))
                 Homes.Add(new Home(contents));
             if (!name.StartsWith(TitlePages, StringComparison.Ordinal)) return;
@@ -346,7 +351,11 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             {
                 _next = Plex.Now(ui) + CheckSeconds;
                 Titles.RemoveAll(t => !ui.Alive(t));
-                ui.CatchUp(Titles.Any(ui.Showing));
+                if (!ui.Alive(_titleScreen)) _titleScreen = Titles.Count > 0 ? ui.TitleScreen() : null;
+                // The loading screen after it would change color halfway.
+                var title = _titleScreen is not null || Titles.Any(ui.Showing);
+                _arriving = title || _arriving && ui.Loading();
+                ui.CatchUp(_arriving);
             }
             Homes.RemoveAll(h => !ui.Alive(h.Page));
             foreach (var h in Homes.Where(h => ui.Showing(h.Page))) h.Update(ui);
@@ -366,24 +375,30 @@ tiler    DialogPage                 eef6fa66 a9d3e400
 
     // ── The choice ────────────────────────────────────────────────────────
 
-    /// <summary>"Theme", with a round button for each, at the top of the UI
-    /// section of the game's visual settings. Made from the one for graphics
-    /// quality, which has the same four-button row in the section above.</summary>
+    /// <summary>"Theme" or "Login screen", with a round button for each, at
+    /// the top of the UI section of the game's visual settings. Made from the
+    /// one for graphics quality, which has a four-button row in the section
+    /// above.</summary>
     private sealed class Choice
     {
         private const string Quality = "AppearanceSettingsInputs [PanelWithPaddingVertical]";
-        private static readonly (string Button, string Label)[] Options =
-        {
-            ("[RadioButton]", "Light"), ("[RadioButton] (1)", "Dark"), ("[RadioButton] (2)", "DorkNet"), ("[RadioButton] (3)", "DorkNet Light"),
-        };
+        private static readonly string[] Places = { "[RadioButton]", "[RadioButton] (1)", "[RadioButton] (2)", "[RadioButton] (3)" };
 
         public readonly object Page;
         private object? _row;
-        private readonly object[] _buttons = new object[Options.Length];
+        private readonly string _name, _title;
+        private readonly string[] _options;
+        private readonly Func<Theme, int> _read;
+        private readonly Action<Theme, int> _write;
+        private readonly object[] _buttons;
         private int? _shown;
         private float _look;
 
-        public Choice(object page) => Page = page;
+        public Choice(object page, string name, string title, string[] options, Func<Theme, int> read, Action<Theme, int> write)
+        {
+            (Page, _name, _title, _options, _read, _write) = (page, name, title, options, read, write);
+            _buttons = new object[options.Length];
+        }
 
         public void Update(Theme ui)
         {
@@ -396,17 +411,22 @@ tiler    DialogPage                 eef6fa66 a9d3e400
                 if (ui.TryFind(Page, "[PanelVertical] UISettings") is not { } section
                     || ui.TryFind(section, "UISettingsInputs [PanelWithPaddingVertical]") is not { } switches
                     || ui.TryFind(Page, Quality) is not { } like) return;
-                var row = ui.Copy(like, section, "DorkNet Theme");
-                ui.Text(ui.Find(row, "[InputHeader] Header/[Text] Primary"), "Theme");
-                for (var i = 0; i < Options.Length; i++)
+                var row = ui.Copy(like, section, _name);
+                ui.Text(ui.Find(row, "[InputHeader] Header/[Text] Primary"), _title);
+                for (var i = 0; i < Places.Length; i++)
                 {
-                    var theme = i;
-                    var button = ui.Find(row, Options[i].Button);
-                    ui.Text(ui.Find(button, "Label"), Options[i].Label);
+                    var option = i;
+                    var button = ui.Find(row, Places[i]);
+                    if (i >= _options.Length)
+                    {
+                        ui.Show(button, false);
+                        continue;
+                    }
+                    ui.Text(ui.Find(button, "Label"), _options[i]);
                     ui.Click(button, () =>
                     {
-                        try { ui.Current = theme; }
-                        catch (Exception ex) { TurnOff("changing the theme", ex); }
+                        try { _write(ui, option); }
+                        catch (Exception ex) { TurnOff("changing a setting", ex); }
                     });
                     ui.Show(button, true);
                     _buttons[i] = button;
@@ -415,7 +435,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
                 ui.Show(row, true);
                 (_row, _shown) = (row, null);
             }
-            var current = ui.Current;
+            var current = _read(ui);
             if (current == _shown) return;
             for (var i = 0; i < _buttons.Length; i++) ui.Selected(_buttons[i], i == current);
             _shown = current;
@@ -568,7 +588,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
         };
 
         private readonly MethodInfo _config, _light, _setLight, _setDark, _clone, _settings, _loaded, _saved, _setTheme, _colorKeys, _setColorKeys, _find, _listeners, _repaint, _animated, _setAnimated, _setImageColor, _shading, _setShading;
-        private readonly Type _paletteType, _rootType, _keysType, _depthType, _surfaceType, _cardType, _shadingType;
+        private readonly Type _titleType, _paletteType, _rootType, _keysType, _depthType, _surfaceType, _cardType, _shadingType;
         private readonly ConstructorInfo _newKey, _newGradient;
         private readonly FieldInfo[] _states;
         private object? _lightPalette, _darkPalette, _dorkNetPalette, _dorkNetLightPalette;
@@ -590,6 +610,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             _saved = M(themes, "HCFBALLGEFP");
             _setTheme = M(themes, "APBIADGFNKJ", "HFBAIDBDHAB");
             _find = M(unityObject, "FindObjectsOfType", "Type", "Boolean");
+            _titleType = T("TitleScreenManager");
             _rootType = T("RRUI.Theme.PaletteTheme");
             _listeners = M(_rootType, "get_PaletteChangeEvent");
             _repaint = M(_rootType, "GANIGAGCJKE", "HFBAIDBDHAB"); // what it does when the setting changes
@@ -719,7 +740,9 @@ tiler    DialogPage                 eef6fa66 a9d3e400
         }
 
         /// <summary>Repaints everything if the setting changed without the
-        /// game saying so, or a title page came or went.</summary>
+        /// game saying so, or the title screen came or went. It also has the
+        /// pages for a new player (e-mail, birthday, name, first outfit),
+        /// which come after signing in.</summary>
         public void CatchUp(bool titleShowing)
         {
             int theme;
@@ -728,6 +751,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             if (theme == _painted) return;
             Prepare(theme);
             _painted = theme;
+            Mod.Log.Msg(theme == SigningIn ? "[dark] DorkNet Light until the first room" : $"[dark] the player's own theme: {theme}");
             KeepingPlaces(() =>
             {
                 foreach (var root in Every(_rootType))
@@ -735,6 +759,13 @@ tiler    DialogPage                 eef6fa66 a9d3e400
                     if (_listeners.Invoke(root, null) is not null) _repaint.Invoke(root, new[] { Value(_repaint, Light) }); // it looks up the palette itself
             });
         }
+
+        /// <summary>The game's title screen; null once the player is in a
+        /// room.</summary>
+        public object? TitleScreen() => Every(_titleType).FirstOrDefault();
+
+        /// <summary>The picture between two rooms is up.</summary>
+        public bool Loading() => OldGame.Or("loading screen", false, () => Every(OldGame.Type("LoadingScreen")).Any(l => OldGame.Get(l, "IsVisible") is true));
 
         private List<object> Every(Type type)
         {

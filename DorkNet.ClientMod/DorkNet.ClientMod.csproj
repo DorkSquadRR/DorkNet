@@ -75,6 +75,8 @@
 
   <ItemGroup>
     <EmbeddedResource Include="dorknet-logo.png" LogicalName="dorknet-logo.png" />
+    <EmbeddedResource Include="dorknet-logo-3d.bin" LogicalName="dorknet-logo-3d.bin" />
+    <EmbeddedResource Include="dorknet-logo-3d.png" LogicalName="dorknet-logo-3d.png" />
     <EmbeddedResource Include="steamvr_capsule_main.png" LogicalName="steamvr_capsule_main.png" />
     <EmbeddedResource Include="steamvr_portrait_main.png" LogicalName="steamvr_portrait_main.png" />
     <EmbeddedResource Include="..\DorkNet.Server\Services\split-tests.json" LogicalName="split-tests.json" />

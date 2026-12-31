@@ -404,6 +404,18 @@ matching ones. The colours are three tables at the top of
 PC only for now. `"DarkMode": false` in `dorknet-clientmod.json` takes the
 choice away, and the title pages get the game's own colours back.
 
+### The old login screen
+
+**Settings > Visuals > Login screen** (**Settings > Experience** on the old watch)
+chooses what you see before you log in, from the next time on: the game's own
+screen, or the 3D one from before spring 2021, a dark stage with the logo in a
+spotlight, the old menu and the old music. Pages it never had, such as making an
+account or a new password, are shown as they are, and if anything goes wrong the
+new screen comes back. Flat screens only: in VR the new one stays.
+
+Its logo is DorkNet's in 3D. `tools/build-logo-3d.py` makes it from the website's
+`dorknet.svg`.
+
 ### DorkNet's logo instead of Rec Room's
 
 The mod shows DorkNet's logo instead of Rec Room's where you choose an account,
