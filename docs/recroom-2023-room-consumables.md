@@ -200,14 +200,14 @@ Everything a player can wear is either in this answer or free from the start.
 Four pieces are neither: the two custom-clothing templates, and the "Boots
 (Full Body)" and "Shorts (Full Body)" (outfit types 301 and 300). Those belong
 to the full-body avatar (`GlobalModel.FullBodyAvatarsEnabled`), which is off.
-Without it the game shows and
-sells them, but whoever puts them on is no longer drawn, not even in the
-mirror. The client sorts a row
-into a clothing tab by the outfit type of its avatar item
-(`StoreItemListModel.FOGBGGODODE`): 0 hats, 2 and 20 hair and beards, 3, 10,
-100, 102 and 103 accessories (3 is ears), 101 and 105 shirts, 200 wrists. A
-type without a tab (104 and 203, team clothes) shows under all clothes and in
-the search.
+Without it the game shows and sells them, but whoever puts them on is no
+longer drawn, not even in the mirror.
+
+The client sorts a row into a clothing tab by the outfit type of its avatar
+item (`StoreItemListModel.FOGBGGODODE`): 0 hats, 2 and 20 hair and beards, 3,
+10, 100, 102 and 103 accessories (3 is ears), 101 and 105 shirts, 200 wrists.
+A type without a tab (104 and 203, team clothes) shows under all clothes and
+in the search.
 
 Coverage: `DorkNet.Server.Tests/WatchShop2023Tests.cs`, `StoreCatalogTests.cs`.
 
