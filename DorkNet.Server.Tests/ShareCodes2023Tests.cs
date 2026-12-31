@@ -58,7 +58,8 @@ public sealed class ShareCodes2023Tests(DorkNetServerFactory factory) : IClassFi
 
         var lamp = await SharedAsync($"invention/{invention}");
         Assert.Equal(50, lamp?.GetProperty("price").GetInt64());
-        Assert.Contains("lamp.jpg", lamp?.GetProperty("imageUrl").GetString());
+        // The whole address without a size; the site adds the size.
+        Assert.EndsWith("/lamp.jpg", lamp?.GetProperty("imageUrl").GetString());
         Assert.Null(await SharedAsync($"invention/{draft}"));
 
         Assert.Equal(item.DisplayName, (await SharedAsync($"item/{item.Id}"))?.GetProperty("name").GetString());

@@ -1,70 +1,100 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 import { get } from '../lib/api';
-import type { SitePhoto, SiteStats } from '../lib/types';
-import { PhotoCard } from '../components/PhotoCard';
-import { num } from '../lib/format';
+import { GAME_NAME } from '../lib/build';
+import { num, plural, relativeTime } from '../lib/format';
+import type { SitePhoto, SiteRoom, SiteStats } from '../lib/types';
+import { Empty } from '../components/Empty';
+import { Loading, Panel } from '../components/Panel';
+import { RoomPicture } from '../components/RoomPicture';
+import { Stats } from '../components/Stats';
 
 export function Home() {
   const [stats, setStats] = useState<SiteStats | null>(null);
-  const [photos, setPhotos] = useState<SitePhoto[] | null>(null);
-
-  useEffect(() => {
-    get<SiteStats>('/stats').then(setStats).catch(() => setStats(null));
-    get<SitePhoto[]>('/feed?take=8').then(setPhotos).catch(() => setPhotos([]));
-  }, []);
-
+  useEffect(() => { get<SiteStats>('/stats').then(setStats).catch(() => { /* the page works without the numbers */ }); }, []);
   return (
-    <div className="space-y-10">
-      <section className="card !p-6 sm:!p-10 relative overflow-hidden border-brand-500/20 bg-[linear-gradient(135deg,rgba(11,149,199,0.16),rgba(19,20,24,0.72)_42%,rgba(19,20,24,0.92))]">
-        <div className="relative max-w-2xl">
-          <h1 className="text-3xl sm:text-5xl font-bold text-ink-50">
-            Rec Room, kept alive.
-          </h1>
-          <p className="mt-3 text-ink-300 text-base sm:text-lg">
-            DorkNet is a private server for the 2023.03.21 Rec Room client. Browse the
-            photo feed below, find friends, and explore rooms made by the community.
-          </p>
-          <div className="mt-5 flex flex-wrap gap-2">
-            <Link to="/feed" className="btn-primary text-sm">Browse the feed</Link>
-            <Link to="/players" className="btn-secondary text-sm">Find players</Link>
+    <div>
+      <section className="card mb-3.5">
+        <div className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4 px-4 py-5 sm:px-[18px]">
+          <div>
+            <h1 className="text-[28px]">DorkNet</h1>
+            <p className="mt-1.5 max-w-[60ch] text-[15px] text-ink-300">
+              A private server for the {GAME_NAME} version of Rec Room. Look through the photos,
+              find friends, and see the rooms the community made.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Link to="/feed" className="btn-primary">Browse the photos</Link>
+            <Link to="/players" className="btn-secondary">Find players</Link>
           </div>
         </div>
         {stats && (
-          <div className="relative mt-8 grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-2xl">
-            <Stat label="Players"    value={num(stats.playerCount)} />
-            <Stat label="Rooms"      value={num(stats.roomCount)} />
-            <Stat label="Photos"     value={num(stats.photoCount)} />
-            <Stat label="Inventions" value={num(stats.inventionCount)} />
-          </div>
+          <Stats items={[
+            { label: 'Players', value: num(stats.playerCount) },
+            { label: 'Rooms', value: num(stats.roomCount) },
+            { label: 'Photos', value: num(stats.photoCount) },
+            { label: 'Inventions', value: num(stats.inventionCount) },
+          ]} />
         )}
       </section>
-
-      <section>
-        <div className="flex items-baseline justify-between mb-3">
-          <h2 className="text-lg font-semibold text-ink-50">Latest photos</h2>
-          <Link to="/feed" className="text-xs text-ink-300 hover:text-ink-100">View all →</Link>
-        </div>
-        {photos === null
-          ? <div className="text-xs text-ink-400 py-6">Loading photos…</div>
-          : photos.length === 0
-            ? <div className="card !p-6 text-center text-sm text-ink-400">
-                No photos yet — be the first to share one from the in-game camera.
-              </div>
-            : <div className="photo-grid">
-                {photos.map(p => <PhotoCard key={p.id} photo={p} />)}
-              </div>
-        }
-      </section>
+      <div className="grid items-start gap-3.5 xl:grid-cols-[1.62fr_1fr]">
+        <LatestPhotos />
+        <PopularRooms />
+      </div>
     </div>
   );
 }
 
-function Stat({ label, value }: { label: string; value: string }) {
+function LatestPhotos() {
+  const [photos, setPhotos] = useState<SitePhoto[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { get<SitePhoto[]>('/feed?take=8').then(setPhotos).catch(() => setFailed(true)); }, []);
   return (
-    <div className="rounded-lg border border-ink-800 bg-ink-900/60 backdrop-blur px-3 py-2">
-      <div className="text-[10px] uppercase tracking-widest text-ink-400">{label}</div>
-      <div className="text-lg font-semibold text-ink-50 tabular-nums">{value}</div>
-    </div>
+    <Panel title="Latest photos" aside={<Link to="/feed" className="link">All photos</Link>}>
+      {failed && <p role="alert" className="problem">Couldn't load the photos. Reload the page to try again.</p>}
+      {!photos && !failed && <Loading what="photos" />}
+      {photos?.length === 0 && <Empty title="No photos yet" blurb="Be the first to share one from the in-game camera." />}
+      {photos && photos.length > 0 && (
+        <ul className="grid grid-cols-2 gap-x-3 gap-y-3.5 pb-1 sm:grid-cols-4">
+          {photos.map(p => (
+            <li key={p.id}>
+              <Link to={`/photo/${p.id}`} className="group block rounded-md">
+                <span className="block aspect-[4/3] overflow-hidden rounded-md bg-ink-850">
+                  <img src={p.imageUrl} alt={p.caption} loading="lazy" className="size-full object-cover" onError={e => { e.currentTarget.style.display = 'none'; }} />
+                </span>
+                <b className="mt-1.5 block truncate leading-[1.25] group-hover:underline">{p.uploaderDisplayName}</b>
+                <span className="block truncate text-[12.5px] text-ink-400">{relativeTime(p.createdAt)}{p.roomName && `, in ^${p.roomName}`}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
+  );
+}
+
+function PopularRooms() {
+  const [rooms, setRooms] = useState<SiteRoom[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  // Most popular first is the search's own order.
+  useEffect(() => { get<SiteRoom[]>('/rooms/search?take=6').then(setRooms).catch(() => setFailed(true)); }, []);
+  return (
+    <Panel title="Popular rooms" aside={<Link to="/rooms" className="link">All rooms</Link>}>
+      {failed && <p role="alert" className="problem">Couldn't load the rooms. Reload the page to try again.</p>}
+      {!rooms && !failed && <Loading what="rooms" />}
+      {rooms?.length === 0 && <Empty title="No rooms yet" blurb="A public room shows up here once a few people have visited it." />}
+      <ul className="divide-y divide-ink-800">
+        {rooms?.map(r => (
+          <li key={r.id} className="flex items-center gap-3 py-2 first:pt-1">
+            <RoomPicture image={r.imageUrl} width={160} className="h-[42px] w-[74px] rounded" />
+            <span className="min-w-0 flex-1 leading-[1.3]">
+              <b className="block truncate">^{r.name}</b>
+              <span className="block truncate text-[13px] text-ink-400">{r.description || 'No description'}</span>
+            </span>
+            <span className="shrink-0 text-[13px] text-ink-400">{plural(r.visitCount, 'visit')}</span>
+          </li>
+        ))}
+      </ul>
+    </Panel>
   );
 }

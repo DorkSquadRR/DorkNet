@@ -384,7 +384,7 @@ menus: the watch, the full-screen menus and the pop-ups.
 
 - **Light**: the game as it was. This is the default.
 - **Dark**: dark greys, with Rec Room's orange.
-- **DorkNet**: the website's near-black and cyan.
+- **DorkNet**: near-black, with the cyan of the DorkNet logo.
 - **DorkNet Light**: the same cyan on white and light grey.
 
 The theme changes at once, and only for you. The choice is saved with your other game

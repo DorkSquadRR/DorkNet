@@ -4,6 +4,8 @@ import { get } from '../lib/api';
 import type { SitePlayerCard } from '../lib/types';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 import { Empty } from '../components/Empty';
+import { PageHeader } from '../components/PageHeader';
+import { Loading } from '../components/Panel';
 
 export function Players() {
   const [params, setParams] = useSearchParams();
@@ -41,57 +43,52 @@ export function Players() {
   useEffect(() => { debounce(q); }, [q, debounce]);
 
   return (
-    <div className="space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold text-ink-50">Players</h1>
-        <p className="text-sm text-ink-400">Find an account by display name or username.</p>
-      </div>
+    <div>
+      <PageHeader title="Players" />
 
-      <div className="card !p-3 flex items-center gap-2">
-        <input
-          autoFocus
-          value={q}
-          onChange={e => setQ(e.target.value)}
-          placeholder="Search players by name…"
-          className="input"
-        />
-      </div>
+      <input
+        type="search"
+        autoFocus
+        value={q}
+        onChange={e => setQ(e.target.value)}
+        aria-label="Display name or username"
+        placeholder="Display name or username"
+        className="input mb-3.5 max-w-[460px]"
+      />
 
       {err && (
-        <div className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>
+        <div role="alert" className="problem mb-3.5">Couldn't search: {err}</div>
       )}
 
-      {loading && <div className="py-6 text-center text-xs text-ink-400">Searching…</div>}
+      {loading && !rows?.length && <Loading what="players" />}
 
       {!loading && rows && rows.length === 0 && q.trim().length > 0 && (
-        <Empty title="No matches" blurb="Try a different name." />
+        <Empty className="card py-10" title="No matches" blurb="Try a different name." />
       )}
 
-      {!loading && (!q.trim() || rows === null) && (
-        <Empty title="Type to search" blurb="Start typing a username or display name above." />
+      {!loading && !err && (!q.trim() || rows === null) && (
+        <Empty className="card py-10" title="Look someone up" blurb="Type a username or display name above." />
       )}
 
       {rows && rows.length > 0 && (
-        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <ul className="card divide-y divide-ink-800 overflow-hidden">
           {rows.map(p => (
             <li key={p.id}>
               <Link
                 to={`/players/${p.id}`}
-                className="card !p-3 flex items-center gap-3 transition-colors hover:bg-ink-800/60"
+                className="flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-ink-900 focus-visible:-outline-offset-2 sm:px-[18px]"
               >
-                <PlayerAvatar name={p.profileImageName} displayName={p.displayName || p.username} size={44} />
+                <PlayerAvatar id={p.id} image={p.profileImageUrl} displayName={p.displayName || p.username} />
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium text-ink-50 truncate flex items-center gap-1.5">
-                    {p.displayName || p.username}
+                  <div className="flex items-center gap-2 font-bold">
+                    <span className="truncate">{p.displayName || p.username}</span>
                     {p.isAdmin && <span className="badge-admin">Admin</span>}
                     {p.isVerified && !p.isAdmin && <span className="badge-neutral">Verified</span>}
                     {p.isJunior && <span className="badge-junior">Junior</span>}
                   </div>
-                  <div className="text-xs text-ink-400 truncate">
-                    @{p.username} <span className="text-ink-600">·</span> #{p.id} <span className="text-ink-600">·</span> Lv {p.level}
-                  </div>
+                  <div className="truncate text-[12.5px] text-ink-400">@{p.username}, #{p.id}</div>
                 </div>
-                <span className="text-xs text-ink-500">→</span>
+                <span className="shrink-0 text-[13px] text-ink-400">Level {p.level}</span>
               </Link>
             </li>
           ))}

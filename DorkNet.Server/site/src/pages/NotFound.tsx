@@ -2,10 +2,10 @@ import { Link } from 'react-router';
 
 export function NotFound() {
   return (
-    <div className="card !p-8 text-center">
-      <h2 className="text-xl font-semibold text-ink-50">Page not found</h2>
-      <p className="text-sm text-ink-400 mt-1">The page you were looking for doesn't exist on this server.</p>
-      <Link to="/" className="btn-primary text-sm mt-4 inline-flex">Go home</Link>
+    <div className="card max-w-lg p-5">
+      <h1>Page not found</h1>
+      <p className="mb-4 mt-1 text-ink-400">The page you were looking for doesn't exist on this server.</p>
+      <Link to="/" className="btn-primary">Go home</Link>
     </div>
   );
 }

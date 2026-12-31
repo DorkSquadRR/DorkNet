@@ -3,6 +3,7 @@ import { get } from '../lib/api';
 import type { SitePhoto } from '../lib/types';
 import { PhotoCard } from '../components/PhotoCard';
 import { Empty } from '../components/Empty';
+import { PageHeader } from '../components/PageHeader';
 
 const PAGE = 24;
 
@@ -31,22 +32,15 @@ export function Feed() {
   useEffect(() => { void loadMore(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-baseline justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold text-ink-50">Photo feed</h1>
-          <p className="text-sm text-ink-400">Pictures from across the server, newest first.</p>
-        </div>
-      </div>
+    <div>
+      <PageHeader title="Photos" note="From across the server, newest first" />
 
       {err && (
-        <div className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">
-          {err}
-        </div>
+        <div role="alert" className="problem mb-3.5">Couldn't load the photos: {err}</div>
       )}
 
       {items.length === 0 && !loading && !err && (
-        <Empty title="No photos yet" blurb="Pick up the in-game camera, snap a shot, and tap Share." />
+        <Empty className="card py-10" title="No photos yet" blurb="Pick up the in-game camera, snap a shot, and tap Share." />
       )}
 
       {items.length > 0 && (
@@ -55,13 +49,13 @@ export function Feed() {
         </div>
       )}
 
-      <div className="py-6 text-center">
+      <div className="py-4 text-center">
         {!done ? (
-          <button onClick={loadMore} disabled={loading} className="btn-secondary text-sm">
+          <button onClick={loadMore} disabled={loading} className="btn-secondary">
             {loading ? 'Loading…' : 'Load more'}
           </button>
         ) : items.length > 0 && (
-          <div className="text-xs text-ink-500">You've reached the end.</div>
+          <div className="text-[13px] text-ink-400">You've reached the end.</div>
         )}
       </div>
     </div>

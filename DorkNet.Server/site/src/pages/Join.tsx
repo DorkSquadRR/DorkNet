@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { post } from '../lib/api';
+import { PageHeader } from '../components/PageHeader';
 
 // Server error code -> friendly copy.
 const ERRORS: Record<string, string> = {
@@ -50,28 +51,21 @@ export function Join() {
 
   if (doneUsername) {
     return (
-      <div className="max-w-lg mx-auto space-y-4">
-        <div className="card !p-6 text-center">
-          <h1 className="text-2xl font-semibold text-ink-50">You're in, {doneUsername}! 🎉</h1>
-          <p className="mt-3 text-sm text-ink-300">
-            Your account is ready. Launch the game through the DorkNet launcher and sign in
-            with your username and password.
-          </p>
-        </div>
+      <div className="card max-w-lg p-6">
+        <h1>You're in, {doneUsername}</h1>
+        <p className="mt-2 text-ink-300">
+          Your account is ready. Launch the game through the DorkNet launcher and sign in
+          with your username and password.
+        </p>
       </div>
     );
   }
 
   return (
-    <div className="max-w-lg mx-auto space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold text-ink-50">Join the server</h1>
-        <p className="text-sm text-ink-400">
-          Got a signup code? Redeem it here to create your account, then sign in from the game.
-        </p>
-      </div>
+    <div className="max-w-lg">
+      <PageHeader title="Join the server" blurb="Got a signup code? Redeem it here to create your account, then sign in from the game." />
 
-      <form onSubmit={submit} className="card !p-5 space-y-4">
+      <form onSubmit={submit} className="card space-y-4 p-5">
         <label className="block">
           <span className="label">Signup code</span>
           <input
@@ -119,10 +113,10 @@ export function Join() {
         </label>
 
         {err && (
-          <div className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>
+          <div className="problem">{err}</div>
         )}
 
-        <button type="submit" disabled={busy} className="btn-primary text-sm w-full justify-center">
+        <button type="submit" disabled={busy} className="btn-primary w-full">
           {busy ? 'Creating your account…' : 'Create my account'}
         </button>
       </form>

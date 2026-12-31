@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, Navigate, useParams, useSearchParams } from 'react-router';
 import { get } from '../lib/api';
-import type { SiteShared } from '../lib/types';
+import { sizedPicture, type SiteShared } from '../lib/types';
+import { Loading } from '../components/Panel';
 import { absoluteTime, num } from '../lib/format';
 import { Home } from './Home';
 
@@ -63,55 +64,55 @@ function SharedCard({ kind, id }: { kind: Kind; id: string }) {
   }, [kind, id]);
 
   if (missing) return (
-    <div className="card !p-8 text-center">
-      <h1 className="text-xl font-semibold text-ink-50">
+    <div className="card max-w-lg p-5">
+      <h1>
         {kind === 'code' ? 'This code doesn’t work any more' : 'This isn’t available'}
       </h1>
-      <p className="text-sm text-ink-400 mt-1">
+      <p className="mb-4 mt-1 text-ink-400">
         {kind === 'code'
           ? 'It has expired or was used up. Ask for a new one.'
           : 'It was removed, or it isn’t shared with everybody.'}
       </p>
-      <Link to="/" className="btn-primary text-sm mt-4 inline-flex">Go home</Link>
+      <Link to="/" className="btn-secondary">Go home</Link>
     </div>
   );
 
-  if (!thing) return <div className="py-10 text-center text-xs text-ink-400">Loading…</div>;
+  if (!thing) return <Loading what="the link" />;
 
   const copy = () => navigator.clipboard.writeText(thing.name).then(() => setCopied(true), () => setCopied(false));
 
   return (
-    <article className="card overflow-hidden max-w-xl mx-auto">
-      {thing.imageUrl && <img src={thing.imageUrl} alt="" className="w-full aspect-video object-cover bg-ink-950" />}
-      <div className="p-6 space-y-4">
+    <article className="card max-w-xl overflow-hidden">
+      {thing.imageUrl && <img src={sizedPicture(thing.imageUrl, 960)} alt="" className="aspect-video w-full bg-ink-850 object-cover" />}
+      <div className="space-y-4 p-5">
         <div>
-          <p className="text-sm text-ink-400">{LABELS[thing.kind]}</p>
+          <p className="text-[13px] text-ink-400">{LABELS[thing.kind]}</p>
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className={`text-2xl font-semibold text-ink-50 break-words ${kind === 'code' ? 'font-mono tracking-wider' : ''}`}>
+            <h1 className={kind === 'code' ? 'font-mono tracking-wider' : undefined}>
               {thing.name}
             </h1>
             {kind === 'code' && (
-              <button type="button" onClick={copy} className="btn-secondary text-sm">{copied ? 'Copied' : 'Copy'}</button>
+              <button type="button" onClick={copy} className="btn-secondary btn-sm">{copied ? 'Copied' : 'Copy'}</button>
             )}
           </div>
           {thing.byPlayerId && thing.byName && (
-            <p className="text-sm text-ink-300 mt-1">
-              by <Link to={`/players/${thing.byPlayerId}`} className="text-brand-200 hover:underline">{thing.byName}</Link>
+            <p className="mt-1 text-ink-300">
+              by <Link to={`/players/${thing.byPlayerId}`} className="link">{thing.byName}</Link>
             </p>
           )}
         </div>
 
-        {thing.description && <p className="text-sm text-ink-200 whitespace-pre-wrap break-words">{thing.description}</p>}
+        {thing.description && <p className="whitespace-pre-wrap">{thing.description}</p>}
 
-        <dl className="text-sm text-ink-200 space-y-1">
+        <dl className="space-y-1">
           {thing.price !== null && <Fact label="Price" value={thing.price === 0 ? 'Free' : `${num(thing.price)} tokens`} />}
           {thing.startsAt && <Fact label="Starts" value={absoluteTime(thing.startsAt)} />}
           {thing.endsAt && <Fact label="Ends" value={absoluteTime(thing.endsAt)} />}
           {thing.roomName && <Fact label="Room" value={`^${thing.roomName}`} />}
         </dl>
 
-        <p className="rounded-lg border border-ink-800 bg-ink-900/60 px-4 py-3 text-sm text-ink-200">{whereInGame(thing)}</p>
-        <Link to="/downloads" className="btn-secondary text-sm inline-flex">Get the game</Link>
+        <p className="rounded-lg bg-ink-850 px-4 py-3">{whereInGame(thing)}</p>
+        <Link to="/downloads" className="btn-secondary">Get the game</Link>
       </div>
     </article>
   );

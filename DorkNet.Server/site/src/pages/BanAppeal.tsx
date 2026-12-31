@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { post } from '../lib/api';
+import { PageHeader } from '../components/PageHeader';
 
 const MAX = 900;
 
@@ -40,25 +41,20 @@ export function BanAppeal() {
 
   if (sent) {
     return (
-      <div className="max-w-lg mx-auto">
-        <div className="card !p-6 text-center">
-          <h1 className="text-2xl font-semibold text-ink-50">Appeal sent</h1>
-          <p className="mt-3 text-sm text-ink-300">
-            The people who run this server will read it. If they lift the ban, you can play again right away.
-          </p>
-        </div>
+      <div className="card max-w-lg p-6">
+        <h1>Appeal sent</h1>
+        <p className="mt-2 text-ink-300">
+          The people who run this server will read it. If they lift the ban, you can play again right away.
+        </p>
       </div>
     );
   }
 
   return (
-    <div className="max-w-lg mx-auto space-y-4">
-      <div>
-        <h1 className="text-2xl font-semibold text-ink-50">Appeal a ban</h1>
-        <p className="text-sm text-ink-400">Tell the people who run this server why your ban should end.</p>
-      </div>
+    <div className="max-w-lg">
+      <PageHeader title="Appeal a ban" blurb="Tell the people who run this server why your ban should end." />
 
-      <form onSubmit={submit} className="card !p-5 space-y-4">
+      <form onSubmit={submit} className="card space-y-4 p-5">
         <label className="block">
           <span className="label">Code from the game</span>
           <input
@@ -81,10 +77,10 @@ export function BanAppeal() {
         </label>
 
         {err && (
-          <div role="alert" className="rounded-lg border border-danger/30 bg-danger/5 px-3 py-2 text-sm text-danger">{err}</div>
+          <div role="alert" className="problem">{err}</div>
         )}
 
-        <button type="submit" disabled={busy} className="btn-primary text-sm w-full justify-center">
+        <button type="submit" disabled={busy} className="btn-primary w-full">
           {busy ? 'Sending…' : 'Send appeal'}
         </button>
       </form>
