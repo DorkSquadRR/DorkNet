@@ -14,9 +14,9 @@
 
 Some rows are written with a fixed id (the built-in rooms 1-130, imported
 playlists, restored rows). Postgres does not move its id counter for those, so
-later inserts would run into them. At the end of every boot
-`DatabaseBootstrap.SyncIdCountersAsync` moves each counter past the highest id
-in its table, never backwards; new rooms start at 1000.
+later inserts would run into them. On every boot, before the seeders add rows and
+again after them, `DatabaseBootstrap.SyncIdCountersAsync` moves each counter past
+the highest id in its table, never backwards; new rooms start at 1000.
 
 Never work out an id as "highest + 1": the counter does not know about it and
 two requests can pick the same one. Leave the id empty, or for a room whose id is

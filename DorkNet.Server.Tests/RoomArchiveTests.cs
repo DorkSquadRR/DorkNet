@@ -6,6 +6,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using DorkNet.Server.Data;
+using DorkNet.Server.Data.Entities;
 using DorkNet.Server.Services;
 using DorkNet.Server.Services.RoomImport;
 using Google.Protobuf;
@@ -496,6 +497,10 @@ public sealed class RoomArchiveTests : IClassFixture<DorkNetServerFactory>, IDis
             var (bucket, key) = BlobRouter.Route(room.CurrentDataBlobName);
             Assert.Equal(Blob(name: room.Name), await storage.GetAsync(bucket, key));
         }
+
+        // The numbers they took are not given to the rooms players make after it.
+        for (var i = 0; i < 3; i++) Db(scope).Rooms.Add(new RoomEntity { Name = Name($"After{i}"), CreatorPlayerId = 1 });
+        await Db(scope).SaveChangesAsync();
     }
 
     [Fact]
