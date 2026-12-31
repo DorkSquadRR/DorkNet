@@ -15,6 +15,7 @@ import { BaseRoomSettings, DoorSettings, PlayMenuSettings } from '../components/
 import { SignInInfo } from '../components/settings/SignIn';
 import { WeeklySettings } from '../components/settings/Weekly';
 import { useToast } from '../components/Toast';
+import { SplitTests } from './SplitTests';
 
 interface Section<T> {
   title: string;
@@ -208,6 +209,7 @@ export function Settings() {
             {sections.map(({ id, s }) => (
               <li key={id}><a href={`#${id}`} className="flex items-center justify-between rounded-md px-2.5 py-1.5 hover:bg-ink-850" onClick={e => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ block: 'start' }); }}>{s.title}{s.changed && <span className="size-2 rounded-full bg-brand-500"><span className="sr-only">changed</span></span>}</a></li>
             ))}
+            <li><a href="#split-tests" className="flex rounded-md px-2.5 py-1.5 hover:bg-ink-850" onClick={e => { e.preventDefault(); document.getElementById('split-tests')?.scrollIntoView({ block: 'start' }); }}>A/B tests</a></li>
           </ul>
         </nav>
         <div className="grid max-w-[880px] gap-3.5">
@@ -228,6 +230,7 @@ export function Settings() {
               </section>
             );
           })}
+          <SplitTests />
         </div>
       </div>
       {dirty && (

@@ -3931,6 +3931,10 @@ namespace DorkNet.Server.Migrations
                     b.Property<bool>("SignupsDisabled")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("SplitTestsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");
 

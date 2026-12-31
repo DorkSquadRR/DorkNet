@@ -20,6 +20,10 @@
 // is playing until they've signed in, and it would show its own light one.
 // (2023-03-21, ISIL: ThemesConfig, Palette, BPBNFJELBCA, SettingsModel)
 //
+// Two things on the watch's home page have colours of their own, which no theme
+// changes: the backdrop, orange at the top, and the light cards of its newer
+// icons (one of the A/B tests). We colour those ourselves.
+//
 // Like everything in this project, by reflection only.
 using System;
 using System.Collections.Generic;
@@ -273,6 +277,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
     };
 
     private const string SettingsPage = "(Watch_Settings_Page_Visuals_Tab)";
+    private const string HomePage = "(Explore)";
     private const string TitlePages = "(Title"; // (TitleLoadingScreen), (TitleConnectionError) and so on
     private const float RetrySeconds = 0.5f, LookSeconds = 0.25f, CheckSeconds = 1f;
 
@@ -281,6 +286,7 @@ tiler    DialogPage                 eef6fa66 a9d3e400
     private static float _next;
     private static readonly List<Choice> Choices = new();
     private static readonly List<object> Titles = new();
+    private static readonly List<Home> Homes = new();
 
     /// <summary>Harmony postfix on RRUI.PageWrapper.Initialize(contents,
     /// parent, route).</summary>
@@ -293,6 +299,8 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             var name = ui.Name(contents);
             if (name.StartsWith(SettingsPage, StringComparison.Ordinal) && !Choices.Any(c => WatchUi.Same(c.Page, contents)))
                 Choices.Add(new Choice(contents));
+            if (name.StartsWith(HomePage, StringComparison.Ordinal) && !Homes.Any(h => WatchUi.Same(h.Page, contents)))
+                Homes.Add(new Home(contents));
             if (!name.StartsWith(TitlePages, StringComparison.Ordinal)) return;
             if (!Titles.Any(t => WatchUi.Same(t, contents))) Titles.Add(contents);
             _next = 0; // give it its theme at once
@@ -334,6 +342,8 @@ tiler    DialogPage                 eef6fa66 a9d3e400
                 Titles.RemoveAll(t => !ui.Alive(t));
                 ui.CatchUp(Titles.Any(ui.Showing));
             }
+            Homes.RemoveAll(h => !ui.Alive(h.Page));
+            foreach (var h in Homes.Where(h => ui.Showing(h.Page))) h.Update(ui);
             if (Choices.Count == 0) return;
             Choices.RemoveAll(c => !ui.Alive(c.Page));
             foreach (var c in Choices.Where(c => ui.Showing(c.Page))) c.Update(ui);
@@ -403,6 +413,48 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             if (current == _shown) return;
             for (var i = 0; i < _buttons.Length; i++) ui.Selected(_buttons[i], i == current);
             _shown = current;
+        }
+    }
+
+    // ── The home page ─────────────────────────────────────────────────────
+
+    private sealed class Home
+    {
+        public readonly object Page;
+        private object? _top, _backdrop, _original;
+        private readonly List<object> _cards = new();
+        private int _theme, _menus = -1; // the game's light theme, as the page comes
+        private float _look;
+
+        public Home(object page) => Page = page;
+
+        public void Update(Theme ui)
+        {
+            var now = Plex.Now(ui);
+            if (now < _look && _theme == ui.Painted) return;
+            _look = now + LookSeconds;
+            if (!ui.Alive(_top)) _top = ui.TryFind(Page, "Top Part");
+            if (_top is null) return;
+            // Which menu it has depends on the A/B tests, and each comes in a
+            // moment after the page.
+            var menus = ui.Children(_top).Where(c => ui.Name(c).StartsWith("MainMenu", StringComparison.Ordinal)).ToList();
+            var count = menus.Sum(m => ui.Children(m).Count());
+            if (_theme == ui.Painted && _menus == count && _cards.All(ui.Alive)) return;
+            (_theme, _menus) = (ui.Painted, count);
+            if (!ui.Alive(_backdrop) && ui.TryFind(_top, "Top Background/Image - MainGradient") is { } backdrop)
+                (_backdrop, _original) = (backdrop, ui.Shading(backdrop));
+            if (_backdrop is not null)
+            {
+                ui.Shade(_backdrop, ui.Backdrop ?? _original!);
+                // Rec Room's logo all over it, which stands out on a dark one.
+                if (ui.TryFind(_top, "Top Background/Image - TileLogo") is { } logos) ui.Show(logos, ui.CardColor is null);
+            }
+            _cards.Clear();
+            foreach (var card in menus.SelectMany(ui.PlainCards))
+            {
+                ui.Tint(card, ui.CardColor ?? Rgba.White);
+                _cards.Add(card);
+            }
         }
     }
 
@@ -483,6 +535,19 @@ tiler    DialogPage                 eef6fa66 a9d3e400
 
         private static readonly Rgba UnusableTool = Rgba.Parse("c3cbdc99");
 
+        // The home page's backdrop, from top to bottom. It ends in the page's
+        // own colour, PrimarySolid.
+        private static readonly Dictionary<int, Rgba[]> Backdrops = new()
+        {
+            [Dark] = new[] { Rgba.Parse("4a3a2e"), Rgba.Parse("2f2a26"), Rgba.Parse("1f1e1d") },
+            [DorkNet] = new[] { Rgba.Parse("0e3f54"), Rgba.Parse("0f2833"), Rgba.Parse("131418") },
+            [DorkNetLight] = new[] { Rgba.Parse("6fc3e2"), Rgba.Parse("c3e6f3"), Rgba.Parse("f1f6f9") },
+        };
+        private readonly Dictionary<int, object> _backdrops = new();
+
+        // Lighter than HomeButtonBase: some of the icons on them are nearly black.
+        private static readonly Rgba DarkCard = Rgba.Parse("5c534d"), DorkNetCard = Rgba.Parse("4a5f6c");
+
         // List in the palette, the number of an entry, and what it leads to.
         private static readonly Dictionary<string, (string List, string Number, string? Inner)> Lists = new()
         {
@@ -496,9 +561,9 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             ["tiler"] = ("tilerPaletteItems", "tilerPaletteType", "tilerPalette"),
         };
 
-        private readonly MethodInfo _config, _light, _setLight, _setDark, _clone, _settings, _loaded, _saved, _setTheme, _colorKeys, _setColorKeys, _find, _listeners, _repaint, _animated, _setAnimated;
-        private readonly Type _paletteType, _rootType, _keysType, _depthType;
-        private readonly ConstructorInfo _newKey;
+        private readonly MethodInfo _config, _light, _setLight, _setDark, _clone, _settings, _loaded, _saved, _setTheme, _colorKeys, _setColorKeys, _find, _listeners, _repaint, _animated, _setAnimated, _setImageColor, _shading, _setShading;
+        private readonly Type _paletteType, _rootType, _keysType, _depthType, _surfaceType, _cardType, _shadingType;
+        private readonly ConstructorInfo _newKey, _newGradient;
         private readonly FieldInfo[] _states;
         private object? _lightPalette, _darkPalette, _dorkNetPalette, _dorkNetLightPalette;
         private int _painted; // the theme the menus show
@@ -525,7 +590,14 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             _depthType = T("RRUI.Theme.DepthTheme");
             _animated = M(_depthType, "get_animateOnEnable");
             _setAnimated = M(_depthType, "set_animateOnEnable", "Boolean");
+            _surfaceType = T("RRUI.Theme.SurfaceTheme");
+            _cardType = T("UnityEngine.UI.Image");
+            _setImageColor = M(_cardType, "set_color", "Color");
             var gradient = T("UnityEngine.Gradient");
+            _newGradient = C(gradient);
+            _shadingType = T("RRUI.UIGradient");
+            _shading = M(_shadingType, "get_Gradient");
+            _setShading = M(_shadingType, "set_Gradient", "Gradient");
             _colorKeys = M(gradient, "get_colorKeys");
             _setColorKeys = M(gradient, "set_colorKeys", "Il2CppStructArray`1");
             _keysType = ParameterType(_setColorKeys);
@@ -546,6 +618,44 @@ tiler    DialogPage                 eef6fa66 a9d3e400
                 _painted = value;
             }
         }
+
+        /// <summary>The theme the menus show now.</summary>
+        public int Painted => _painted;
+
+        /// <summary>For cards that have no theme; null when theirs is
+        /// right.</summary>
+        public Rgba? CardColor => _painted switch { Dark => DarkCard, DorkNet => DorkNetCard, _ => null };
+
+        /// <summary>What the home page's backdrop should be; null for the
+        /// game's own.</summary>
+        public object? Backdrop
+        {
+            get
+            {
+                if (!Backdrops.TryGetValue(_painted, out var colors)) return null;
+                if (!_backdrops.TryGetValue(_painted, out var made)) SetKeys(_backdrops[_painted] = made = _newGradient.Invoke(null), colors);
+                return made;
+            }
+        }
+
+        /// <summary>A copy of an image's gradient: a new one is written into
+        /// the same object.</summary>
+        public object Shading(object image)
+        {
+            var copy = _newGradient.Invoke(null);
+            _setColorKeys.Invoke(copy, new[] { _colorKeys.Invoke(_shading.Invoke(Part(image, _shadingType), null), null) });
+            return copy;
+        }
+
+        public void Shade(object image, object gradient) => _setShading.Invoke(Part(image, _shadingType), new[] { gradient });
+
+        /// <summary>A home menu's cards that take no colour from the
+        /// theme.</summary>
+        public IEnumerable<object> PlainCards(object menu) =>
+            PartsBelow(menu, _cardType).Where(i => Name(i) == "Icon - Base" && Part(i, _surfaceType) is null);
+
+        /// <summary>Colours an image. Its own shading stays.</summary>
+        public void Tint(object image, Rgba color) => _setImageColor.Invoke(image, new[] { Color(color) });
 
         /// <summary>Whether the player's settings have come from the
         /// server.</summary>
@@ -702,14 +812,17 @@ tiler    DialogPage                 eef6fa66 a9d3e400
             Setter(button, name).Invoke(button, new[] { block });
         }
 
-        private void Shade(object gradient, Paint paint)
+        private void Shade(object gradient, Paint paint) => SetKeys(gradient, paint.From, paint.To);
+
+        /// <summary>Colours at equal distances.</summary>
+        private void SetKeys(object gradient, params Rgba[] colors)
         {
-            var keys = Activator.CreateInstance(_keysType, 2L)!;
+            var keys = Activator.CreateInstance(_keysType, (long)colors.Length)!;
             var set = keys.GetType().GetMethod("set_Item", new[] { typeof(int), _newKey.DeclaringType! })!;
-            set.Invoke(keys, new[] { 0, _newKey.Invoke(new[] { Color(paint.From), 0f }) });
-            set.Invoke(keys, new[] { 1, _newKey.Invoke(new[] { Color(paint.To), 1f }) });
+            for (var i = 0; i < colors.Length; i++)
+                set.Invoke(keys, new[] { i, _newKey.Invoke(new[] { Color(colors[i]), i / (colors.Length - 1f) }) });
             _setColorKeys.Invoke(gradient, new[] { keys });
-            if (Count(_colorKeys.Invoke(gradient, null)) != 2) throw new InvalidOperationException("a gradient didn't take its colours");
+            if (Count(_colorKeys.Invoke(gradient, null)) != colors.Length) throw new InvalidOperationException("a gradient didn't take its colours");
         }
 
         private void Set(object on, Paint[] paints, params string[] names)

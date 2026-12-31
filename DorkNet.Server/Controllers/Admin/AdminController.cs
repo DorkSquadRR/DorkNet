@@ -2192,6 +2192,42 @@ public class AdminController(
         return Ok(settings);
     }
 
+    /// <summary>GET <c>api/admin/v1/settings/split-tests</c> — the client's
+    /// A/B tests and gates, and the values forced on them. Overrides are a
+    /// list because the SPA changes the case of object keys, and the client
+    /// matches these names exactly.</summary>
+    [HttpGet("settings/split-tests")]
+    public async Task<ActionResult> GetSplitTests()
+        => Ok(SplitTestsBody(await serverSettings.GetSplitTestsAsync()));
+
+    public sealed record SplitTestsRequest(List<SplitTestOverride>? Overrides);
+
+    /// <summary>POST <c>api/admin/v1/settings/split-tests</c> — replaces every
+    /// override; a test left out goes back to the game's default.</summary>
+    [HttpPost("settings/split-tests")]
+    public async Task<ActionResult> SetSplitTests([FromBody] SplitTestsRequest body)
+    {
+        if (body.Overrides is null)
+            return BadRequest(new { error = "overrides is required" });
+        try
+        {
+            var settings = await serverSettings.SetSplitTestsAsync(body.Overrides);
+            var summary = string.Join("; ", settings.Overrides.Select(o =>
+                string.IsNullOrEmpty(o.Parameter) ? $"{o.Test}={o.Value}" : $"{o.Test}.{o.Parameter}={o.Value}"));
+            await LogAsync("split_tests_updated", "system", 0,
+                summary.Length == 0 ? "all defaults" : summary.Length > 1000 ? summary[..1000] + "…" : summary);
+            await db.SaveChangesAsync();
+            return Ok(SplitTestsBody(settings));
+        }
+        catch (SplitTestValueException ex)
+        {
+            return BadRequest(new { error = ex.Message });
+        }
+    }
+
+    private static object SplitTestsBody(SplitTestSettings settings)
+        => new { settings.Overrides, settings.UpdatedAt, SplitTests.Catalog };
+
     // ── Signup codes ─────────────────────────────────────────────────────
 
     /// <summary>GET <c>api/admin/v1/signup-codes</c> — every issued code

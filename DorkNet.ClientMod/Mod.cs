@@ -196,6 +196,12 @@ public class Mod : MelonMod
         // loading pages, the screen between rooms and in the menus, and with the light theme's colours on the loading
         // screen SteamVR shows. See TitleLogo and SteamVrLoading.
         public static bool   DorkNetLogo = true;
+
+        // Take the values of the game's A/B tests from the server's admin
+        // panel, and let the player change them for themselves on an "A/B
+        // tests" page in the watch's settings. With none set the game behaves
+        // as it always did. See SplitTests and SplitTestsPage.
+        public static bool   SplitTests = true;
     }
     public override void OnInitializeMelon()
     {
@@ -320,6 +326,27 @@ public class Mod : MelonMod
             SteamVrDetails.Prepare(Path.Combine(ResolveUserDataDirectory(), "steamvr"));
         }
 
+        // The game's A/B tests: point its Statsig SDK at the server. Without
+        // the first patch there is no address, so the second is no use.
+        if (Cfg.SplitTests
+            && TryPatchByName("BestHTTP.HTTPRequest", "Send",
+                              prefix: nameof(SplitTests.HttpSendOrigin_Prefix)))
+        {
+            SplitTests.Prepare(Path.Combine(ResolveUserDataDirectory(), "dorknet-tests.json"));
+            _splitTestsPageArmed = TryPatchByName("OAJFPCDMCGN", "ODGJJHFNDHJ",
+                                                  prefix: nameof(SplitTests.StatsigInit_Prefix))
+                                   && TryPatchByName("NJHMIDKCDBL", "IEBGNNIGACJ",
+                                                     prefix: nameof(SplitTests.AnswerParsed_Prefix))
+                                   && TryPatchByName("RRUI.PageWrapper", "Initialize",
+                                                     prefix: nameof(SplitTestsPage.TestsPageLeft_Prefix),
+                                                     postfix: nameof(SplitTestsPage.TestsPageOpened_Postfix));
+            if (_splitTestsPageArmed)
+            {
+                TryPatchByName("AGUI.StackedUI.RRUIRootScreen", "ShowScreenAndGoToBackpack", prefix: nameof(SplitTests.Backpack_Prefix));
+                TryPatchByName("AGUI.StackedUI.RRUIRootScreen", "ShowScreenAndGoToBackpackOther", prefix: nameof(SplitTests.BackpackOther_Prefix));
+            }
+        }
+
         // Rec Royale night mode: armed when enabled OR when a hotkey is set
         // (so it can be switched on in-game). Scene detection + mood apply
         // run from OnSceneWasLoaded / OnUpdate below.
@@ -331,6 +358,7 @@ public class Mod : MelonMod
     }
     private bool _recRoyaleNightArmed;
     private bool _darkModeArmed;
+    private bool _splitTestsPageArmed;
     private bool _plexArmed;
     private bool _watchVideoPageArmed;
     private bool _mpvArmed;
@@ -527,6 +555,11 @@ public class Mod : MelonMod
         if (_recRoyaleNightArmed) RecRoyaleNight.Tick();
         if (_plexArmed) Plex.Tick();
         if (_watchVideoPageArmed) VideoWatchPage.Tick();
+        if (_splitTestsPageArmed)
+        {
+            SplitTestsPage.Tick();
+            SplitTests.Tick();
+        }
         if (_plexArmed) VideoVolume.Tick();
         if (_mpvArmed) MpvScreens.Tick();
         if (_plexArmed) VideoRoom.Tick();
@@ -576,6 +609,7 @@ public class Mod : MelonMod
             if (TryGetConfigValue(r, "YouTube", out v))                           Cfg.YouTube = v.GetBoolean();
             if (TryGetConfigValue(r, "DarkMode", out v))                          Cfg.DarkMode = v.GetBoolean();
             if (TryGetConfigValue(r, "DorkNetLogo", out v))                       Cfg.DorkNetLogo = v.GetBoolean();
+            if (TryGetConfigValue(r, "SplitTests", out v))                        Cfg.SplitTests = v.GetBoolean();
             if (TryGetConfigValue(r, "QuestMaxTeamSize", out v))                  Cfg.QuestMaxTeamSize = v.GetInt32();
             if (TryGetConfigValue(r, "QuestMaxTeamSizeRooms", out v) && v.ValueKind == JsonValueKind.Array)
             {
@@ -781,7 +815,7 @@ public class Mod : MelonMod
     // The core + feature patch holder classes. Patches are named only by their
     // method, so no two of these may have one of the same name.
     private static readonly Type[] PatchHolders =
-        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(TitleLogo), typeof(SteamVrLoading), typeof(AccessKey) };
+        { typeof(UriPatches), typeof(AntiCheatPatches), typeof(AntiTamperPatches), typeof(FileHashCheckerPatches), typeof(ToxModPatches), typeof(TlsPatches), typeof(ScreenSharePatches), typeof(QuestTeamSize), typeof(RecRoyaleNight), typeof(TitleScreenLoginPatches), typeof(Plex), typeof(VideoWatchPage), typeof(MpvScreens), typeof(DarkMode), typeof(TitleLogo), typeof(SteamVrLoading), typeof(SplitTests), typeof(AccessKey), typeof(SplitTestsPage) };
     private MethodInfo GetPatchMethod(string name)
     {
         var found = PatchHolders.Select(h => h.GetMethod(name, BindingFlags.Public | BindingFlags.Static)).OfType<MethodInfo>().ToList();
