@@ -912,9 +912,10 @@ public class StoreService(
         if (item.AvailableUntil is { } until && until <= DateTime.UtcNow)
             return new(false, "item_expired", null, null);
 
+        var price = RecRoomPlus.PriceFor(item.Price, item.CurrencyType);
         await using var tx = await db.BeginForPlayerAsync(playerId);
         var balance = await level.GetBalanceAsync(playerId, item.CurrencyType);
-        if (balance < item.Price)
+        if (balance < price)
             return new(false, "insufficient_funds", balance, null);
 
         // A stackable item can be bought again; anything else only once.
@@ -922,7 +923,7 @@ public class StoreService(
             return new(true, "already_owned", balance, item.Slug);
 
         var newBalance = await level.GrantCurrencyAsync(
-            playerId, item.CurrencyType, -item.Price, $"purchase:{item.Slug}");
+            playerId, item.CurrencyType, -price, $"purchase:{item.Slug}");
         await GiveAsync(playerId, item.Slug);
         await db.SaveChangesAsync();
         await tx.CommitAsync();
