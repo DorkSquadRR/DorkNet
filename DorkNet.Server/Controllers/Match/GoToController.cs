@@ -338,7 +338,11 @@ public class GoToController(
         {
             var scene = await db.RoomScenes.AsNoTracking()
                 .Where(s => s.RoomId == resp.RoomInstance.RoomId && s.OrderIndex == subRoomId)
-                .Select(s => new { s.Name, s.RoomSceneLocationId, s.DataBlobName, s.StudioUnityAssetId })
+                .Select(s => new
+                {
+                    s.Name, s.RoomSceneLocationId, s.DataBlobName,
+                    s.StudioUnityAssetId, s.StudioAssetBundleNamesCsv, s.StudioSubRoomDataSaveId,
+                })
                 .FirstOrDefaultAsync();
             if (scene is not null)
             {
@@ -351,7 +355,8 @@ public class GoToController(
                     scene.Name,
                     scene.RoomSceneLocationId,
                     scene.DataBlobName,
-                    scene.StudioUnityAssetId);
+                    StudioBundles.AssetId(
+                        scene.StudioUnityAssetId, scene.StudioAssetBundleNamesCsv, scene.StudioSubRoomDataSaveId));
             }
             else
             {
@@ -1483,10 +1488,12 @@ public class GoToController(
 
     private async Task<string> ResolveSubRoomUnityAssetIdAsync(long roomId, long subRoomId)
     {
-        return await db.RoomScenes.AsNoTracking()
+        var scene = await db.RoomScenes.AsNoTracking()
             .Where(s => s.RoomId == roomId && s.OrderIndex == subRoomId)
-            .Select(s => s.StudioUnityAssetId)
-            .FirstOrDefaultAsync() ?? string.Empty;
+            .Select(s => new { s.StudioUnityAssetId, s.StudioAssetBundleNamesCsv, s.StudioSubRoomDataSaveId })
+            .FirstOrDefaultAsync();
+        return StudioBundles.AssetId(
+            scene?.StudioUnityAssetId, scene?.StudioAssetBundleNamesCsv, scene?.StudioSubRoomDataSaveId);
     }
 
     /// <summary>

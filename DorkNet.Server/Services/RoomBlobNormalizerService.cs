@@ -291,27 +291,31 @@ public sealed class RoomBlobNormalizerService(ILogger<RoomBlobNormalizerService>
         }
     }
 
-    // Unity uses the ZXY Tait-Bryan convention for Quaternion.eulerAngles.
-    // Formula adapted from Unity's source (Quaternion → euler in
-    // degrees), with a clamped asin to guard against floating-point
-    // values just outside [-1, 1] from non-unit quaternions.
-    private static (float x, float y, float z) QuaternionToUnityEulerDegrees(float qx, float qy, float qz, float qw)
+    // Quaternion.eulerAngles: Unity applies Z, then X, then Y
+    // (R = Ry * Rx * Rz), so X is the asin axis and gimbal lock is at
+    // X = +-90 degrees.
+    internal static (float x, float y, float z) QuaternionToUnityEulerDegrees(float qx, float qy, float qz, float qw)
     {
         const double rad2deg = 180.0 / Math.PI;
+        double x = qx, y = qy, z = qz, w = qw;
+        var length = Math.Sqrt(x * x + y * y + z * z + w * w);
+        if (length < 1e-6) return (0, 0, 0);
+        x /= length; y /= length; z /= length; w /= length;
 
-        double sinrCosp = 2.0 * (qw * qx + qy * qz);
-        double cosrCosp = 1.0 - 2.0 * (qx * qx + qy * qy);
-        double xRad = Math.Atan2(sinrCosp, cosrCosp);
-
-        double sinp = 2.0 * (qw * qy - qz * qx);
-        if (sinp > 1.0) sinp = 1.0; else if (sinp < -1.0) sinp = -1.0;
-        double yRad = Math.Asin(sinp);
-
-        double sinyCosp = 2.0 * (qw * qz + qx * qy);
-        double cosyCosp = 1.0 - 2.0 * (qy * qy + qz * qz);
-        double zRad = Math.Atan2(sinyCosp, cosyCosp);
-
-        return ((float)(xRad * rad2deg), (float)(yRad * rad2deg), (float)(zRad * rad2deg));
+        var sinX = Math.Clamp(2.0 * (w * x - y * z), -1.0, 1.0);
+        double yRad, zRad;
+        if (Math.Abs(sinX) > 0.999999)
+        {
+            // Y and Z turn about the same axis here; give it all to Y.
+            yRad = Math.Atan2(2.0 * (w * y - x * z), 1.0 - 2.0 * (y * y + z * z));
+            zRad = 0;
+        }
+        else
+        {
+            yRad = Math.Atan2(2.0 * (x * z + w * y), 1.0 - 2.0 * (x * x + y * y));
+            zRad = Math.Atan2(2.0 * (x * y + w * z), 1.0 - 2.0 * (x * x + z * z));
+        }
+        return ((float)(Math.Asin(sinX) * rad2deg), (float)(yRad * rad2deg), (float)(zRad * rad2deg));
     }
 
     // ── Varint + field helpers ────────────────────────────────────────
