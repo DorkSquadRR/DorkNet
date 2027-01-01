@@ -18,7 +18,9 @@
 //     the owner when someone else set it. Both do nothing while Unity's player
 //     isn't playing, so with mpv they are ours (Sync).
 //   • Stopping hides the "screen" object, and the coroutine shows it again;
-//     we show it with our first picture, the loading animation.
+//     we show it from our first picture on, the loading animation. Starting
+//     the same video over stops and plays it at once (Plex.Begin), so a
+//     hidden screen can be the only thing to tell.
 //   • The picture goes to _BaseMap of the screen's renderer.
 //
 // mpv is only ever given an address the game itself resolved from a link of
@@ -551,6 +553,7 @@ internal static class MpvScreens
             });
             if (_texture is null) return;
             var screen = b.ScreenObject.Invoke(Gadget, null)!;
+            if (b.Active.Invoke(screen, null) is false) b.SetActive.Invoke(screen, new object[] { true });
             _light.Update(Gadget, screen, now);
             if (VideoLight.On) _mirror?.Update(screen, Ear(b), now);
             else _mirror?.Close();
@@ -581,7 +584,6 @@ internal static class MpvScreens
             b.GetBlock.Invoke(_renderer, new[] { block });
             b.SetBlockTexture.Invoke(block, new[] { PictureSlot, Game.As(_texture!, b.TextureType) });
             b.SetBlock.Invoke(_renderer, new[] { block });
-            b.SetActive.Invoke(b.ScreenObject.Invoke(Gadget, null), new object[] { true });
             Mod.Log.Msg($"[mpv] drawing at {width}x{height}");
         }
 
@@ -620,7 +622,7 @@ internal static class MpvScreens
     internal sealed class Bindings : Plex.Bindings
     {
         public readonly Type TextureType;
-        public readonly MethodInfo GetLooping, SetLoader, StartLoading, ScreenObject;
+        public readonly MethodInfo GetLooping, SetLoader, StartLoading, ScreenObject, Active;
         public readonly MethodInfo TargetRenderer, LoadPixels, Apply, GetBlock, SetBlock, SetBlockTexture;
         public readonly MethodInfo SourceVolume, SourceMute, SourceNear, SourceFar, SourceBlend, ListenerVolume, ListenerPause;
         public readonly ConstructorInfo NewBlock;
@@ -632,6 +634,7 @@ internal static class MpvScreens
             SetLoader = M(PlayerType, "set_GOLLCHBGHKD", "Coroutine");
             StartLoading = M(PlayerType, "ADEGAOJDDCC");
             ScreenObject = M(PlayerType, "get_screen");
+            Active = M(T("UnityEngine.GameObject"), "get_activeSelf");
 
             TargetRenderer = M(T("UnityEngine.Video.VideoPlayer"), "get_targetMaterialRenderer");
             TextureType = T("UnityEngine.Texture");
